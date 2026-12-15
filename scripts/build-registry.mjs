@@ -52,7 +52,7 @@ function pluginEntry({gameId: id, version, name, releaseNotes: notes}) {
 }
 const index = {
   protocol: 1,
-  app: bundle('onemanager', 'OneManager', version, '游戏中心自动刷新，仅展示可用插件。封面和图标由插件仓库提供，加载失败时可重新加载。', 'onemanager.exe'),
+  app: bundle('onemanager', 'OneManager', version, '应用启动时自动刷新一次插件目录。切换页面、从详情返回时直接使用当前列表，重新检测客户端路径无需刷新仓库。', 'onemanager.exe'),
   plugins: plugins.map(pluginEntry),
 }
 writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

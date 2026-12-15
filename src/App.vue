@@ -79,7 +79,6 @@ onUnmounted(() => clearInterval(dayTimer))
 const main = ref<HTMLElement>()
 function navigate(id: typeof page.value) {
   error.value = ''
-  if (id === 'plugins' && page.value !== 'plugins' && !busy.value) void refreshPlugins()
   page.value = id
   main.value?.scrollTo(0, 0)
 }

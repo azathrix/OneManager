@@ -20,7 +20,7 @@ const IMAGE_LIMIT: u64 = 1024 * 1024;
 const FILE_LIMIT: u64 = 96 * 1024 * 1024;
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static TEST_REPO: OnceLock<PathBuf> = OnceLock::new();
-static STATUS: Mutex<Option<Status>> = Mutex::new(None);
+static STATUS: Mutex<Option<CatalogState>> = Mutex::new(None);
 static EDIT: Mutex<()> = Mutex::new(());
 
 pub fn initialize(dir: &Path, testing: bool) -> io::Result<()> {
@@ -223,6 +223,12 @@ pub struct Status {
     app: Option<Entry>,
     plugins: Vec<Entry>,
 }
+// Keep the last repository response separate from local installation state.
+// An install, disable or client-path check must not re-fetch indexes or clear offline warnings.
+struct CatalogState {
+    index: Status,
+    current: Status,
+}
 #[derive(Serialize)]
 pub struct Catalog {
     manifests: Vec<Manifest>,
@@ -352,23 +358,10 @@ pub fn executable(id: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn load_index(
-    http: &Client,
-    source: &str,
-    warnings: &mut Vec<String>,
-    cached: bool,
-) -> Option<Index> {
+fn load_index(http: &Client, source: &str, warnings: &mut Vec<String>) -> Option<Index> {
     let path = root()
         .join("catalogs")
         .join(format!("{}.json", checksum(source.as_bytes())));
-    if cached {
-        if let Some(index) = fs::read(&path)
-            .ok()
-            .and_then(|raw| parse_index(&raw, source).ok())
-        {
-            return Some(index);
-        }
-    }
     let live = fetch(http, source, "index.json", INDEX_LIMIT).and_then(|raw| {
         let index = parse_index(&raw, source)?;
         if let Err(reason) = atomic_save(&path, &raw) {
@@ -393,11 +386,9 @@ fn load_index(
     }
 }
 
-pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> {
-    let settings = repository_settings()?;
-    let http = client(&settings)?;
+fn refresh_index(settings: &Settings) -> Result<Status, String> {
+    let http = client(settings)?;
     let mut status = Status::default();
-    let mut refresh_failed = false;
     let mut seen = HashSet::new();
     // Sources are independent. Keep their configured priority even when a later response arrives first.
     let indexes = std::thread::scope(|scope| {
@@ -408,7 +399,7 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
                 let client = http.clone();
                 scope.spawn(move || {
                     let mut warnings = vec![];
-                    let index = load_index(&client, source, &mut warnings, cached);
+                    let index = load_index(&client, source, &mut warnings);
                     (index, warnings)
                 })
             })
@@ -417,10 +408,7 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
             .map(|job| job.join().map_err(|_| "仓库刷新失败。"))
             .collect::<Result<Vec<_>, _>>()
     })?;
-    let _guard = EDIT.lock().map_err(err)?;
-    let enabled = engine.lock()?.game_settings()?;
     for (source, (index, warnings)) in settings.sources.iter().zip(indexes) {
-        refresh_failed |= !warnings.is_empty();
         status.warnings.extend(warnings);
         let Some(index) = index else { continue };
         if source == PRIMARY {
@@ -435,6 +423,30 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
             }
         }
     }
+    Ok(status)
+}
+
+pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> {
+    let settings = repository_settings()?;
+    let fetched = if cached {
+        None
+    } else {
+        Some(refresh_index(&settings)?)
+    };
+    let _guard = EDIT.lock().map_err(err)?;
+    let index = match fetched {
+        Some(index) => index,
+        None => STATUS
+            .lock()
+            .map_err(err)?
+            .as_ref()
+            .ok_or("请先刷新仓库索引。")?
+            .index
+            .clone(),
+    };
+    let mut status = index.clone();
+    let mut refresh_failed = !status.warnings.is_empty();
+    let enabled = engine.lock()?.game_settings()?;
     let mut manifests = vec![];
     for game in enabled {
         let id = game.game_id;
@@ -469,7 +481,10 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
     if settings.sources != current.sources || settings.proxy != current.proxy {
         return Err("仓库设置已变更，请重新检查。".into());
     }
-    *STATUS.lock().map_err(err)? = Some(status.clone());
+    *STATUS.lock().map_err(err)? = Some(CatalogState {
+        index,
+        current: status.clone(),
+    });
     Ok(Catalog {
         manifests,
         status,
@@ -493,7 +508,7 @@ fn read_image(game_id: &str, digest: &str) -> Result<String, String> {
         .lock()
         .map_err(err)?
         .as_ref()
-        .and_then(|status| status.plugins.iter().find(|e| e.id == game_id))
+        .and_then(|state| state.current.plugins.iter().find(|e| e.id == game_id))
         .filter(|e| {
             e.cover_sha256.as_deref() == Some(digest) || e.icon_sha256.as_deref() == Some(digest)
         })
@@ -530,7 +545,7 @@ pub async fn plugin_image(game_id: String, digest: String) -> Result<String, Str
 
 fn selected(id: &str, hash: &str) -> Result<Entry, String> {
     let guard = STATUS.lock().map_err(err)?;
-    let status = guard.as_ref().ok_or("请先刷新仓库索引。")?;
+    let status = &guard.as_ref().ok_or("请先刷新仓库索引。")?.current;
     let entry = if id == "onemanager" {
         status.app.as_ref()
     } else {

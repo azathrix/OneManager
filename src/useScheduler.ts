@@ -26,6 +26,7 @@ export function useScheduler() {
   const repository = shallowRef<Catalog['status']>({ warnings: [], app: null, plugins: [] })
   const reloadNeeded = ref(false)
   const images = new Map<string, string>()
+  const imageWarnings = new Set<string>()
   let imageRevision = 0
 
   async function loadArtwork(result: Catalog) {
@@ -58,6 +59,7 @@ export function useScheduler() {
           if (request !== imageRevision) return
           reloadNeeded.value = true
           const message = gameId + ' · ' + String(e)
+          imageWarnings.add(message)
           if (!repository.value.warnings.includes(message)) repository.value = {
             ...repository.value, warnings: [...repository.value.warnings, message],
           }
@@ -91,9 +93,11 @@ export function useScheduler() {
     try {
       const result = await invoke<Catalog>('plugin_catalog', { cached })
       plugins.value = result.manifests
-      repository.value = result.status
-      reloadNeeded.value = result.refreshFailed
-      void loadArtwork(result)
+      // Local plugin changes keep the same artwork and any in-flight downloads.
+      if (!cached) imageWarnings.clear()
+      repository.value = { ...result.status, warnings: [...result.status.warnings, ...imageWarnings] }
+      reloadNeeded.value = result.refreshFailed || imageWarnings.size > 0
+      if (!cached) void loadArtwork(result)
     }
     catch (e) { pluginsError.value = String(e); reloadNeeded.value = true }
     finally { pluginsLoading.value = false }

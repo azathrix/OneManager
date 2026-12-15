@@ -203,6 +203,52 @@ async function dashboard(page, name = '鸣潮任务') {
   await expect(page.getByTestId('group-title')).toHaveText(name);
 }
 
+test('启动只自动刷新一次，切页和详情返回复用目录，检测路径只读本地', {
+  skip: process.platform !== 'win32' && '需要 Windows WebView2',
+  timeout: 45_000,
+}, async t => {
+  const local = join(root, '.local');
+  await mkdir(local, {recursive: true});
+  const data = await mkdtemp(join(local, 'desktop-catalog-'));
+  const {page} = await launchDesktop(t, data);
+  const id = key => page.getByTestId(key);
+  // Count actual IPC requests in a fresh document. Leave all responses to the real backend.
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.catalogCalls = [];
+    window.fetch = (input, options) => {
+      const url = typeof input === 'string' ? new URL(input, location.href) : null;
+      if (url?.hostname === 'ipc.localhost' && url.pathname === '/plugin_catalog') {
+        window.catalogCalls.push(JSON.parse(options.body).cached);
+      }
+      return original(input, options);
+    };
+  });
+  await page.reload({waitUntil: 'domcontentloaded'});
+  const calls = () => page.evaluate(() => window.catalogCalls);
+  await expect(id('repository-plugin-row')).toHaveCount(2);
+  expect(await calls()).toEqual([false]);
+  for (let i = 0; i < 3; i++) {
+    await id('plugins-nav').click();
+    await expect(id('plugin-wuthering-waves')).toBeEnabled();
+    await id('dashboard-nav').click();
+  }
+  expect(await calls()).toEqual([false]);
+  await id('plugins-nav').click();
+  await id('plugin-wuthering-waves').click();
+  await openGame(page);
+  await id('game-settings-tab').click();
+  await id('game-detect').click();
+  await expect(id('game-detect')).toBeEnabled();
+  await id('game-center-back').click();
+  await expect(id('plugin-wuthering-waves')).toHaveAccessibleName('进入 鸣潮');
+  expect(await calls()).toEqual([false, true, true]);
+  await id('settings-nav').click();
+  await id('repository-refresh').click();
+  await expect(id('repository-refresh')).toBeEnabled();
+  expect(await calls()).toEqual([false, true, true, false]);
+});
+
 test('真实插件只在确认后执行，任务表独立保存并按星期切换', {
   skip: process.platform !== 'win32' && '需要 Windows WebView2',
   timeout: 60_000,
@@ -1147,6 +1193,8 @@ test('仓库设置校验应用内代理和来源，保存后按顺序刷新索�
   const renamed = { ...thirdParty, name: '已刷新的离线插件' };
   await writeFile(cachedIndex, JSON.stringify({ protocol: 1, plugins: [renamed] }));
   await id('plugins-nav').click();
+  await expect(cachedCard).toHaveAccessibleName('安装插件 离线测试插件');
+  await reload.click();
   await expect(cachedCard).toHaveAccessibleName('安装插件 已刷新的离线插件');
   await expect(reload).toHaveText('重新加载');
 });

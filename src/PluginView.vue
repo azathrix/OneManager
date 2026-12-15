@@ -29,7 +29,7 @@ const props = defineProps<{
   saveProfile: (profile: Profile, confirmedGroups: string[]) => Promise<Profile | undefined>
   deleteProfile: (id: string) => Promise<boolean>
 }>()
-const emit = defineEmits<{ refresh: []; runProfile: [profile: Profile] }>()
+const emit = defineEmits<{ refresh: [cached?: boolean]; runProfile: [profile: Profile] }>()
 
 const editors = new Map<string, {
   component: Component
@@ -176,7 +176,6 @@ function openGame(id: string) {
 function closeGame() {
   leaveDraft(() => {
     gameId.value = ''
-    emit('refresh')
     resetSettings()
     edit()
   }, true)
@@ -526,7 +525,7 @@ function requestDisable() {
               </label>
               <button class="btn outline" type="button" data-testid="field-use-detected-path"
                 :disabled="!detectedPath || path === detectedPath" @click="path = detectedPath">使用检测路径</button>
-              <button class="btn outline" type="button" data-testid="game-detect" :disabled="loading" @click="emit('refresh')">
+              <button class="btn outline" type="button" data-testid="game-detect" :disabled="loading" @click="emit('refresh', true)">
                 <RotateCw :class="{ spin: loading }"/>重新检测
               </button>
             </div>

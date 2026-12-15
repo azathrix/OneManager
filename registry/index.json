@@ -3,9 +3,9 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.3.16",
-    "notes": "游戏中心自动刷新，仅展示可用插件。封面和图标由插件仓库提供，加载失败时可重新加载。",
-    "sha256": "160ad3e6b74dfd38e66a9f300bd18634b7259eb80c5682a572bcb6fdfe4916ea"
+    "version": "0.3.17",
+    "notes": "应用启动时自动刷新一次插件目录。切换页面、从详情返回时直接使用当前列表，重新检测客户端路径无需刷新仓库。",
+    "sha256": "67a38a1bce340dace82ba68f69c62079fa3622ce9422cee48823d3029d2b9ffb"
   },
   "plugins": [
     {

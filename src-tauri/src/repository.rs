@@ -17,6 +17,7 @@ use std::{
 const PRIMARY: &str = "azathrix/OneManager";
 const INDEX_LIMIT: u64 = 512 * 1024;
 const IMAGE_LIMIT: u64 = 1024 * 1024;
+const UI_LIMIT: u64 = 2 * 1024 * 1024;
 const FILE_LIMIT: u64 = 96 * 1024 * 1024;
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static TEST_REPO: OnceLock<PathBuf> = OnceLock::new();
@@ -179,6 +180,8 @@ struct Entry {
     cover_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     icon_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ui_sha256: Option<String>,
     #[serde(default)]
     repo: String,
     #[serde(default)]
@@ -194,6 +197,7 @@ impl Entry {
             || std::iter::once(&self.sha256)
                 .chain(self.cover_sha256.iter())
                 .chain(self.icon_sha256.iter())
+                .chain(self.ui_sha256.iter())
                 .any(|hash| hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Err("仓库条目的标识、版本或 SHA-256 无效。".into());
@@ -245,10 +249,19 @@ struct CatalogState {
 }
 #[derive(Serialize)]
 pub struct Catalog {
-    manifests: Vec<Manifest>,
+    manifests: Vec<CatalogManifest>,
     status: Status,
     #[serde(rename = "refreshFailed")]
     refresh_failed: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogManifest {
+    #[serde(flatten)]
+    manifest: Manifest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui_sha256: Option<String>,
 }
 
 fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
@@ -275,6 +288,7 @@ fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
             .cover_sha256
             .iter_mut()
             .chain(entry.icon_sha256.iter_mut())
+            .chain(entry.ui_sha256.iter_mut())
         {
             digest.make_ascii_lowercase();
         }
@@ -476,7 +490,10 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
                 } else {
                     status.plugins.push(added);
                 }
-                manifests.push(manifest);
+                manifests.push(CatalogManifest {
+                    manifest,
+                    ui_sha256: local.ui_sha256,
+                });
             }
             _ => {
                 refresh_failed = true;
@@ -488,7 +505,10 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
     }
     for entry in &status.plugins {
         if entry.installed_version.is_none() {
-            manifests.push(entry.stub());
+            manifests.push(CatalogManifest {
+                manifest: entry.stub(),
+                ui_sha256: None,
+            });
         }
     }
     let current = repository_settings()?;
@@ -557,6 +577,54 @@ pub async fn plugin_image(game_id: String, digest: String) -> Result<String, Str
         .map_err(err)?
 }
 
+fn verify_ui(bytes: Vec<u8>, digest: &str) -> Result<String, String> {
+    if bytes.len() as u64 > UI_LIMIT || checksum(&bytes) != digest {
+        return Err("插件界面文件过大或 SHA-256 校验失败。".into());
+    }
+    let source = String::from_utf8(bytes).map_err(|_| "插件界面文件必须为 UTF-8。")?;
+    if source.trim().is_empty() {
+        return Err("插件界面文件为空。".into());
+    }
+    Ok(source)
+}
+
+fn read_ui_file(path: &Path, digest: &str) -> Result<String, String> {
+    verify_ui(
+        read_limited(fs::File::open(path).map_err(err)?, UI_LIMIT)?,
+        digest,
+    )
+}
+
+fn ui_filename(digest: &str) -> String {
+    format!("{digest}.js")
+}
+
+fn read_installed_ui(entry: &Entry, executable: &Path, digest: &str) -> Result<String, String> {
+    if entry.ui_sha256.as_deref() != Some(digest) {
+        return Err("插件界面与安装记录不匹配，请刷新或重新安装。".into());
+    }
+    read_ui_file(&executable.with_file_name(ui_filename(digest)), digest)
+        .map_err(|reason| format!("本地插件界面不可用，请重新安装。{reason}"))
+}
+
+pub fn read_plugin_ui(
+    game_id: &str,
+    digest: &str,
+    engine: &crate::Engine,
+) -> Result<String, String> {
+    let _guard = EDIT.lock().map_err(err)?;
+    if !engine
+        .lock()?
+        .game_settings()?
+        .iter()
+        .any(|game| game.game_id == game_id)
+    {
+        return Err("请先安装或启用该游戏插件。".into());
+    }
+    let entry = installed(game_id)?;
+    read_installed_ui(&entry, &entry.local(), digest)
+}
+
 fn selected(id: &str, hash: &str) -> Result<Entry, String> {
     let guard = STATUS.lock().map_err(err)?;
     let status = &guard.as_ref().ok_or("请先刷新仓库索引。")?.current;
@@ -591,6 +659,33 @@ fn download(entry: &Entry, path: &Path) -> Result<(), String> {
     verify_file(path, entry)
 }
 
+fn stage_ui(
+    entry: &Entry,
+    executable: &Path,
+    download: impl FnOnce(&str, &str) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    let Some(digest) = &entry.ui_sha256 else {
+        return Ok(());
+    };
+    let filename = ui_filename(digest);
+    let path = executable.with_file_name(&filename);
+    if read_ui_file(&path, digest).is_ok() {
+        return Ok(());
+    }
+    let source = verify_ui(download(&entry.repo, &filename)?, digest)?;
+    atomic_save(&path, source.as_bytes())
+}
+
+fn download_ui(entry: &Entry, executable: &Path) -> Result<(), String> {
+    stage_ui(entry, executable, |repo, filename| {
+        let settings = repository_settings()?;
+        if !settings.sources.iter().any(|source| source == repo) {
+            return Err("仓库已移除。".into());
+        }
+        fetch(&client(&settings)?, repo, filename, UI_LIMIT)
+    })
+}
+
 pub fn disable(id: &str, engine: &crate::Engine) -> Result<(), String> {
     let _guard = EDIT.lock().map_err(err)?;
     engine.lock()?.disable_game(id)?;
@@ -598,12 +693,20 @@ pub fn disable(id: &str, engine: &crate::Engine) -> Result<(), String> {
     Ok(())
 }
 
-pub fn install(id: &str, hash: &str, engine: &crate::Engine) -> Result<(), String> {
+pub fn install(
+    id: &str,
+    hash: &str,
+    ui_hash: Option<&str>,
+    engine: &crate::Engine,
+) -> Result<(), String> {
     let _guard = EDIT.lock().map_err(err)?;
     if id == "onemanager" {
         return Err("不能把管理器作为插件安装。".into());
     }
     let mut entry = selected(id, hash)?;
+    if entry.ui_sha256.as_deref() != ui_hash {
+        return Err("仓库插件界面版本发生变化，请重新确认。".into());
+    }
     if let Ok(old) = installed(id) {
         if old.repo != entry.repo
             || Version::parse(&old.version).map_err(err)?
@@ -615,6 +718,8 @@ pub fn install(id: &str, hash: &str, engine: &crate::Engine) -> Result<(), Strin
     entry.installed_version = None;
     let path = entry.local();
     download(&entry, &path)?;
+    // Stage both packages before the single receipt switch, including UI-only updates.
+    download_ui(&entry, &path)?;
     let requirements = engine.lock()?.plugin_requirements(id)?;
     let manifest = plugins::describe_package(&path, id, &requirements.1)?;
     if requirements.0 && !manifest.can_launch {
@@ -694,7 +799,135 @@ mod tests {
                 let file = format!("{digest}.jpg");
                 verify_jpeg(&fetch(&http, PRIMARY, &file, IMAGE_LIMIT).unwrap(), digest).unwrap();
             }
+            if let Some(digest) = &entry.ui_sha256 {
+                let file = ui_filename(digest);
+                read_ui_file(&base.join(&file), digest).unwrap();
+                verify_ui(fetch(&http, PRIMARY, &file, UI_LIMIT).unwrap(), digest).unwrap();
+            }
         }
+    }
+
+    #[test]
+    fn ui_digest_is_optional_and_must_be_hexadecimal() {
+        let mut raw = serde_json::json!({
+            "protocol": 1,
+            "plugins": [{
+                "id": "test-game",
+                "name": "test",
+                "version": "1.2.3",
+                "sha256": checksum(b"executable"),
+                "notes": ""
+            }]
+        });
+        let decode = |raw: &serde_json::Value| {
+            parse_index(raw.to_string().as_bytes(), PRIMARY)
+                .map(|mut index| index.plugins.remove(0))
+        };
+        let legacy = decode(&raw).unwrap();
+        assert!(legacy.ui_sha256.is_none());
+        assert!(serde_json::to_value(&legacy)
+            .unwrap()
+            .get("uiSha256")
+            .is_none());
+        let digest = checksum(b"export {}");
+        raw["plugins"][0]["uiSha256"] = digest.to_ascii_uppercase().into();
+        assert_eq!(
+            decode(&raw).unwrap().ui_sha256.as_deref(),
+            Some(digest.as_str())
+        );
+        for invalid in [
+            "../resources/ui.js".to_owned(),
+            "z".repeat(64),
+            "a".repeat(63),
+        ] {
+            raw["plugins"][0]["uiSha256"] = invalid.into();
+            assert!(decode(&raw).is_err());
+        }
+    }
+
+    #[test]
+    fn ui_source_requires_matching_digest_and_nonempty_utf8_within_limit() {
+        let source = "export const title = '界面'";
+        let digest = checksum(source.as_bytes());
+        assert_eq!(
+            verify_ui(source.as_bytes().to_vec(), &digest).unwrap(),
+            source
+        );
+        assert!(verify_ui(b"export {}".to_vec(), &digest).is_err());
+        for invalid in [
+            vec![],
+            b" \t\n".to_vec(),
+            vec![0xff],
+            vec![b'a'; UI_LIMIT as usize + 1],
+        ] {
+            let digest = checksum(&invalid);
+            assert!(verify_ui(invalid, &digest).is_err());
+        }
+    }
+
+    #[test]
+    fn ui_cache_uses_selected_source_and_cannot_replace_an_installed_digest() {
+        let old_source = "export const title = 'old'";
+        let old_hash = checksum(old_source.as_bytes());
+        let new_source = "export const title = 'new'";
+        let new_hash = checksum(new_source.as_bytes());
+        let raw = serde_json::json!({
+            "protocol": 1,
+            "plugins": [{
+                "id": "test-game",
+                "name": "test",
+                "version": "1.2.3",
+                "sha256": checksum(b"executable"),
+                "notes": "",
+                "repo": "untrusted/override",
+                "uiSha256": old_hash
+            }]
+        });
+        let old = parse_index(raw.to_string().as_bytes(), "selected/source")
+            .unwrap()
+            .plugins
+            .remove(0);
+        let mut new = old.clone();
+        new.ui_sha256 = Some(new_hash.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let executable = dir.path().join("plugin.exe");
+        stage_ui(&old, &executable, |repo, filename| {
+            assert_eq!(repo, "selected/source");
+            assert_eq!(filename, format!("{old_hash}.js"));
+            Ok(old_source.as_bytes().to_vec())
+        })
+        .unwrap();
+        stage_ui(&old, &executable, |_, _| {
+            panic!("valid UI should use the cache")
+        })
+        .unwrap();
+        assert!(stage_ui(&new, &executable, |_, _| Ok(old_source.as_bytes().to_vec())).is_err());
+        assert_eq!(
+            read_installed_ui(&old, &executable, &old_hash).unwrap(),
+            old_source
+        );
+        assert!(read_installed_ui(&new, &executable, &new_hash).is_err());
+        assert!(read_installed_ui(&old, &executable, "../plugin.exe").is_err());
+
+        stage_ui(&new, &executable, |_, _| Ok(new_source.as_bytes().to_vec())).unwrap();
+        assert!(read_installed_ui(&old, &executable, &new_hash).is_err());
+        assert_eq!(
+            read_installed_ui(&new, &executable, &new_hash).unwrap(),
+            new_source
+        );
+        let catalog = CatalogManifest {
+            manifest: old.stub(),
+            ui_sha256: old.ui_sha256.clone(),
+        };
+        assert_eq!(serde_json::to_value(catalog).unwrap()["uiSha256"], old_hash);
+
+        atomic_save(&dir.path().join(ui_filename(&old_hash)), b"tampered").unwrap();
+        assert!(read_installed_ui(&old, &executable, &old_hash).is_err());
+        stage_ui(&old, &executable, |_, _| Ok(old_source.as_bytes().to_vec())).unwrap();
+        assert_eq!(
+            read_installed_ui(&old, &executable, &old_hash).unwrap(),
+            old_source
+        );
     }
 
     #[test]

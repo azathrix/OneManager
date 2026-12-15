@@ -61,6 +61,10 @@ function decideTrust(approved: boolean) {
 async function installGame(id: string) {
   const entry = repository.value.plugins.find(item => item.id === id)
   if (!entry || decide || active.value) return false
+  if (pluginView.value?.hasDraft(id)) {
+    error.value = '此游戏还有未保存的更改，请先保存或取消再更新插件。'
+    return false
+  }
   if (entry.repo !== 'azathrix/OneManager') {
     thirdParty.value = entry
     await nextTick()
@@ -213,8 +217,9 @@ async function confirmExecution() {
     <template v-if="thirdParty">
       <h2>信任并运行第三方插件？</h2>
       <p>{{ thirdParty.name }} v{{ thirdParty.version }} · {{ thirdParty.repo }}</p>
-      <p class="window-scope">安装时会立即运行此仓库提供的 Windows 程序，它拥有当前账户权限。文件校验无法证明代码安全，请仅安装你信任的插件。</p>
+      <p class="window-scope">安装时会立即运行此仓库提供的 Windows 程序，它拥有当前账户权限。插件界面代码在管理器中运行。文件校验无法证明代码安全，请仅安装你信任的插件。</p>
       <small style="overflow-wrap:anywhere">SHA-256 {{ thirdParty.sha256 }}</small>
+      <small v-if="thirdParty.uiSha256" style="overflow-wrap:anywhere">界面 SHA-256 {{ thirdParty.uiSha256 }}</small>
       <footer class="flex confirm-actions">
         <button type="button" class="btn secondary push" autofocus @click="decideTrust(false)">取消</button>
         <button type="button" class="btn primary" @click="decideTrust(true)">信任并安装</button>

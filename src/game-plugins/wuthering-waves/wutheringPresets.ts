@@ -1,13 +1,4 @@
-export interface TablePreset {
-  id: string
-  name: string
-  tasks: string[]
-  options?: Record<string, Record<string, unknown>>
-  page: string
-  effects: string
-  limits: string
-  review?: string
-}
+import type { TablePreset } from '../sdk/types'
 
 export const wutheringPresets: TablePreset[] = [
   {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { ArrowDown, ArrowUp, Braces, ChevronRight, Clipboard, Copy, GripVertical, Plus, Repeat, Swords, Trash2, Users, X } from '@lucide/vue'
-import { moveTo, useSortable } from './sortable'
+import { moveTo, useSortable } from '../../plugins/sortable'
 import {
   combatCharacters, combatSlots, createStrategy, libraryIssue, maxRotationMs, maxRotationSteps, minRotationMs, rotationActions,
   type CombatLibrary, type CombatStrategy, type CombatTeam, type RotationStep,

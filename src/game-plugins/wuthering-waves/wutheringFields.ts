@@ -1,4 +1,4 @@
-import routes from '../../src-tauri/src/plugins/wuthering/routes.json'
+import routes from '../../../src-tauri/src/plugins/wuthering/routes.json'
 
 export const echoRoutes = routes
 export const teamExample = '安可，维里奈，散华'

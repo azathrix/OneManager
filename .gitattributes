@@ -1,3 +1,4 @@
 registry/*.exe binary
 registry/*.jpg binary
+registry/*.js binary
 registry/index.json text eol=lf

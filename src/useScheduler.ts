@@ -1,3 +1,4 @@
+import { syncInterfaces } from './pluginRuntime'
 import { ref, shallowRef, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -6,7 +7,7 @@ import type { GameSettings, Group, Item, Plugin, Profile, Snapshot } from './mod
 
 export interface FeedEntry {
   id: string; name: string; version: string; notes: string; repo: string; sha256: string
-  coverSha256?: string; iconSha256?: string
+  uiSha256?: string; coverSha256?: string; iconSha256?: string
   installedVersion?: string | null
 }
 interface Catalog {
@@ -92,6 +93,7 @@ export function useScheduler() {
     pluginsError.value = ''
     try {
       const result = await invoke<Catalog>('plugin_catalog', { cached })
+      await syncInterfaces(result.manifests)
       plugins.value = result.manifests
       // Local plugin changes keep the same artwork and any in-flight downloads.
       if (!cached) imageWarnings.clear()
@@ -132,7 +134,7 @@ export function useScheduler() {
     data, ready, busy, cancelling, error, clockError, settings,
     repository, reloadNeeded,
     installPackage: async (entry: FeedEntry) => {
-      if (!await change('install_game', { gameId: entry.id, sha256: entry.sha256 })) return false
+      if (!await change('install_game', { gameId: entry.id, sha256: entry.sha256, uiSha256: entry.uiSha256 ?? null })) return false
       await refreshPlugins(true)
       return !pluginsError.value
     },

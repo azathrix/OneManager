@@ -1,4 +1,4 @@
-import type { Plugin, PluginTask, Profile } from '../model'
+import type { Plugin, PluginTask, Profile } from '../../model'
 import { initialLibrary, libraryIssue, teamCombat, type CombatLibrary } from './combatLibrary'
 import { validField } from './wutheringFields'
 

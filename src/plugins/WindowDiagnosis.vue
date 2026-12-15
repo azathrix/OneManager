@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { invoke } from '@tauri-apps/api/core'
 import { ScanLine, LoaderCircle, CircleCheck, CircleAlert } from '@lucide/vue'
 
-const props = defineProps<{ gameId:string; disabled:boolean; blocked:string }>()
 type Check = { Ok:string } | { Err:string }
-const report = ref<{capture:Check; inputAccess:Check}>()
+type Report = { capture:Check; inputAccess:Check }
+const props = defineProps<{ diagnose:() => Promise<Report>; disabled:boolean; blocked:string }>()
+const report = ref<Report>()
 const error = ref('')
 const running = ref(false)
 const labels = { capture:'后台画面', inputAccess:'操作权限' }
@@ -15,7 +15,7 @@ async function diagnose() {
   report.value = undefined
   running.value = true
   try {
-    report.value = await invoke('diagnose_game', { gameId:props.gameId })
+    report.value = await props.diagnose()
   } catch (e) { error.value = String(e) }
   finally { running.value = false }
 }

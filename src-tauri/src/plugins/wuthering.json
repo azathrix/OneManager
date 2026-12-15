@@ -3,8 +3,8 @@
   "gameId": "wuthering-waves",
   "name": "鸣潮",
   "taskId": "daily-checks",
-  "version": "0.3.18",
-  "releaseNotes": "新增常驻辅助、队伍和战斗轴，支持冥歌海墟上下半场分别使用战斗方案。新版任务表领取日常或福利后自动核对场景并返回大世界。",
+  "version": "0.3.19",
+  "releaseNotes": "鸣潮独立提供游戏设置、任务表、常驻辅助和队伍战斗配置。更新插件时保留原有任务和方案。",
   "description": "默认自动启动鸣潮，已打开时直接连接。请逐项核对会消耗游戏资源的设置。",
   "tasks": [
     {

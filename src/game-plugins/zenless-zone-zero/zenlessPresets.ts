@@ -1,4 +1,4 @@
-import type { TablePreset } from './wutheringPresets'
+import type { TablePreset } from '../sdk/types'
 
 export const zenlessPresets: TablePreset[] = [
   {

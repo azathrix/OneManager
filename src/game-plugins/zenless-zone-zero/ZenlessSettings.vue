@@ -1,22 +1,13 @@
 <script lang="ts">
-import type { Plugin, Profile } from '../model'
+import type { Plugin, PluginTask, Profile } from '../../model'
+import { isRecord, maxInterval, minInterval, validInterval } from './defaults'
 
 type TaskRow = { id: string; taskId: string; enabled?: boolean; params: Record<string, unknown> }
 
 const taskLimit = 32
-const minInterval = 300
-const maxInterval = 3000
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
 
 function taskRow(value: unknown): value is TaskRow {
   return isRecord(value) && typeof value.id === 'string' && typeof value.taskId === 'string' && isRecord(value.params)
-}
-
-function validInterval(value: unknown) {
-  return typeof value === 'number' && Number.isInteger(value) && value >= minInterval && value <= maxInterval
 }
 
 function validParams({ taskId, params }: TaskRow) {
@@ -46,10 +37,15 @@ export function validZenlessConfig(config: Profile['config'], plugin: Plugin): b
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from 'vue'
 import { ArrowDown, ArrowUp, ChevronRight, Copy, GripVertical, Plus, ToggleLeft, ToggleRight, Trash2, X } from '@lucide/vue'
-import TaskPicker from './TaskPicker.vue'
-import { moveTo, useSortable } from './sortable'
+import TaskPicker from '../../plugins/TaskPicker.vue'
+import { moveTo, useSortable } from '../../plugins/sortable'
 
-const props = defineProps<{ plugin: Plugin }>()
+const props = defineProps<{ plugin: Plugin; defaults?: (task: PluginTask) => Record<string, unknown> }>()
+const notes = {
+  'check-window': { page: '已打开的绝区零国服窗口，可要求停在快捷手册', effects: '只读取画面，无资源消耗' },
+  'open-errands': { page: '街区或已打开的快捷手册。自动启动时使用客户端保留的登录状态', effects: '打开快捷手册并切换到日常页，无资源消耗' },
+  'claim-engagement': { page: '快捷手册日常页，可先安排「切换到日常」', effects: '尝试领取今日最大活跃度奖励，无资源消耗' },
+}
 const config = defineModel<Profile['config']>('config', { required: true })
 const uid = useId()
 const typeToAdd = ref(props.plugin.tasks[0]?.id ?? '')
@@ -91,7 +87,7 @@ async function insertTask(row: Omit<TaskRow, 'id'>, index = rows.value.length) {
 
 function addTask(taskId: string) {
   const task = taskTypes.value.get(taskId)
-  if (task) void insertTask({ taskId, params: task.defaults })
+  if (task) void insertTask({ taskId, params: props.defaults?.(task) ?? task.defaults })
 }
 
 function toggleTask(row: TaskRow) {
@@ -183,7 +179,7 @@ function setParam(key: string, event: Event) {
       <p v-if="!rows.length" class="muted">添加至少一项任务后即可保存。</p>
       <p v-else-if="!activeCount" class="task-warning failed" role="status">至少启用一项任务后即可保存。</p>
       <div class="task-add">
-        <TaskPicker :game-name="plugin.name" :tasks="plugin.tasks" :full="rows.length >= taskLimit" @add="addTask"/>
+        <TaskPicker :game-name="plugin.name" :tasks="plugin.tasks" :notes="notes" :full="rows.length >= taskLimit" @add="addTask"/>
         <select v-model="typeToAdd" data-testid="task-type-to-add" aria-label="选择要添加的任务" :disabled="rows.length >= taskLimit">
           <optgroup v-for="category in categories" :key="category" :label="category ?? plugin.name">
             <option v-for="task in plugin.tasks.filter(task => task.category === category)" :key="task.id" :value="task.id">{{ task.name }}</option>

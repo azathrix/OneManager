@@ -1,6 +1,6 @@
 # 游戏插件
 
-OneManager 0.3.18 从静态 GitHub 仓库安装独立 Rust 进程。鸣潮 0.3.18 和绝区零 0.1.2 保留各自的 Vue 配置页，其他提供兼容任务清单的插件使用通用编辑器。停用保留插件文件、任务表和路径。
+OneManager 0.3.19 从静态 GitHub 仓库安装插件。鸣潮 0.3.19、绝区零 0.1.3 分别提供自己的游戏详情、设置、任务编辑器和 Rust 进程。停用保留插件文件、任务表、配置和路径。
 
 
 管理器在应用启动时自动刷新一次。切换导航、返回游戏中心或切换封面与图标时，直接使用当前列表和图片。安装、停用及重新检测客户端路径时，只结合内存中的索引更新本地插件状态。手动刷新、保存仓库或代理设置以及加载失败后点击「重新加载」会重新请求索引。
@@ -14,12 +14,15 @@ OneManager 0.3.18 从静态 GitHub 仓库安装独立 Rust 进程。鸣潮 0.3.1
 | `app` | 可省略，官方源可提供 ID 为 `onemanager` 的管理器条目 |
 | `plugins` | 插件条目数组，同一来源中每个游戏 ID 唯一。跨来源出现相同 ID 时，按来源顺序选用条目，已安装插件绑定原来源 |
 | `plugins[].coverSha256`、`plugins[].iconSha256` | 可选的封面和图标摘要。仓库在同一目录提供对应的 `<小写 SHA-256>.jpg`，每张 JPEG 不超过 1 MiB |
+| `plugins[].uiSha256` | 可选的独立界面包摘要。同目录提供 `<小写 SHA-256>.js`，UTF-8 编码，最大 2 MiB |
 
-每个包条目包含 `id`、`name`、语义化 `version`、更新说明 `notes` 和 `sha256`。管理器根据来源、ID 和版本从同一目录读取 `<id>-<version>.exe`。索引上限 512 KiB，包上限 96 MiB。`npm run build:registry` 编译 release 插件 examples 和内嵌前端的 release 管理器，生成索引和对应 EXE 到本地 `registry/`。
+每个包条目包含 `id`、`name`、语义化 `version`、更新说明 `notes` 和 `sha256`。管理器根据来源、ID 和版本从同一目录读取 `<id>-<version>.exe`。索引上限 512 KiB，包上限 96 MiB。`npm run build:registry` 编译 release 插件 examples 和内嵌前端的 release 管理器，生成索引、对应 EXE 和独立界面包 到本地 `registry/`。
 
 游戏中心按插件条目生成卡片，忽略旧索引中的 `planned`。加载图片沿用仓库代理，校验后按摘要缓存，缺图时使用插件名称生成字标。旧插件的配置提醒只在控制台显示。官方插件打包时从 `src/assets/games/<gameId>.jpg` 和 `<gameId>-icon.jpg` 读取原图，管理器前端不打包这些资源。用 `npm run build:registry -- --reuse-plugins` 逐包复用版本相同且摘要匹配的插件，新版本会重新构建。同一未发布版本再次打包时可追加 `--rebuild=wuthering-waves`。已发布插件变更须另升版本。
 
 ### 安装和更新的信任边界
+
+- 界面代码和管理器共享 WebView 与 Vue 运行时，接口用于限定正常业务调用，不提供安全沙箱。不要安装不可信来源的程序或界面。浏览索引不会运行未安装的界面。安装时先核对程序和界面摘要，完成清单与存量配置检查后切换安装记录。加载已启用的界面时只读本地记录指向的文件并重新校验摘要。界面损坏时可从详情修复或停用。
 
 - 只添加信任的 GitHub 仓库。安装或更新第三方插件时，界面会要求额外确认。管理器按索引的 SHA-256 核对下载，启动插件读取并核对其协议、游戏 ID、名称和版本。SHA-256 校验的是包与索引的一致性，仓库发布者同时控制两者。插件进程以当前 Windows 用户权限运行，进程隔离用于任务通信和退出清理。
 - 已安装包在每次使用前校验本地文件。插件更新保留原来源、任务表和游戏设置。已排队或运行时禁止启用新版本，启用失败时恢复原安装记录。移除来源后，本地已安装包仍可使用。
@@ -58,10 +61,15 @@ OneManager 0.3.18 从静态 GitHub 仓库安装独立 Rust 进程。鸣潮 0.3.1
 ## 添加游戏
 
 1. 参考 [Rust 示例入口](../src-tauri/examples/)定义独立 EXE，在 [插件目录](../src-tauri/src/plugins/)提供清单、默认配置、整表校验和执行函数。窗口识别和游戏语义由插件处理。
-2. 通用编辑器按 `defaults` 提供参数控件、增删和排序。需要专属行为时可在 [PluginView](../src/PluginView.vue) 注册接收 `plugin` 与 `v-model:config` 的组件。任务表保存前仍由插件校验。
-3. 运行请求包含任务表快照和本次启动许可。声明 `canLaunch` 的插件可使用按需启动。插件按序执行任务行，等待或进入下一行前检查取消。`TaskResult.retryable` 表示整张表可安全重放。新增插件应覆盖清单、校验、执行顺序和取消测试。
+2. 在 `src/game-plugins/<gameId>/index.ts` 默认导出 [PluginUI](../src/game-plugins/sdk/types.ts)，指定 `api: 1`、`gameId`、`version` 与根组件 `detail`。可提供 `parameters` 格式化运行确认参数，`canLaunch` 描述本表是否允许启动。版本应匹配插件清单，兼容旧版本需在 `compatibleVersions` 明确声明。
+3. 详情组件通过 `DetailProps` 接收本游戏的设置、任务表、关联调度与运行状态。通过 `api.savePath` 保存启动参数，通过 `api.saveWorkspace` 带原值保存专属配置。用 `api.dirty` 报告草稿，并按需暴露 `leave`、`locate`、`createTable`。调用 SDK 完成诊断、任务表读写、运行和停止，不直接引入 Tauri。宿主负责封面与返回、安装更新、存储和调度。
+4. 可参考[鸣潮](../src/game-plugins/wuthering-waves/Detail.vue)自行实现所有标签页，或像[绝区零](../src/game-plugins/zenless-zone-zero/Detail.vue)复用可选的 [StandardDetail](../src/game-plugins/sdk/StandardDetail.vue)，通过 `#game-settings` 增加专属控件。旧仓库未提供界面包时使用通用编辑器。旧安装已有专属包可用时，在详情更新后加载新界面。
+5. [构建脚本](../scripts/build-registry.mjs)扫描 `src-tauri/src/plugins/*.json`，按 `gameId` 匹配 Rust example、前端入口和两张图片。独立界面包默认导出接收宿主 Vue 的工厂，返回 `{ui, css}`。新游戏不需要在宿主增加页面注册或游戏分支。
+6. 运行请求包含任务表快照和本次启动许可。声明 `canLaunch` 的插件可使用按需启动。插件按序执行任务行，等待或进入下一行前检查取消。`TaskResult.retryable` 表示整张表可安全重放。新增插件应覆盖清单、校验、执行顺序和取消测试。
 
-## 绝区零 0.1.2
+## 绝区零 0.1.3
+
+在「游戏设置 → 快捷手册」设置默认识别间隔（300–3000 毫秒）和窗口检查是否要求打开手册。保存后用于新增任务和复制预设，已有任务保留各自参数。
 
 参考 [OneDragon 的活跃度领取流程](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/blob/e637675144b19398d38911453e51c533e3114a76/src/zzz_od/application/engagement_reward/engagement_reward_app.py) 和[快捷手册界面定义](https://github.com/OneDragon-Anything/ZenlessZoneZero-OneDragon/blob/e637675144b19398d38911453e51c533e3114a76/assets/game_data/screen_info/compendium.yml)。本地实现仅依赖 Windows OCR 和已核实的游戏窗口。未接入上游进程、模型或模板。
 
@@ -71,7 +79,7 @@ OneManager 0.3.18 从静态 GitHub 仓库安装独立 Rust 进程。鸣潮 0.3.1
 
 ## 鸣潮插件工作区
 
-0.3.18 的管理器根据鸣潮清单中的 `whimpering-wastes` 入口加载专属工作区。更早的鸣潮插件保留原编辑器。新版表写入 `flowVersion: 1`，复用领取回执并在日常或福利完成后处理场景交接。旧表省略此字段并按原顺序执行。精简副本保留功能任务的参数和启用状态，排除旧检查、导航、限时辅助与账号行，保存时取得新表 ID。
+鸣潮 0.3.19 的独立界面根据插件能力显示任务表、常驻辅助、战斗配置、队伍管理、插件设置和游戏设置。新版表写入 `flowVersion: 1`，复用领取回执并在日常或福利完成后处理场景交接。旧表省略此字段并按原顺序执行。精简副本保留功能任务的参数和启用状态，排除旧检查、导航、限时辅助与账号行，保存时取得新表 ID。
 
 `plugin_workspaces` 按游戏 ID 保存队伍、方案、常驻开关和默认值。新表用 `teamBindings[行ID][combat | firstCombat | secondCombat]` 关联队伍 ID，同时在参数里保存可独立执行的快照。保存配置时一并校验工作区原值、被修改任务表和启用的定时引用，在同一事务更新这些快照。停用和再启用保留工作区，已入队的轮次不变。
 

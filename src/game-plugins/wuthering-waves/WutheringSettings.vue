@@ -1,5 +1,5 @@
 <script lang="ts">
-import type { Plugin, PluginTask, Profile } from '../model'
+import type { Plugin, PluginTask, Profile } from '../../model'
 import AccountCards, { cardIssue, type AccountCard } from './AccountCards.vue'
 import { combatDefaults, teamCombat, validRotation } from './combatLibrary'
 import { echoRoutes, teamExample, fields, validField, optionIssue, selectedStats, stats } from './wutheringFields'
@@ -128,8 +128,9 @@ export function validWutheringConfig(config: Profile['config'], plugin: Plugin) 
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { ArrowDown, ArrowUp, ChevronRight, Copy, Eye, Gamepad2, Gift, GripVertical, Monitor, Plus, ToggleLeft, ToggleRight, Trash2, X } from '@lucide/vue'
-import TaskPicker from './TaskPicker.vue'
-import { moveTo, useSortable } from './sortable'
+import TaskPicker from '../../plugins/TaskPicker.vue'
+import { notes } from './notes'
+import { moveTo, useSortable } from '../../plugins/sortable'
 
 const props = defineProps<{ plugin: Plugin; embedded?: boolean; workspace?: WutheringWorkspace }>()
 const uid = useId()
@@ -375,7 +376,7 @@ function patchTask(options: Record<string, unknown>) {
       <p v-if="!rows.length" class="task-empty muted">{{ embedded ? '可按需添加此账号的附加任务。' : '添加至少一项任务后即可保存。' }}</p>
       <p v-else-if="!embedded && !activeCount" class="task-warning failed" role="status">至少启用一项任务后即可保存。</p>
       <div class="task-add">
-        <TaskPicker v-if="!embedded" :game-name="plugin.name" :tasks="pickerTasks" :full="rows.length >= maxTasks" @add="addTask"/>
+        <TaskPicker v-if="!embedded" :notes="notes" :game-name="plugin.name" :tasks="pickerTasks" :full="rows.length >= maxTasks" @add="addTask"/>
         <select v-model="typeToAdd" data-testid="task-type-to-add" aria-label="选择要添加的任务"
           :disabled="rows.length >= maxTasks">
           <optgroup v-for="category in categories" :key="category" :label="category ?? plugin.name">

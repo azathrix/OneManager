@@ -1,15 +1,27 @@
+import { buildPluginUI } from './build-plugin-ui.mjs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)))
 if (process.platform !== 'win32') throw new Error('请在 Windows 上构建仓库。')
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
-const plugins = ['wuthering', 'zenless'].map(name => readJson('src-tauri/src/plugins/' + name + '.json'))
+const manifests = 'src-tauri/src/plugins/'
+const plugins = readdirSync(manifests).filter(file => file.endsWith('.json')).sort().map(file => readJson(manifests + file))
 const { version } = readJson('package.json')
 const previous = process.argv.includes('--reuse-plugins') ? readJson('registry/index.json') : null
+const ui = new Map()
+mkdirSync('registry', { recursive: true })
+for (const plugin of plugins) {
+  const previousUI = published(plugin.gameId, plugin.version)?.uiSha256
+  if (previousUI) {
+    const bytes = readFileSync('registry/' + previousUI + '.js')
+    if (createHash('sha256').update(bytes).digest('hex') !== previousUI) throw Error(plugin.gameId + ' 插件界面校验失败')
+  }
+  ui.set(plugin.gameId, previousUI ?? await buildPluginUI(plugin))
+}
 const release = 'src-tauri/target/release/'
 // Keep dependency source locations in panic messages without publishing the build user's home.
 const flags = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ?? process.env.RUSTFLAGS?.split(/\s+/).filter(Boolean) ?? []
@@ -28,7 +40,6 @@ for (const plugin of plugins) {
 }
 execFileSync(process.execPath, ['node_modules/@tauri-apps/cli/tauri.js', 'build', '--no-bundle', '--', '--locked'], { stdio: 'inherit' })
 
-mkdirSync('registry', { recursive: true })
 function bundle(id, name, version, notes, path) {
   const bytes = readFileSync(release + path)
   if (bytes.includes(homedir()) || bytes.includes(Buffer.from(homedir(), 'utf16le'))) throw new Error('构建文件包含用户目录 ' + path)
@@ -52,11 +63,11 @@ function pluginEntry({gameId: id, version, name, releaseNotes: notes}) {
   if (!entry || entry.name !== name || createHash('sha256').update(readFileSync('registry/' + id + '-' + version + '.exe')).digest('hex') !== entry.sha256) {
     throw new Error('已有插件版本或摘要不匹配，请重新编译 ' + id)
   }
-  return { ...entry, notes, coverSha256: artwork(id, ''), iconSha256: artwork(id, '-icon') }
+  return { ...entry, notes, uiSha256: ui.get(id), coverSha256: artwork(id, ''), iconSha256: artwork(id, '-icon') }
 }
 const index = {
   protocol: 1,
-  app: bundle('onemanager', 'OneManager', version, '鸣潮新增常驻辅助、战斗配置、队伍管理和插件设置。可编排功能任务、配置双队海墟与自定义战斗轴。请同步更新鸣潮插件。', 'onemanager.exe'),
+  app: bundle('onemanager', 'OneManager', version, '游戏详情和设置随插件独立更新。请同时更新鸣潮和绝区零插件，原有任务表和调度继续保留。', 'onemanager.exe'),
   plugins: plugins.map(pluginEntry),
 }
 writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

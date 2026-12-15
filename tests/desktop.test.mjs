@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { expect as playwrightExpect } from 'playwright/test';
 import { registerWutheringDesktopTests } from './desktop-wuthering.mjs';
+import { registerZenlessTests } from './desktop-zenless.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const executable = join(root, 'src-tauri', 'target', 'debug', 'onemanager.exe');
@@ -127,14 +128,19 @@ async function launchDesktop(t, dataDirectory, { repositoryDirectory } = {}) {
   return { page, stop };
 }
 
-async function launchLegacyDesktop(t, dataDirectory) {
+async function launchLegacyDesktop(t, dataDirectory, { withUI = true } = {}) {
   const source = join(root, 'registry');
   const repositoryDirectory = join(dataDirectory, 'legacy-registry');
   const index = JSON.parse(await readFile(join(source, 'index.json'), 'utf8'));
+  const legacy = withUI ? legacyWuthering : {
+    version: '0.3.18', sha256: '3c79f12400361bf5b1d600d7d960dffe8215764d1060c959058d6d2328ab4733',
+    notes: '鸣潮 0.3.18',
+  };
   index.plugins = index.plugins.map(plugin => plugin.id === legacyWuthering.id
-    ? { ...plugin, ...legacyWuthering } : plugin);
+    ? { ...plugin, ...legacy, uiSha256: withUI ? plugin.uiSha256 : undefined } : plugin);
   const files = new Set([index.app, ...index.plugins].filter(Boolean).flatMap(entry => [
     `${entry.id}-${entry.version}.exe`,
+    ...(entry.uiSha256 ? [entry.uiSha256 + '.js'] : []),
     ...[entry.coverSha256, entry.iconSha256].filter(Boolean).map(hash => `${hash}.jpg`),
   ]));
   await mkdir(repositoryDirectory, { recursive: true });
@@ -290,6 +296,88 @@ test('启动只自动刷新一次，切页和详情返回复用目录，检测�
   await id('repository-refresh').click();
   await expect(id('repository-refresh')).toBeEnabled();
   expect(await calls()).toEqual([false, true, true, false]);
+});
+
+test('无界面包的旧安装可升级，损坏的界面可修复，停用后卸载样式并拒绝读取', {
+  skip: process.platform !== 'win32', timeout: 65_000,
+}, async t => {
+  const data = await desktopData('desktop-ui-upgrade');
+  const first = await launchLegacyDesktop(t, data, {withUI: false});
+  await installWuthering(first.page);
+  await first.page.getByTestId('game-settings-tab').click();
+  await expect(first.page.getByTestId('plugin-version')).toHaveText('v0.3.18');
+  const path = join(data, 'invalid.exe');
+  await saveGamePath(first.page, path);
+  await first.stop();
+  const current = await launchDesktop(t, data);
+  let page = current.page;
+  const id = key => page.getByTestId(key);
+  const button = name => page.getByRole('button', {name, exact:true});
+  const style = () => page.locator('style[data-plugin-ui="wuthering-waves"]');
+  await openGame(page);
+  await expect(style()).toHaveCount(0);
+  await expect(button('停用插件')).toBeEnabled();
+  await button('更新插件').click();
+  await expect(id('game-teams-tab')).toBeVisible({timeout: 15_000});
+  await id('game-settings-tab').click();
+  await expect(id('field-gamePath')).toHaveValue(path);
+  await id('game-detect').click();
+  await expect(id('game-detect')).toBeEnabled();
+  await expect(style()).toHaveCount(1);
+  await current.stop();
+
+  const entry = JSON.parse(await readFile(join(data, 'repository', 'installed', 'wuthering-waves.json'), 'utf8'));
+  const file = join(data, 'repository', 'packages', entry.id, entry.sha256, entry.uiSha256 + '.js');
+  expect(sha256(await readFile(file))).toBe(entry.uiSha256);
+  await writeFile(file, 'throw Error("invalid fixture")');
+  page = (await launchDesktop(t, data)).page;
+  await openGame(page);
+  await expect(page.getByRole('alert').filter({hasText:'本地插件界面不可用'})).toBeVisible();
+  await expect(style()).toHaveCount(0);
+  await button('修复插件').click();
+  await expect(id('game-teams-tab')).toBeVisible({timeout: 15_000});
+  await expect(style()).toHaveCount(1);
+  expect(sha256(await readFile(file))).toBe(entry.uiSha256);
+  await id('game-settings-tab').click();
+  await id('game-disable').click();
+  await button('确认停用').click();
+  await expect(style()).toHaveCount(0);
+  await expect(id('plugin-wuthering-waves')).toHaveAccessibleName('安装插件 鸣潮');
+  const result = await page.evaluate(async ({id, uiSha256}) => {
+    try { await window.__TAURI_INTERNALS__.invoke('plugin_ui', {gameId:id, digest:uiSha256}); }
+    catch (error) { return String(error); }
+    return 'unexpected access';
+  }, entry);
+  expect(result).toContain('请先安装或启用');
+});
+
+test('仅替换仓库的界面包即可更新游戏设置，无需更换管理器或游戏进程', {
+  skip: process.platform !== 'win32', timeout: 45_000,
+}, async t => {
+  const data = await desktopData('desktop-custom-ui');
+  const repositoryDirectory = join(data, 'custom-registry');
+  await mkdir(repositoryDirectory);
+  const source = join(root, 'registry');
+  const index = JSON.parse(await readFile(join(source, 'index.json'), 'utf8'));
+  const entry = index.plugins.find(row => row.id === zenless.gameId);
+  const js = await readFile(join(source, entry.uiSha256 + '.js'), 'utf8');
+  const variant = js.replace('两次识别的默认间隔', '插件自定义识别间隔');
+  expect(variant !== js).toBe(true);
+  entry.uiSha256 = sha256(variant);
+  for (const file of [entry.id + '-' + entry.version + '.exe', entry.coverSha256 + '.jpg', entry.iconSha256 + '.jpg']) {
+    await copyFile(join(source, file), join(repositoryDirectory, file));
+  }
+  await writeFile(join(repositoryDirectory, entry.uiSha256 + '.js'), variant);
+  await writeFile(join(repositoryDirectory, 'index.json'), JSON.stringify({protocol:1, plugins:[entry]}));
+  const {page} = await launchDesktop(t, data, {repositoryDirectory});
+  await page.getByTestId('plugins-nav').click();
+  const card = page.getByTestId('plugin-' + entry.id);
+  await expect(card).toHaveAccessibleName('安装插件 绝区零');
+  await card.click();
+  await expect(card).toHaveAccessibleName('进入 绝区零', {timeout: 15_000});
+  await card.click();
+  await page.getByTestId('game-settings-tab').click();
+  await expect(page.getByTestId('game-settings')).toContainText('插件自定义识别间隔');
 });
 
 test('真实插件只在确认后执行，任务表独立保存并按星期切换', {
@@ -1510,7 +1598,7 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
   }
   await saveTable(page, name);
   await app.stop();
-  const { page: reopened } = await launchLegacyDesktop(t, data);
+  const { page: reopened, stop: closeLegacy } = await launchLegacyDesktop(t, data);
   await openGame(reopened);
   await reopened.getByTestId('profile-option').filter({ hasText: name }).click();
   await expect(reopened.getByTestId('task-row')).toHaveCount(legacyWutheringTasks.length);
@@ -1541,6 +1629,16 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
   await expect(plan).toContainText('波片总上限');
   await expect(plan).not.toContainText('138****');
   await expect(reopened.getByTestId('run-status')).toHaveCount(0);
+  await closeLegacy();
+  const receipt = JSON.parse(await readFile(join(data,'repository','installed','wuthering-waves.json'), 'utf8'));
+  await writeFile(join(data,'repository','packages',receipt.id,receipt.sha256,receipt.uiSha256+'.js'), 'broken');
+  const {page: recovery} = await launchLegacyDesktop(t, data);
+  await dashboard(recovery);
+  await recovery.getByTestId('run-group').click();
+  const generic = recovery.getByRole('dialog');
+  await expect(generic.getByTestId('confirmed-task')).toHaveCount(legacyWutheringTasks.length);
+  await expect(generic).not.toContainText('138****');
+  await expect(generic).not.toContainText('loginHint');
 });
 
 // Explicit opt-in only. This path cannot select a different plugin or spend resources.
@@ -1579,6 +1677,7 @@ if (process.env.ONEMANAGER_ACCEPT_DAILY === 'claim-daily') {
   });
 }
 
+registerZenlessTests({ expect, desktopData, launchDesktop, saveGamePath, addTask, saveTable });
 registerWutheringDesktopTests({
   root, expect, desktopData, launchDesktop, launchLegacyDesktop, openUpgradedTable, installWuthering, openGame, saveGamePath,
   addTask, saveTable, newSchedule, saved, dashboard,

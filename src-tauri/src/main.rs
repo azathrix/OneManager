@@ -58,10 +58,11 @@ async fn install_game(
     engine: State<'_, Engine>,
     game_id: String,
     sha256: String,
+    ui_sha256: Option<String>,
 ) -> Result<(), String> {
     let shared = engine.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        repository::install(&game_id, &sha256, &Engine(shared))
+        repository::install(&game_id, &sha256, ui_sha256.as_deref(), &Engine(shared))
     })
     .await
     .map_err(|_| "下载插件时发生异常。".to_string())?
@@ -181,6 +182,20 @@ async fn plugin_catalog(
 }
 
 #[tauri::command]
+async fn plugin_ui(
+    engine: State<'_, Engine>,
+    game_id: String,
+    digest: String,
+) -> Result<String, String> {
+    let shared = engine.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        repository::read_plugin_ui(&game_id, &digest, &Engine(shared))
+    })
+    .await
+    .map_err(|_| "读取插件界面失败。".to_string())?
+}
+
+#[tauri::command]
 fn cancel_run(engine: State<Engine>, id: String) -> Result<(), String> {
     engine.lock()?.cancel_run(&id, now())
 }
@@ -228,6 +243,7 @@ fn main() {
             save_game_path,
             order_profiles,
             plugin_catalog,
+            plugin_ui,
             repository::plugin_image,
             repository::repository_settings,
             repository::save_repository_settings,

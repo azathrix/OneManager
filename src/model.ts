@@ -67,6 +67,7 @@ export interface PluginTask {
   category?: string
 }
 export interface Plugin {
+  uiSha256?: string
   protocol: 1
   canLaunch: boolean
   gameId: string

@@ -21,6 +21,7 @@ use std::sync::{atomic::AtomicBool, mpsc::Sender, Arc};
 
 pub(super) const PLUGIN: Plugin = Plugin {
     game_id: "wuthering-waves",
+    can_launch: true,
     entry: "daily-checks",
     manifest: include_str!("wuthering.json"),
     defaults: || {
@@ -45,6 +46,8 @@ struct Settings {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Step {
     id: String,
+    #[serde(default = "super::enabled_by_default")]
+    enabled: bool,
     task_id: String,
     params: Value,
 }
@@ -209,7 +212,12 @@ fn parse(value: &Value) -> Result<(String, Vec<(String, Check)>), String> {
         }
         let check = Check::parse(&step.task_id, &step.params)
             .map_err(|e| format!("第 {} 项任务，{e}", index + 1))?;
-        checks.push((step.id.clone(), check));
+        if step.enabled {
+            checks.push((step.id.clone(), check));
+        }
+    }
+    if checks.is_empty() {
+        return Err("请至少启用一项任务。".into());
     }
     Ok((settings.game_path, checks))
 }
@@ -399,6 +407,9 @@ fn execute_step(io: &impl Control, check: &Check) -> (StepStatus, String) {
     }
     let result = match check {
         Check::Benefits(task) => return task.outcome(io),
+        Check::Assist(task) => return task.outcome(io),
+        Check::Echo(task) => return task.outcome(io),
+        Check::Farm(task) => return task.outcome(io),
         Check::Accounts(accounts) => accounts.run(io),
         _ => run_check(io, check),
     };
@@ -503,7 +514,12 @@ fn world(lines: &[Line]) -> bool {
         })
 }
 
-fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<Progress>) -> TaskResult {
+fn run(
+    value: &Value,
+    cancel: Arc<AtomicBool>,
+    progress: Sender<Progress>,
+    allow_start: bool,
+) -> TaskResult {
     let job = Job {
         cancelled: cancel,
         messages: progress,
@@ -513,7 +529,13 @@ fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<Progress>) -> Ta
         let (path, checks) = parse(value)?;
         job.check()?;
         job.progress("正在核对游戏安装、签名和后台窗口…");
-        let w = find(&path)?;
+        let w = crate::game_window::connect_wuthering(
+            &path,
+            allow_start,
+            || job.check(),
+            |ms| job.wait(ms),
+            |note| job.progress(note),
+        )?;
         let mut results = Vec::new();
         for (index, (id, check)) in checks.iter().enumerate() {
             job.check()?;
@@ -536,7 +558,7 @@ fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<Progress>) -> Ta
                 text.push_str(&format!(" · 操作权限：{access}"));
             }
             let failed = !matches!(status, StepStatus::Success | StepStatus::Skipped);
-            if failed && job.check().is_err() {
+            if failed && status != StepStatus::Unknown && job.check().is_err() {
                 status = StepStatus::Cancelled;
             }
             job.step_progress(id, status, &text);
@@ -563,6 +585,22 @@ fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<Progress>) -> Ta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_steps_are_validated_but_excluded_from_execution() {
+        let mut config = json!({"gamePath":"","tasks":[
+            {"id":"off","enabled":false,"taskId":"probe-window","params":{"requireDailyPage":true}},
+            {"id":"on","taskId":"probe-window","params":{"requireDailyPage":false}}
+        ]});
+        let (_, steps) = parse(&config).unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].0, "on");
+        config["tasks"][1]["enabled"] = json!(false);
+        assert!(parse(&config).is_err());
+        config["tasks"][1]["enabled"] = json!(true);
+        config["tasks"][0]["params"]["requireDailyPage"] = json!("invalid");
+        assert!(parse(&config).is_err());
+    }
 
     #[test]
     fn ordered_instances_keep_their_individual_parameters() {

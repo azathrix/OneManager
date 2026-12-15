@@ -10,8 +10,9 @@ const emit = defineEmits<{ cancel: [id: string]; locate: [gameId: string, profil
 const opened = ref<string>()
 const filters = ['全部', '异常', '已取消']
 const filter = ref(0)
+const needsReview = (run: Run) => run.attempts.some(a => a.steps?.some(step => step.status === 'unknown'))
 const visible = computed(() => props.runs.filter(r => {
-  if (filter.value === 1) return r.status === 'failed' || r.status === 'interrupted'
+  if (filter.value === 1) return r.status === 'failed' || r.status === 'interrupted' || needsReview(r)
   return filter.value === 0 || r.status === 'cancelled'
 }))
 function gameIds(run: Run) {
@@ -56,6 +57,7 @@ function format(ms: number) {
         <span class="flex name">
           <GameIcon v-for="id in gameIds(r).slice(0,3)" :id="id" :key="id"/>
           <b class="truncate">{{ r.group.name }}</b>
+          <small v-if="needsReview(r)" class="review" data-testid="review-needed">待核对</small>
         </span>
         <span :title="new Date(r.createdAt).toLocaleString('zh-CN')">{{ startTime(r.createdAt) }}</span>
         <span>{{ r.trigger === 'manual' ? '手动' : '定时' }}</span>
@@ -67,6 +69,7 @@ function format(ms: number) {
         <ChevronRight :class="{ flip: opened === r.id }"/>
       </button>
     <div v-if="opened === r.id" class="details">
+      <p v-if="needsReview(r)" class="review-warning">部分操作已发出，结果尚未确认。请先在游戏内核对奖励或消耗，再决定是否重跑。</p>
       <div class="flex meta">
         {{ r.trigger === 'manual' ? '手动真实运行' : '定时真实运行' }} · {{ gameIds(r).length }} 款游戏 · {{ r.group.items.length }} 张任务表 · 每款最多重试 {{ r.group.retries }} 次
         <button v-if="isActive(r)" class="push failed" :disabled="busy" @click="emit('cancel',r.id)">
@@ -117,6 +120,8 @@ function format(ms: number) {
   </div>
 </template>
 <style scoped>
+.review { flex: none; padding: 2px 6px; background: #fff1d8; color: #844504; border-radius: 5px; font-weight: 600; }
+.review-warning { margin: 0 0 12px; font-size: 13px; color: #844504; }
 summary { cursor: pointer; color: var(--accent); margin: 8px 0; }
 .top { margin-top: 6px; }
 .filters { padding: 3px; gap: 2px; background: #f1f3f9; border-radius: 10px; }

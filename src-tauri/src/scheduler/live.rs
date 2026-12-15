@@ -25,13 +25,33 @@ pub(super) struct LiveLaunch {
 impl LiveLaunch {
     pub(super) fn for_run(run: &Run) -> Result<Self> {
         let item_index = run.current_item_index()?;
+        let mut item = run.group.items[item_index].clone();
+        if run.attempts.last().unwrap().number > 1 {
+            item.launch_on_demand = false;
+        }
         Ok(Self {
             run_id: run.id.clone(),
             item_index,
             number: run.attempts.last().unwrap().number,
-            item: run.group.items[item_index].clone(),
+            item,
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn retry_never_restarts_the_game_or_changes_the_confirmed_snapshot() {
+    let group = serde_json::from_value(serde_json::json!({
+        "id":"daily","name":"daily","mode":"live","time":"06:00","enabled":false,"retries":1,
+        "items":[{"gameId":"test","launchOnDemand":true}]
+    }))
+    .unwrap();
+    let mut run = Run::new(group, super::Trigger::Manual, 1, "2031-01-01".into());
+    run.start_attempt(0, 1, 1).unwrap();
+    assert!(LiveLaunch::for_run(&run).unwrap().item.launch_on_demand);
+    run.start_attempt(0, 2, 2).unwrap();
+    assert!(!LiveLaunch::for_run(&run).unwrap().item.launch_on_demand);
+    assert!(run.group.items[0].launch_on_demand);
 }
 
 pub(super) struct LiveWorker {
@@ -159,6 +179,38 @@ impl LiveWorker {
                     && attempt.number == self.number
                     && attempt.status == AttemptStatus::Running
             })
+    }
+
+    // 取消先写库，插件随后才可能发现扣费或领取缺少回执。仅补充风险，不恢复执行。
+    pub(super) fn record_cancelled_risk(&self, run: &mut Run) -> bool {
+        if run.id != self.run_id || run.status != RunStatus::Cancelled || self.result.is_none() {
+            return false;
+        }
+        let Some(attempt) = run.attempts.last_mut().filter(|a| {
+            a.status == AttemptStatus::Cancelled
+                && a.item_index == Some(self.item_index)
+                && a.number == self.number
+        }) else {
+            return false;
+        };
+        let mut changed = false;
+        for step in self
+            .steps
+            .iter()
+            .filter(|s| s.status == StepStatus::Unknown)
+        {
+            match attempt.steps.iter_mut().find(|old| old.id == step.id) {
+                Some(old) if old.status == StepStatus::Cancelled => {
+                    old.status = StepStatus::Unknown;
+                    old.message.push('\n');
+                    old.message.push_str(&step.message);
+                }
+                Some(_) => continue,
+                None => attempt.steps.push(step.clone()),
+            }
+            changed = true;
+        }
+        changed
     }
 
     pub(super) fn cancel(&self) {

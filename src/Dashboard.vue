@@ -13,7 +13,7 @@ const emit = defineEmits<{ select: [id: string]; games: []; schedule: []; cancel
 const plan = computed(() => props.active?.group ?? (props.current && resolveGroup(props.current, props.profiles, props.today)))
 const items = computed(() => plan.value?.items ?? [])
 const gameCount = computed(() => new Set(items.value.map(item => item.gameId)).size)
-const taskCount = (item: Item) => Array.isArray(item.config?.tasks) ? item.config.tasks.length : 1
+const taskCount = (item: Item) => Array.isArray(item.config?.tasks) ? item.config.tasks.filter(row => row.enabled !== false).length : 1
 const total = computed(() => items.value.reduce((sum, item) => sum + taskCount(item), 0))
 const last = computed(() => props.active?.attempts.at(-1))
 const index = computed(() => props.active && last.value ? attemptIndex(props.active, last.value) : 0)
@@ -23,6 +23,11 @@ const message = computed(() => last.value?.status === 'running' ? last.value.mes
 const rows = computed(() => focus.value ? stepRows(props.plugins, focus.value, last.value) : [])
 const position = computed(() => rows.value.findIndex(r => r.result?.status === 'running'))
 const step = computed(() => rows.value[position.value])
+const progressNote = computed(() => {
+  if (!step.value) return ''
+  const note = step.value.result?.message || message.value
+  return note?.replace(/^\d+\/\d+\s*/, '') === step.value.name ? '' : note
+})
 const next = computed(() => {
   const item = items.value[index.value + 1]
   return rows.value[position.value + 1]?.name ?? (item && game(item.gameId).title + ' ' + (item.profileName || ''))
@@ -49,6 +54,7 @@ const needsTable = computed(() => !props.profiles.length)
           <span class="truncate">{{ focus.profileName || '旧版任务' }}</span><ChevronRight :size="13"/>
           <span class="truncate" :title="message" data-testid="live-message">{{ step?.name || message || '等待执行' }}</span>
         </div>
+        <small v-if="progressNote" class="progress-note" data-testid="live-detail" aria-live="polite">{{ progressNote }}</small>
         <progress :value="completed + Math.max(0,position)" :max="total || 1" aria-label="任务进度"/>
         <div class="flex actions">
           <button class="btn danger" data-testid="cancel-run" :disabled="busy" @click="emit('cancel', active.id)">
@@ -117,6 +123,7 @@ p { margin: 0 0 20px; line-height: 1.7; }
 .secondary { background: #ffffffbc; border-color: #dfe2f3; }
 .stage { max-width: 100%; }
 .stage b { flex-shrink: 0; }
+.progress-note { margin-top: 7px; font-size: 12px; line-height: 1.5; color: #3e4f76; overflow-wrap: anywhere; }
 .on + h2 { font-size: 22px; display: block; }
 .game-icon { width: 28px; border-radius: 8px; }
 progress { width: min(100%,375px); height: 5px; margin-top: 13px; border: none; appearance: none; }

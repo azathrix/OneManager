@@ -1,6 +1,23 @@
 use super::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+
+#[test]
+fn disabled_rows_do_not_run_or_bypass_parameter_checks() {
+    let mut config = json!({"gamePath":"","tasks":[
+        {"id":"off","enabled":false,"taskId":"open-errands","params":{"sampleIntervalMs":700}},
+        {"id":"on","taskId":"check-window","params":{"sampleIntervalMs":700,"requireHandbook":false}}
+    ]});
+    let (_, steps) = parse(&config).unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].0, "on");
+    config["tasks"][1]["enabled"] = json!(false);
+    assert!(parse(&config).is_err());
+    config["tasks"][1]["enabled"] = json!(true);
+    config["tasks"][0]["params"]["sampleIntervalMs"] = json!(1);
+    assert!(parse(&config).is_err());
+}
+
 #[derive(Default)]
 struct Mock {
     frames: RefCell<VecDeque<Vec<Line>>>,

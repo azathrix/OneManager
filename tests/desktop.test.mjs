@@ -14,6 +14,7 @@ const executable = join(root, 'src-tauri', 'target', 'debug', 'onemanager.exe');
 const expect = playwrightExpect.configure({ timeout: 5_000 });
 const windowTasks = ['probe-window', 'inspect-daily', 'review-rewards'];
 const wuthering = JSON.parse(await readFile(new URL('../src-tauri/src/plugins/wuthering.json', import.meta.url), 'utf8'));
+const zenless = JSON.parse(await readFile(new URL('../src-tauri/src/plugins/zenless.json', import.meta.url), 'utf8'));
 
 async function findLocalPort() {
   const server = createServer().listen(0, '127.0.0.1');
@@ -526,6 +527,7 @@ test('旧版定时组关闭草稿跨页保存时保留最新任务表名称与�
   await id('task-row').filter({hasText:'自动战斗'}).getByTestId('task-select').click();
   await expect(id('field-rotateTeam')).not.toBeChecked();
   await expect(id('field-healerSlot')).toHaveValue('0');
+  await expect(id('field-heavyAttackMs')).toHaveValue('0');
   await expect(id('field-healBelowPercent')).toHaveValue('40');
   await id('profile-name').fill('已更名');
   await id('profile-save').click();
@@ -573,6 +575,9 @@ test('预设只复制为草稿，停用保留数据，每天和周六可以组�
   await id('game-tasks-tab').click();
   await id('profile-presets').click();
   await expect(id('preset-read-only')).toHaveAttribute('aria-pressed','true');
+  await id('preset-combat').click();
+  await expect(id('preset-copy')).toBeDisabled();
+  await expect(page.getByRole('dialog')).toContainText('不领取挑战奖励');
   await id('preset-daily-simulation').click();
   await expect(id('preset-copy')).toBeDisabled();
   await expect(page.getByRole('dialog')).toContainText('40 波片');
@@ -643,7 +648,7 @@ test('多游戏任务组可按键盘和拖拽排序，并可取消运行和定�
   }));
   const profiles = catalog.map(plugin => ({
     id: `profile-${plugin.gameId}`, name: `${plugin.name}检查`, gameId: plugin.gameId, taskId: task.id,
-    config: {tasks:[{id:'a',taskId:task.id,params:{}},{id:'b',taskId:task.id,params:{}}]},
+    config: {tasks:[{id:'a',taskId:task.id,params:{}},{id:'off',taskId:task.id,enabled:false,params:{}},{id:'b',taskId:task.id,params:{}}]},
   }));
   const items = profiles.map(profile => ({
     gameId: profile.gameId, profileId: profile.id, profileName: profile.name, taskId: profile.taskId, config: profile.config,
@@ -656,6 +661,7 @@ test('多游戏任务组可按键盘和拖拽排序，并可取消运行和定�
     status: 'failed', createdAt: time, finishedAt: time,
     attempts: [[items[1], 1, 'failed'], [items[1], 2, 'failed'], [items[0], 1, 'success']].map(([item, number, status]) => ({
       gameId: item.gameId, number, status, startedAt: time, finishedAt: time,
+      steps: number === 2 ? [{id:'a',status:'unknown',message:'缺少领奖回执'}] : [],
     })),
   };
   // 仅在此隔离测试页面返回多游戏与进行中的 IPC 快照。
@@ -725,11 +731,15 @@ test('多游戏任务组可按键盘和拖拽排序，并可取消运行和定�
   await dashboard(page, group.name);
   await page.getByTestId('run-status').click();
   await expect(page.getByTestId('attempt-row')).toHaveText([/绝区零.*首次执行.*失败/s, /绝区零.*重试 1.*失败/s, /鸣潮.*成功/s]);
+  await expect(page.getByTestId('review-needed')).toBeVisible();
+  await expect(page.getByText(/请先在游戏内核对奖励或消耗/)).toBeVisible();
   await page.getByTestId('run-group').click();
   await page.getByTestId('confirm-live').click();
   const newest = page.getByTestId('run-status').first();
   await expect(newest).toContainText('执行中');
   await expect(page.getByTestId('live-message')).toContainText('检查窗口');
+  await expect(page.getByTestId('live-detail')).toHaveText('进行中');
+  await expect(page.locator('progress')).toHaveAttribute('max','4');
   await expect(page.locator('progress')).toHaveAttribute('value','1');
   await page.getByTestId('plugins-nav').click();
   await expect(page.locator('.live')).toContainText('绝区零检查');
@@ -810,6 +820,84 @@ test('按本地时钟自动启动，并在同一分钟内保持唯一', {
   await expect(scheduledRuns).toHaveCount(1);
 });
 
+test('任务面板可复制和禁用任务，单表运行只执行确认内容且不创建调度', {
+  skip: process.platform !== 'win32' && '需要 Windows WebView2',
+  timeout: 60_000,
+}, async t => {
+  const local = join(root, '.local');
+  await mkdir(local, { recursive: true });
+  const data = await mkdtemp(join(local, 'desktop-single-'));
+  const first = await launchDesktop(t, data);
+  let page = first.page;
+  const id = name => page.getByTestId(name);
+  const capture = async name => {
+    if (process.env.ONEMANAGER_SCREENSHOTS) await page.screenshot({path: join(data, name + '.png'), animations: 'disabled'});
+  };
+  await createTable(page, '临时检查', join(data, 'invalid.exe'));
+  await id('task-picker-open').click();
+  await expect(id('task-picker')).toBeVisible();
+  await capture('panel');
+  await id('task-picker-search').fill('inspect-daily');
+  await expect(id('task-picker-card')).toHaveCount(1);
+  await expect(id('task-picker-card')).toHaveAttribute('data-task-type', 'inspect-daily');
+  await id('task-picker-add').click();
+  await id('field-minimumScore').fill('30');
+  await id('task-copy').last().click();
+  await expect(id('task-row')).toHaveCount(3);
+  await expect(id('field-minimumScore')).toHaveValue('30');
+  await id('field-minimumScore').fill('60');
+  await id('task-select').nth(1).click();
+  await expect(id('field-minimumScore')).toHaveValue('30');
+  for (const index of [2, 1, 0]) await id('task-toggle').nth(index).click();
+  await expect(id('profile-save')).toBeDisabled();
+  await id('task-toggle').first().click();
+  await saveTable(page, '临时检查');
+  await id('game-settings-tab').click();
+  await expect(id('connect-only')).toBeChecked();
+  await id('launch-on-demand').check();
+  await id('game-settings').getByRole('button', {name:'取消', exact:true}).click();
+  await expect(id('connect-only')).toBeChecked();
+  await id('launch-on-demand').check();
+  await id('game-settings-save').click();
+  await expect(page.getByRole('dialog')).toContainText('升级本地数据库');
+  await id('profile-confirm').click();
+  await expect(id('game-settings').getByText('游戏设置已保存')).toBeVisible();
+  await capture('launch');
+  await first.stop();
+  page = (await launchDesktop(t, data)).page;
+  await openGame(page);
+  await expect(id('task-toggle').last()).toHaveAttribute('aria-checked','false');
+  await id('task-select').last().click();
+  await expect(id('field-minimumScore')).toHaveValue('60');
+  await capture('table');
+  await id('run-profile').click();
+  await expect(id('confirmed-task')).toHaveCount(1);
+  await expect(id('confirmed-task')).toContainText('检查后台画面');
+  await expect(id('confirmed-launch')).toHaveCount(1);
+  await expect(page.getByRole('dialog')).toContainText('invalid.exe');
+  await id('confirm-live').click();
+  await expect(id('run-status')).toContainText('失败');
+  await id('run-status').click();
+  await expect(id('attempt-message')).toContainText('Wuthering Waves.exe');
+  await id('groups-nav').click();
+  await expect(page.getByRole('heading', { name:'还没有调度表' })).toBeVisible();
+  await id('plugins-nav').click();
+  await id('profile-presets').click();
+  await id('preset-login-daily').click();
+  await id('preset-copy').click();
+  await expect(id('field-durationSeconds')).toHaveValue('120');
+  await expect.poll(() => id('task-row').evaluateAll(rows => rows.map(r => r.dataset.taskType)))
+    .toEqual(['auto-login', 'claim-daily', 'review-rewards', 'return-world']);
+  await saveTable(page, '登录与日常');
+  await id('run-profile').click();
+  const confirmation = page.getByRole('dialog', {name: '确认单表运行'});
+  await expect(confirmation.getByTestId('confirmed-task')).toHaveCount(4);
+  await expect(confirmation.getByTestId('confirmed-launch')).toHaveCount(1);
+  await confirmation.getByRole('button', { name:'返回' }).click();
+  await id('dashboard-nav').click();
+  await expect(id('run-status')).toHaveCount(1);
+});
+
 test('内置鸣潮和绝区零分开配置，第一款路径错误时继续第二款', {
   skip: process.platform !== 'win32' && '需要 Windows WebView2',
   timeout: 60_000,
@@ -827,7 +915,8 @@ test('内置鸣潮和绝区零分开配置，第一款路径错误时继续第�
   await expect(card).toHaveAccessibleName('进入 绝区零');
   await card.click();
   await id('game-settings-tab').click();
-  await expect(id('plugin-version')).toHaveText('v0.1.0');
+  await expect(id('plugin-version')).toHaveText('v' + zenless.version);
+  await expect(id('launch-on-demand')).toHaveCount(0);
   await id('field-gamePath').fill(join(data, 'invalid-zzz.exe'));
   await id('game-settings-save').click();
   await expect(id('game-settings').getByText('游戏设置已保存')).toBeVisible();
@@ -842,6 +931,9 @@ test('内置鸣潮和绝区零分开配置，第一款路径错误时继续第�
   await id('preset-copy').click();
   await expect(id('task-row')).toHaveCount(3);
   await expect(id('field-requireHandbook')).toBeChecked();
+  await id('task-toggle').last().click();
+  await expect(id('task-row').last()).toHaveAttribute('data-enabled','false');
+  await id('task-toggle').last().click();
   await id('field-sampleIntervalMs').fill('299');
   await expect(id('profile-save')).toBeDisabled();
   await id('field-sampleIntervalMs').fill('600');
@@ -899,6 +991,9 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
       await page.getByTestId('field-claimMilestones').check();
     }
     if (task.id === 'auto-combat') {
+      await page.getByTestId('field-heavyAttackMs').fill('199');
+      await expect(save).toBeDisabled();
+      await page.getByTestId('field-heavyAttackMs').fill('450');
       const team = page.getByTestId('field-teamCharacters');
       await team.fill('通用，未知');
       await expect(save).toBeDisabled();
@@ -917,6 +1012,12 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
       await page.getByTestId('field-lockPassing').check();
     }
     if (task.id === 'tacet') {
+      await page.getByTestId('combat-options').click();
+      await page.getByTestId('combat-rotateTeam').check();
+      await page.getByTestId('combat-teamCharacters').fill('通用，白芷，通用');
+      await page.getByTestId('combat-heavyAttackMs').fill('1501');
+      await expect(save).toBeDisabled();
+      await page.getByTestId('combat-heavyAttackMs').fill('600');
       await page.getByTestId('field-waveplateLimit').fill('40');
       await expect(save).toBeDisabled();
       await page.getByTestId('field-waveplateLimit').fill('120');
@@ -952,8 +1053,13 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
   await reopened.getByTestId('profile-option').filter({ hasText: name }).click();
   await expect(reopened.getByTestId('task-row')).toHaveCount(wuthering.tasks.length);
   await reopened.getByTestId('task-row').filter({ hasText: '自动战斗' }).getByTestId('task-select').click();
+  await expect(reopened.getByTestId('field-heavyAttackMs')).toHaveValue('450');
   await expect(reopened.getByTestId('field-teamCharacters')).toHaveValue('通用，通用，白芷');
   await expect(reopened.getByTestId('field-healBelowPercent')).toHaveValue('35');
+  await reopened.getByTestId('task-row').filter({ hasText: '无音区' }).getByTestId('task-select').click();
+  await reopened.getByTestId('combat-options').click();
+  await expect(reopened.getByTestId('combat-rotateTeam')).toBeChecked();
+  await expect(reopened.getByTestId('combat-heavyAttackMs')).toHaveValue('600');
   await reopened.getByTestId('task-row').filter({ hasText: '领取日常奖励' }).getByTestId('task-select').click();
   await expect(reopened.getByTestId('field-claimGoals')).not.toBeChecked();
   await expect(reopened.getByTestId('field-claimMilestones')).toBeChecked();

@@ -10,6 +10,7 @@ use super::{error_message, Group, Profile, Result, Run};
 
 const PROFILE_DATA_VERSION: u32 = 3;
 const MULTI_PROFILE_DATA_VERSION: u32 = 4;
+const LAUNCH_DATA_VERSION: u32 = 5;
 
 pub(super) fn open(path: &Path) -> Result<Connection> {
     let mut db = Connection::open(path).map_err(error_message)?;
@@ -47,7 +48,7 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
             tx.pragma_update(None, "user_version", 1)
                 .map_err(error_message)?;
         }
-        1 | 2 | PROFILE_DATA_VERSION | MULTI_PROFILE_DATA_VERSION => {}
+        1 | 2 | PROFILE_DATA_VERSION | MULTI_PROFILE_DATA_VERSION | LAUNCH_DATA_VERSION => {}
         _ => return Err(format!("数据版本 {version} 不受此应用版本支持。")),
     }
     if version < PROFILE_DATA_VERSION {
@@ -69,6 +70,15 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
 fn data_version(db: &Connection) -> Result<u32> {
     db.pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(error_message)
+}
+
+// 旧版会改写已获准启动的路径，但看不到启动开关。仅在用户确认启用时保护数据库。
+pub(super) fn require_launch_support(db: &Connection) -> Result<()> {
+    if data_version(db)? < LAUNCH_DATA_VERSION {
+        db.pragma_update(None, "user_version", LAUNCH_DATA_VERSION)
+            .map_err(error_message)?;
+    }
+    Ok(())
 }
 
 pub(super) fn groups(db: &Connection) -> Result<Vec<Group>> {

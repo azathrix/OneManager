@@ -38,8 +38,9 @@ export const wutheringPresets: TablePreset[] = [
   {
     id: 'login-daily',
     name: '登录与日常',
-    tasks: ['probe-window', 'auto-login', 'claim-daily', 'review-rewards', 'return-world'],
-    page: '已打开的鸣潮登录页，使用客户端已登录的账号。',
+    tasks: ['auto-login', 'claim-daily', 'review-rewards', 'return-world'],
+    page: '从鸣潮登录页或大世界开始。可在游戏设置中打开按需启动，使用客户端已登录的账号。',
+    options: { 'auto-login': { durationSeconds: 120 } },
     effects: '等待进入游戏，领取已达成日常，核对后返回大世界。不会切换账号或消耗波片。',
     limits: '须手动处理更新、验证码和授权弹窗。登录时限可在任务行内调整。',
   },
@@ -61,6 +62,15 @@ export const wutheringPresets: TablePreset[] = [
     page: '从鸣潮大世界开始。',
     effects: '运行 60 秒，拾取可识别的物品和声骸。默认关闭战斗、传送和跳过剧情。',
     limits: '可在任务参数中调整时长和名单。运行期间占用调度队列。',
+  },
+  {
+    id: 'combat',
+    name: '战斗辅助',
+    tasks: ['probe-window', 'auto-combat'],
+    page: '从大世界或已进入的挑战开始，画面中须能识别敌人和战斗界面。',
+    effects: '限时 30 秒，使用当前角色普攻和共鸣技能。默认关闭重击、轮换、治疗与解放，不领取挑战奖励。',
+    limits: '不寻路，不消耗波片。请核对技能键位和三人队顺序。战斗操作待实机验证。',
+    review: '我已核对战斗操作和运行时长',
   },
   {
     id: 'weekly',

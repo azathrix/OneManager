@@ -1,12 +1,13 @@
 use super::{
-    compact, guide, guide_from, has, no_charge, press, quantity, receipt, Control, Line, Pair,
-    Point,
+    compact, exact, guide_from, no_charge, press, quantity, receipt, selected_page, Control, Line,
+    Pair, Point, StepStatus,
 };
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 const BACK: &[&str] = &["返回主页", "返回乐园"];
 const RESTART: &[&str] = &["再来一次", "重新挑战"];
-const CLAIM: &[&str] = &["领取每周奖励", "一键领取"];
+const CLAIMED: &[&str] = &["奖励已全部领取", "全部领取完毕", "本周奖励已领取"];
 
 fn weekly_points(lines: &[Line]) -> Option<u32> {
     const LABELS: &[&str] = &[
@@ -16,19 +17,31 @@ fn weekly_points(lines: &[Line]) -> Option<u32> {
         "本周游历值",
         "周度游历经验",
     ];
-    let mut values = lines.iter().filter_map(|l| {
-        let text = compact(l);
-        let label = LABELS.iter().find_map(|label| text.strip_prefix(label));
-        let value = label.unwrap_or(&text).trim_start_matches([':', '：']);
-        if let Some((points, total)) = quantity(value) {
-            return (total == 6000 && points <= total && (label.is_some() || has(lines, LABELS)))
-                .then_some(points);
-        }
-        let points = value.parse().ok()?;
-        (points <= 6000 && label.is_some()).then_some(points)
+    let mut values = lines.iter().filter_map(|label| {
+        let text = compact(label);
+        let rest = LABELS.iter().find_map(|name| text.strip_prefix(name))?;
+        let value = rest.trim_start_matches([':', '：']);
+        Some(if value.is_empty() {
+            let mut nearby = lines.iter().filter_map(|other| {
+                (other.x > label.x && other.x - label.x < 0.18 && (other.y - label.y).abs() < 0.03)
+                    .then(|| points_value(&compact(other)))?
+            });
+            nearby.next().filter(|_| nearby.next().is_none())
+        } else {
+            points_value(value)
+        })
     });
-    let first = values.next()?;
-    values.all(|value| value == first).then_some(first)
+    let first = values.next()??;
+    values.next().is_none().then_some(first)
+}
+
+fn points_value(text: &str) -> Option<u32> {
+    let points = if let Some((points, total)) = quantity(text) {
+        (total == 6000).then_some(points)?
+    } else {
+        text.parse().ok()?
+    };
+    (points <= 6000).then_some(points)
 }
 
 fn day(lines: &[Line]) -> Option<u8> {
@@ -69,9 +82,14 @@ fn screen_action(
     p: &Pair,
     blessing: &str,
     previous: Option<&str>,
+    confirm_before_selection: bool,
+    ready: bool,
 ) -> Option<(&'static str, Point)> {
     if p.has(&["选择祝福"]) {
         if previous == Some("选择祝福") {
+            if confirm_before_selection && !p.has(&["已选择祝福"]) {
+                return None;
+            }
             return p.button(&["确认祝福"]).map(|point| ("确认祝福", point));
         }
         return blessing_card(p, blessing).map(|point| ("选择祝福", point));
@@ -90,8 +108,8 @@ fn screen_action(
             }
         }
     }
-    if p.has(guide::names("周常乐园")) || p.both(|v| weekly_points(v).is_some()) {
-        for label in ["开始游戏", "进入乐园", "继续游戏", "确认祝福"] {
+    if ready {
+        for label in ["开始游戏", "进入乐园", "继续游戏"] {
             if let Some(point) = p.button(&[label]) {
                 return Some((label, point));
             }
@@ -105,9 +123,11 @@ pub(super) fn run(
     minutes: u64,
     claim: bool,
     blessing: &str,
-) -> Result<String, String> {
+    pending_receipt: &Cell<bool>,
+) -> Result<(StepStatus, String), String> {
+    let deadline = Instant::now() + Duration::from_secs(minutes * 60);
     let first = Pair::read_encounter(io)?;
-    let mut p = if first.has(guide::names("周常乐园")) {
+    let mut p = if first.both(|v| selected_page(v, "周常乐园")) {
         first
     } else {
         if first.failed()? {
@@ -115,39 +135,68 @@ pub(super) fn run(
         }
         guide_from(io, "周常乐园", first)?
     };
-    let start = Instant::now();
     let mut previous = None;
     let mut last_points = None;
     let mut result_wait = false;
     let mut failed_attempts = 0;
     let mut idle = 0;
-    while start.elapsed() < Duration::from_secs(minutes * 60) {
+    let mut started = false;
+    let mut confirm_before_selection = false;
+    while Instant::now() < deadline {
         if !p.both(no_charge) {
             return Err("乐园有额外费用，已停止。".into());
         }
         let points = weekly_points(&p.0).filter(|&n| Some(n) == weekly_points(&p.1));
+        let lobby = p.both(|v| selected_page(v, "周常乐园"));
         if points.zip(last_points).is_some_and(|(n, old)| n < old) {
             return Err("周常乐园的累计积分下降，已停止。".into());
         }
-        last_points = points.or(last_points);
         let failed = p.failed()?;
         let result = p.has(&["本次结算", "游园结算", "挑战成功", "挑战完成", "挑战失败"]);
+        if result_wait && (result || !lobby || points.is_none()) {
+            return Err("离开结算后未核实乐园主页和本周积分。".into());
+        }
+        if lobby && !result && points.is_none() {
+            return Err("无法连续核对乐园主页的本周积分。".into());
+        }
         let (key, point) = if points == Some(6000) {
-            if result && p.button(BACK).is_some() {
-                ("返回主页", p.button(BACK))
+            if result {
+                let back = p
+                    .button(BACK)
+                    .ok_or("积分已满，未核实返回乐园主页的入口。")?;
+                result_wait = true;
+                ("返回主页", Some(back))
             } else {
-                if !claim || p.has(&["奖励已全部领取", "全部领取完毕", "本周奖励已领取"])
-                {
-                    return Ok("周常乐园积分已满。".into());
+                if !lobby {
+                    return Err("积分已满，未核实乐园主页。".into());
                 }
-                p.act(io, CLAIM)?;
-                let received = Pair::read(io)?;
-                if !received.both(receipt)
-                    && !received.has(&["奖励已全部领取", "全部领取完毕", "本周奖励已领取"])
-                {
-                    return Err("周常奖励状态不明，不会重试。".into());
+                let status = if started {
+                    StepStatus::Success
+                } else {
+                    StepStatus::Skipped
+                };
+                if !claim || p.both(|v| exact(v, CLAIMED)) {
+                    return Ok((status, "周常乐园积分已满。".into()));
                 }
-                return Ok("周常乐园积分已满，奖励已领取。".into());
+                let point = p
+                    .button(&["领取每周奖励"])
+                    .or_else(|| {
+                        p.both(|v| exact(v, &["每周奖励", "本周奖励", "周度游历奖励"]))
+                            .then(|| p.button(&["一键领取"]))?
+                    })
+                    .ok_or("未确认唯一的周奖励领取入口。")?;
+                if Instant::now() >= deadline {
+                    break;
+                }
+                pending_receipt.set(true);
+                let unclear = |reason| format!("周常奖励状态不明，不会重试。{reason}");
+                press(io, point).map_err(unclear)?;
+                let received = Pair::read(io).map_err(unclear)?;
+                if !received.both(|v| no_charge(v) && (receipt(v) || exact(v, CLAIMED))) {
+                    return Err(unclear(String::new()));
+                }
+                pending_receipt.set(false);
+                return Ok((StepStatus::Success, "周常乐园积分已满，奖励已领取。".into()));
             }
         } else if result {
             let can_continue = points.is_some_and(|n| n < 6000);
@@ -158,6 +207,9 @@ pub(super) fn run(
                         return Err("周常乐园已达到失败恢复上限。".into());
                     }
                 } else {
+                    if points.zip(last_points).is_some_and(|(now, old)| now <= old) {
+                        return Err("本轮完成后未核实新增周积分，已停止。".into());
+                    }
                     failed_attempts = 0;
                 }
                 ("重新开始", p.button(RESTART))
@@ -168,18 +220,29 @@ pub(super) fn run(
                 return Err("无法核对乐园结算积分和下一步入口。".into());
             }
         } else {
-            if result_wait && points.is_none() {
-                return Err("已离开乐园结算，仍无法核对本周积分。".into());
-            }
             result_wait = false;
-            screen_action(&p, blessing, previous.map(|(label, _)| label))
-                .map_or(("", None), |(label, point)| (label, Some(point)))
+            screen_action(
+                &p,
+                blessing,
+                previous.map(|(label, _)| label),
+                confirm_before_selection,
+                lobby && points.is_some_and(|n| n < 6000),
+            )
+            .map_or(("", None), |(label, point)| (label, Some(point)))
         };
+        last_points = points.or(last_points);
         if let Some(point) = point {
             let current_day = day(&p.0).filter(|&n| Some(n) == day(&p.1));
             if previous == Some((key, current_day)) {
                 return Err("乐园操作后没有检测到界面进展。".into());
             }
+            if Instant::now() >= deadline {
+                break;
+            }
+            if key == "选择祝福" {
+                confirm_before_selection = p.button(&["确认祝福"]).is_some();
+            }
+            started = true;
             previous = Some((key, current_day));
             press(io, point)?;
             idle = 0;

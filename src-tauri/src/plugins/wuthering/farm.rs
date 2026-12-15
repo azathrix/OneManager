@@ -1,8 +1,10 @@
 mod garden;
 mod guide;
 
-use super::{assist, compact, daily, has, same, Control, Line, Point};
+use super::{assist, compact, daily, has, same, Control, Line, Point, StepStatus};
+use assist::combat::{self, Settings, State};
 use serde::Deserialize;
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use garden::run as garden;
@@ -21,29 +23,39 @@ pub(super) enum Farm {
         runs: u8,
         waveplate_limit: u16,
         until_daily: bool,
+        #[serde(default)]
+        combat: FarmCombat,
     },
     Forgery {
         guide_index: u8,
         runs: u8,
         waveplate_limit: u16,
         until_daily: bool,
+        #[serde(default)]
+        combat: FarmCombat,
     },
     Simulation {
         material: String,
         runs: u8,
         waveplate_limit: u16,
         until_daily: bool,
+        #[serde(default)]
+        combat: FarmCombat,
     },
     Cultivation {
         category: String,
         runs: u8,
         waveplate_limit: u16,
         until_daily: bool,
+        #[serde(default)]
+        combat: FarmCombat,
     },
     NightmareNest {
         nest_names: String,
         first_echo_only: bool,
         use_liberation: bool,
+        #[serde(default)]
+        combat: FarmCombat,
     },
     #[serde(rename = "farm-echo")]
     Boss {
@@ -55,12 +67,42 @@ pub(super) enum Farm {
         respawn_seconds: u64,
         pick_up_echoes: bool,
         use_liberation: bool,
+        #[serde(default)]
+        combat: FarmCombat,
     },
     WeeklyGarden {
         max_minutes: u64,
         claim_rewards: bool,
         blessing: String,
     },
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct FarmCombat {
+    use_resonance_skill: Option<bool>,
+    use_liberation: Option<bool>,
+    use_echo_skill: bool,
+    rotate_team: bool,
+    team_characters: String,
+    healer_slot: u8,
+    heal_below_percent: Option<u8>,
+    heavy_attack_ms: u64,
+}
+
+impl FarmCombat {
+    fn settings(&self, use_liberation: bool) -> Result<Settings, String> {
+        Settings::new(
+            self.use_resonance_skill.unwrap_or(true),
+            self.use_liberation.unwrap_or(use_liberation),
+            self.use_echo_skill,
+            self.rotate_team,
+            &self.team_characters,
+            self.healer_slot,
+            self.heal_below_percent.unwrap_or(40),
+        )?
+        .with_heavy_attack(self.heavy_attack_ms)
+    }
 }
 
 const MATERIALS: [&str; 3] = ["共鸣者经验", "武器经验", "贝币"];
@@ -160,11 +202,62 @@ impl Farm {
         if !ok {
             return Err(format!("{}的目标、次数或消耗上限有误", self.name()));
         }
+        if let Some((combat, liberation)) = self.combat() {
+            combat.settings(liberation)?;
+        }
         Ok(())
     }
 
+    fn combat(&self) -> Option<(&FarmCombat, bool)> {
+        match self {
+            Self::Tacet { combat, .. }
+            | Self::Forgery { combat, .. }
+            | Self::Simulation { combat, .. }
+            | Self::Cultivation { combat, .. } => Some((combat, false)),
+            Self::NightmareNest {
+                combat,
+                use_liberation,
+                ..
+            }
+            | Self::Boss {
+                combat,
+                use_liberation,
+                ..
+            } => Some((combat, *use_liberation)),
+            Self::WeeklyGarden { .. } => None,
+        }
+    }
+
     pub(super) fn run(&self, io: &impl Control) -> Result<String, String> {
+        self.run_tracked(io, &Cell::new(false)).map(|(_, msg)| msg)
+    }
+
+    pub(super) fn outcome(&self, io: &impl Control) -> (StepStatus, String) {
+        let pending_receipt = Cell::new(false);
+        match self.run_tracked(io, &pending_receipt) {
+            Ok(result) => result,
+            Err(reason) if pending_receipt.get() => (StepStatus::Unknown, reason),
+            Err(reason) => (StepStatus::Failed, reason),
+        }
+    }
+
+    fn run_tracked(
+        &self,
+        io: &impl Control,
+        pending_receipt: &Cell<bool>,
+    ) -> Result<(StepStatus, String), String> {
         self.validate()?;
+        let Some((combat, liberation)) = self.combat() else {
+            let Self::WeeklyGarden {
+                max_minutes,
+                claim_rewards,
+                blessing,
+            } = self
+            else {
+                unreachable!()
+            };
+            return garden(io, *max_minutes, *claim_rewards, blessing, pending_receipt);
+        };
         let mut plan = Plan {
             page: self.name(),
             row: 1,
@@ -177,22 +270,19 @@ impl Farm {
             delay: 0,
             absorb: false,
             clear_nest: false,
-            liberation: false,
+            combat,
+            liberation,
+            pending_receipt,
         };
         match self {
-            Self::WeeklyGarden {
-                max_minutes,
-                claim_rewards,
-                blessing,
-            } => return garden(io, *max_minutes, *claim_rewards, blessing),
+            Self::WeeklyGarden { .. } => unreachable!(),
             Self::NightmareNest {
                 nest_names,
                 first_echo_only,
-                use_liberation,
+                ..
             } => {
                 plan.absorb = true;
                 plan.clear_nest = !first_echo_only;
-                plan.liberation = *use_liberation;
                 let mut visited = 0;
                 let mut skipped = 0;
                 let mut echoes = 0;
@@ -202,22 +292,35 @@ impl Farm {
                     let prior = |e| {
                         format!("已核实 {visited} 处巢穴、吸收 {echoes} 次。「{nest}」停止，{e}")
                     };
-                    if visited > 0 {
-                        leave_nest(io).map_err(prior)?;
-                    }
                     let Some(target) = plan.focus(io).map_err(prior)? else {
                         skipped += 1;
                         continue;
                     };
-                    let round = plan.play_round(io, 0, &target).map_err(prior)?;
+                    let Some(round) = plan.play_round(io, 0, &target).map_err(prior)? else {
+                        skipped += 1;
+                        continue;
+                    };
                     visited += 1;
                     echoes += u32::from(round.echoes);
+                    return_from_route(io, round.final_screen, plan.page).map_err(|reason| {
+                        format!(
+                            "已核实 {visited} 处巢穴、吸收 {echoes} 次。「{nest}」停止，{reason}"
+                        )
+                    })?;
                     if *first_echo_only && round.echoes > 0 {
                         break;
                     }
                 }
-                return Ok(format!(
-                    "已核实 {visited} 处巢穴、吸收 {echoes} 次，跳过 {skipped} 处已完成巢穴。"
+                let status = if visited == 0 {
+                    StepStatus::Skipped
+                } else {
+                    StepStatus::Success
+                };
+                return Ok((
+                    status,
+                    format!(
+                        "已核实 {visited} 处巢穴、吸收 {echoes} 次，跳过 {skipped} 处已完成巢穴。"
+                    ),
                 ));
             }
             Self::Boss {
@@ -228,7 +331,7 @@ impl Farm {
                 runs,
                 respawn_seconds,
                 pick_up_echoes,
-                use_liberation,
+                ..
             } => {
                 plan.page = travel_mode;
                 plan.selection = Some(boss.trim());
@@ -237,7 +340,6 @@ impl Farm {
                 plan.runs = *runs;
                 plan.delay = *respawn_seconds;
                 plan.absorb = *pick_up_echoes;
-                plan.liberation = *use_liberation;
             }
             Self::Tacet {
                 runs,
@@ -304,7 +406,9 @@ struct Plan<'a> {
     delay: u64,
     absorb: bool,
     clear_nest: bool,
+    combat: &'a FarmCombat,
     liberation: bool,
+    pending_receipt: &'a Cell<bool>,
 }
 
 struct Round {
@@ -316,13 +420,14 @@ struct Round {
 enum Encounter {
     Verified(Round),
     Recover,
+    Exhausted,
 }
 
 const EXIT: &[&str] = &["退出挑战", "离开挑战"];
 const SUCCESS: &[&str] = &["挑战成功", "挑战完成", "挑战达成", "挑战胜利", "击败成功"];
 
 fn no_charge(lines: &[Line]) -> bool {
-    lines.iter().all(|line| !charge(&compact(line)))
+    lines.iter().all(|line| !charge_quote(&compact(line)))
 }
 
 fn exact(lines: &[Line], labels: &[&str]) -> bool {
@@ -378,26 +483,70 @@ fn f_prompt(lines: &[Line], expected: &[&str]) -> Option<Point> {
 
 fn target_in_view(lines: &[Line], target: &str) -> bool {
     lines.iter().any(|l| {
-        let label = compact(l);
-        label == target
-            || (l.y < 0.19
-                && label.strip_prefix("Lv.").is_some_and(|boss| {
-                    boss.trim_start_matches(|c: char| c.is_ascii_digit()) == target
-                }))
-    })
+        let text = compact(l);
+        text == target || route_target(&text) == Some(target)
+    }) || boss_enemy(lines).as_deref() == Some(target)
 }
 
-fn leave_nest(io: &impl Control) -> Result<(), String> {
-    let pair = Pair::read(io)?;
+fn boss_enemy(lines: &[Line]) -> Option<String> {
+    let mut labels = lines.iter().filter_map(|line| {
+        if !(0.28..0.72).contains(&line.x) || !(0.025..0.19).contains(&line.y) {
+            return None;
+        }
+        let label = compact(line);
+        let suffix = label.strip_prefix("Lv.")?;
+        let name = suffix.trim_start_matches(|ch: char| ch.is_ascii_digit());
+        if name.len() == suffix.len() {
+            return None;
+        }
+        if !name.is_empty() {
+            return Some(name.to_owned());
+        }
+        let mut nearby = lines.iter().filter_map(|other| {
+            let text = compact(other);
+            (other.x > line.x
+                && other.x - line.x < 0.17
+                && (other.y - line.y).abs() < 0.025
+                && text.chars().any(char::is_alphabetic))
+            .then_some(text)
+        });
+        nearby.next().filter(|_| nearby.next().is_none())
+    });
+    let name = labels.next()?;
+    labels.next().is_none().then_some(name)
+}
+
+fn different_route(lines: &[Line], target: &str) -> bool {
+    lines
+        .iter()
+        .any(|line| route_target(&compact(line)).is_some_and(|name| name != target))
+}
+
+fn route_target(text: &str) -> Option<&str> {
+    ["挑战目标", "确认传送至", "传送至", "已到达"]
+        .iter()
+        .find_map(|label| {
+            text.strip_prefix(label)
+                .and_then(|rest| rest.strip_prefix([':', '：']))
+                .filter(|name| !name.is_empty())
+        })
+}
+
+fn return_from_route(io: &impl Control, mut pair: Pair, page: &str) -> Result<(), String> {
     if !pair.both(no_charge) {
-        return Err("离开巢穴的条件不明确。".into());
+        return Err("离场条件不明确。".into());
     }
     if pair.button(EXIT).is_some()
         && pair.both(|v| v.iter().any(nest_clear_status) || exact(v, SUCCESS))
     {
         pair.act(io, EXIT)?;
-    } else if !pair.both(assist::play_hud) && !pair.both(|v| selected_page(v, "梦魇巢穴")) {
-        return Err("无法核实巢穴出口或已返回大世界。".into());
+        pair = Pair::read(io)?;
+        if pair.button(EXIT).is_some() {
+            return Err("退出操作后仍能看到原挑战出口。".into());
+        }
+    }
+    if !pair.both(no_charge) || !pair.both(|v| assist::play_hud(v) || selected_page(v, page)) {
+        return Err("无法核实出口或已返回大世界。".into());
     }
     Ok(())
 }
@@ -422,6 +571,11 @@ fn safe(lines: &[Line]) -> bool {
             "消耗道具",
             "付费",
             "验证码",
+            "网络异常",
+            "连接中断",
+            "断开连接",
+            "角色已倒下",
+            "全队阵亡",
         ],
     )
 }
@@ -436,9 +590,19 @@ impl Pair {
         Ok(pair)
     }
     fn read_encounter(io: &impl Control) -> Result<Self, String> {
-        let a = io.read(false)?;
+        Self::read_for_combat(io, false)
+    }
+    fn read_for_combat(io: &impl Control, team: bool) -> Result<Self, String> {
+        let read = || {
+            if team {
+                io.read_combat()
+            } else {
+                io.read(false)
+            }
+        };
+        let a = read()?;
         io.wait(350)?;
-        let b = io.read(false)?;
+        let b = read()?;
         if !safe(&a) || !safe(&b) {
             return Err("检测到资源不足、挑战失败或其他需人工处理的提示，已停止。".into());
         }
@@ -470,6 +634,19 @@ impl Pair {
             .button(names)
             .ok_or_else(|| format!("未确认唯一的「{}」，已停止。", names[0]))?;
         press(io, point)
+    }
+
+    fn weekly_remaining(&self) -> Result<Option<u32>, String> {
+        self.verified_weekly_remaining(None)
+    }
+
+    fn verified_weekly_remaining(&self, row: Option<Point>) -> Result<Option<u32>, String> {
+        let first = weekly_remaining(&self.0, row)?;
+        let last = weekly_remaining(&self.1, row)?;
+        if first != last {
+            return Err("两帧本周剩余次数不一致，已停止。".into());
+        }
+        Ok(last)
     }
 }
 
@@ -591,7 +768,54 @@ fn checked_daily_left(io: &impl Control) -> Result<u16, String> {
         .ok_or_else(|| "无法连续确认日常体力进度，停止刷取。".into())
 }
 const RECEIPTS: &[&str] = &["获得奖励", "获得物品", "领取成功"];
-fn charge(s: &str) -> bool {
+const WEEKLY_REMAINING: &[&str] = &[
+    "本周剩余可收取次数",
+    "本周剩余领取次数",
+    "本周剩余次数",
+    "剩余周本次数",
+];
+
+fn weekly_label(text: &str) -> Option<&str> {
+    WEEKLY_REMAINING.iter().find_map(|label| {
+        text.strip_prefix(label)
+            .map(|rest| rest.trim_start_matches([':', '：']))
+    })
+}
+
+fn remaining_count(text: &str) -> Option<u32> {
+    quantity(text)
+        .filter(|(remaining, total)| remaining <= total)
+        .map(|(remaining, _)| remaining)
+        .or_else(|| text.parse().ok())
+}
+
+fn weekly_remaining(lines: &[Line], row: Option<Point>) -> Result<Option<u32>, String> {
+    let mut fields = lines.iter().filter_map(|line| {
+        if row.is_some_and(|(x, y)| line.x >= x || (line.y - y).abs() >= 0.06) {
+            return None;
+        }
+        let text = compact(line);
+        let value = weekly_label(&text)?;
+        Some(if value.is_empty() {
+            let mut nearby = lines.iter().filter_map(|other| {
+                (other.x > line.x && other.x - line.x < 0.16 && (other.y - line.y).abs() < 0.03)
+                    .then(|| remaining_count(&compact(other)))?
+            });
+            nearby.next().filter(|_| nearby.next().is_none())
+        } else {
+            remaining_count(value)
+        })
+    });
+    match fields.next() {
+        None => Ok(None),
+        Some(Some(remaining)) if fields.next().is_none() => Ok(Some(remaining)),
+        _ => Err("无法核实本周剩余次数，已停止。".into()),
+    }
+}
+
+fn charge_quote(s: &str) -> bool {
+    // A labeled balance is informational. Any deduction quoted alongside it remains a cost.
+    let s = weekly_label(s).unwrap_or(s);
     [
         "消耗",
         "扣除",
@@ -612,7 +836,7 @@ fn cost(lines: &[Line]) -> Option<u16> {
     if has(lines, RECEIPTS) || lines.iter().any(|l| compact(l).starts_with('F')) {
         return None;
     }
-    let mut quoted = lines.iter().map(compact).filter(|s| charge(s));
+    let mut quoted = lines.iter().map(compact).filter(|s| charge_quote(s));
     let quote = quoted.next()?;
     if quoted.next().is_some() {
         return None;
@@ -627,7 +851,7 @@ fn cost(lines: &[Line]) -> Option<u16> {
 }
 
 fn receipt(lines: &[Line]) -> bool {
-    !lines.iter().any(|l| charge(&compact(l)))
+    no_charge(lines)
         && !has(
             lines,
             &["未获得", "未领取", "失败", "确认领取", "未成功", "领取奖励"],
@@ -754,55 +978,66 @@ impl Plan<'_> {
                 || counts.iter().any(|(label, count, _)| {
                     label.contains("剩余") && label.contains("次数") && *count == 0
                 })
-                || screen.has(&["本周剩余可收取次数0/", "本周剩余可收取次数：0/"])
             {
                 return Ok(None);
             }
+        }
+        if self.cost != Some(0) && screen.verified_weekly_remaining(Some(row.point))? == Some(0) {
+            return Ok(None);
         }
         // Keep the selected name for checking the destination and its separate reward screen.
         press(io, row.point)?;
         Ok(Some(row.name))
     }
 
-    fn run(&self, io: &impl Control) -> Result<String, String> {
+    fn run(&self, io: &impl Control) -> Result<(StepStatus, String), String> {
         let mut spent = 0;
         let mut done = 0;
         let mut echoes = 0;
-        let mut runs = self.runs;
         let mut remaining_daily = None;
-        let mut last_round: Option<Pair> = None;
+        let mut last_round: Option<Round> = None;
         let minimum = self.cost.unwrap_or(40);
         if self.only_daily {
             let left = checked_daily_left(io)?;
             if left == 0 {
-                return Ok("今日活跃度或波片任务已达标，跳过刷取。".into());
+                return Ok((
+                    StepStatus::Skipped,
+                    "今日活跃度或波片任务已达标，跳过刷取。".into(),
+                ));
             }
-            if minimum > 0 {
-                remaining_daily = Some(left);
-                runs = runs.min(left.div_ceil(minimum) as u8)
-            }
+            remaining_daily = Some(left);
         }
         let Some(target) = self.focus(io)? else {
-            return Ok("所选培养目标已满或周次数用尽，未刷取。".into());
+            return Ok((
+                StepStatus::Skipped,
+                "所选目标材料已满或周次数用尽，未刷取。".into(),
+            ));
         };
-        for wave in 1..=runs {
-            if spent + minimum > self.budget || remaining_daily.is_some_and(|left| spent >= left) {
+        let mut exhausted = false;
+        for wave in 1..=self.runs {
+            if spent + minimum > self.budget {
                 break;
             }
             let stopped = |reason: String| {
                 format!("已核实 {done} 轮，已消耗 {spent} 波片。第 {wave} 轮停止，{reason}")
             };
-            if let Some(settled) = last_round.take() {
+            if let Some(settled) = &last_round {
                 if self.only_daily {
-                    if !settled.both(no_charge) {
+                    let p = &settled.final_screen;
+                    if !p.both(no_charge) {
                         return Err(stopped("无法核实安全离场，日常进度待复核。".into()));
                     }
-                    if settled.button(EXIT).is_some() {
-                        settled.act(io, EXIT).map_err(stopped)?;
+                    if p.button(EXIT).is_some() {
+                        p.act(io, EXIT).map_err(stopped)?;
                     }
-                    if checked_daily_left(io).map_err(stopped)? == 0 {
+                    let left = checked_daily_left(io).map_err(stopped)?;
+                    if left == 0 {
                         break;
                     }
+                    if remaining_daily.is_some_and(|old| left > old.saturating_sub(settled.used)) {
+                        return Err(stopped("日常进度与已核实消耗不一致，已停止。".into()));
+                    }
+                    remaining_daily = Some(left);
                     if self
                         .focus_target(io, Some(&target))
                         .map_err(stopped)?
@@ -815,29 +1050,78 @@ impl Plan<'_> {
                 }
             }
             io.progress(&format!(
-                "{} · 第 {wave}/{runs} 轮 · 已核实消耗 {spent} 波片",
-                self.page
+                "{} · 第 {wave}/{} 轮 · 已核实消耗 {spent} 波片",
+                self.page, self.runs
             ));
-            let round = self
+            let Some(round) = self
                 .play_round(io, self.budget - spent, &target)
-                .map_err(stopped)?;
+                .map_err(stopped)?
+            else {
+                exhausted = true;
+                break;
+            };
             spent += round.used;
             echoes += u32::from(round.echoes);
             done += 1;
-            last_round = Some(round.final_screen);
+            if self.cost != Some(0) {
+                let remaining = round
+                    .final_screen
+                    .weekly_remaining()
+                    .map_err(|reason| format!("已核实 {done} 轮，已消耗 {spent} 波片。{reason}"))?;
+                exhausted = remaining == Some(0);
+            }
+            last_round = Some(round);
+            if exhausted {
+                break;
+            }
         }
         let mut report = format!("已核实 {done} 轮，消耗 {spent}/{} 结晶波片", self.budget);
         if self.absorb {
             report.push_str(&format!("，吸收 {echoes} 次声骸"));
         }
-        Ok(report)
+        if exhausted {
+            report.push_str("，本周可领取次数已用尽。");
+        }
+        if self.boss_route() {
+            if let Some(round) = last_round {
+                return_from_route(io, round.final_screen, self.page)
+                    .map_err(|reason| format!("{report}。离场停止，{reason}"))?;
+            }
+        }
+        Ok((
+            if done == 0 {
+                StepStatus::Skipped
+            } else {
+                StepStatus::Success
+            },
+            report,
+        ))
     }
 
-    fn play_round(&self, io: &impl Control, remaining: u16, target: &str) -> Result<Round, String> {
+    fn boss_route(&self) -> bool {
+        self.page == "当前位置" || BOSS_GUIDES.contains(&self.page)
+    }
+
+    fn play_round(
+        &self,
+        io: &impl Control,
+        remaining: u16,
+        target: &str,
+    ) -> Result<Option<Round>, String> {
         let mut recoveries = 0;
+        let mut echoes = 0;
         loop {
-            match self.challenge(io, remaining, target, recoveries < 2)? {
-                Encounter::Verified(result) => return Ok(result),
+            match self
+                .challenge(io, remaining, target, recoveries < 2, &mut echoes)
+                .map_err(|reason| {
+                    if echoes > 0 {
+                        format!("本轮已核实吸收 {echoes} 次声骸。{reason}")
+                    } else {
+                        reason
+                    }
+                })? {
+                Encounter::Verified(result) => return Ok(Some(result)),
+                Encounter::Exhausted => return Ok(None),
                 Encounter::Recover => {
                     recoveries += 1;
                     io.progress(&format!(
@@ -859,6 +1143,10 @@ impl Plan<'_> {
         let p = Pair::read(io)?;
         if !p.both(no_charge) {
             return Err("不能核实再次挑战条件。".into());
+        }
+        if self.cost != Some(0) && p.weekly_remaining()? == Some(0) {
+            io.progress("本周可领取次数已用尽，停止再战。");
+            return Ok(false);
         }
         let result = p.both(|v| receipt(v) || exact(v, SUCCESS) || self.absorb && echo_receipt(v));
         if !result && !p.both(assist::play_hud) {
@@ -893,40 +1181,65 @@ impl Plan<'_> {
         remaining: u16,
         target: &str,
         can_recover: bool,
+        echoes: &mut u16,
     ) -> Result<Encounter, String> {
         let start = Instant::now();
+        let deadline = start + Duration::from_secs(300);
+        let mut combat = State::new(self.combat.settings(self.liberation)?);
         let mut previous = String::new();
-        let mut turns = 0;
         let mut idle = 0;
         let mut fought = false;
         let mut level_ok = self.level == 0;
         let mut completed = false;
-        let mut echoes = 0;
         let mut confirmed_target = self.page == "当前位置";
-        while start.elapsed() < Duration::from_secs(300) {
-            let p = Pair::read_encounter(io)?;
+        while Instant::now() < deadline {
+            let p = Pair::read_for_combat(io, combat.uses_team())?;
+            if [&p.0, &p.1]
+                .into_iter()
+                .any(|lines| different_route(lines, target))
+            {
+                return Err("画面所示目的地或挑战目标已变化，已停止。".into());
+            }
+            if self.boss_route()
+                && [&p.0, &p.1].into_iter().any(|lines| {
+                    assist::play_hud(lines) && boss_enemy(lines).is_some_and(|name| name != target)
+                })
+            {
+                return Err("当前战斗对象与所选首领不一致，已停止。".into());
+            }
             if p.both(|v| !selected_page(v, self.page) && target_in_view(v, target)) {
                 confirmed_target = true;
             }
             if p.failed()? {
+                combat.confirm_exit()?;
                 if !can_recover
                     || !confirmed_target
                     || !fought
                     || completed
-                    || echoes > 0
+                    || *echoes > 0
                     || !p.both(no_charge)
                 {
-                    return Err(format!("挑战失败，已吸收 {echoes} 次，无法安全恢复该轮。"));
+                    return Err("挑战失败，无法安全恢复该轮。".into());
                 }
                 p.act(io, EXIT)?;
                 return Ok(Encounter::Recover);
             }
+            combat::check_fault(&p.0, &p.1)?;
+            if confirmed_target
+                && self.cost != Some(0)
+                && !self.pending_receipt.get()
+                && p.weekly_remaining()? == Some(0)
+            {
+                combat.confirm_exit()?;
+                return Ok(Encounter::Exhausted);
+            }
             if p.both(|v| exact(v, SUCCESS)) && fought {
+                combat.confirm_exit()?;
                 completed = true;
                 if self.cost == Some(0) && !self.absorb && p.both(no_charge) {
                     return Ok(Encounter::Verified(Round {
                         used: 0,
-                        echoes,
+                        echoes: *echoes,
                         final_screen: p,
                     }));
                 }
@@ -936,18 +1249,32 @@ impl Plan<'_> {
                     if !confirmed_target {
                         return Err("未核实目标名称，拒绝领取。".into());
                     }
-                    let amount = cost(&p.0)
-                        .filter(|c| Some(*c) == cost(&p.1))
-                        .filter(|c| *c <= remaining && self.cost.is_none_or(|n| n == *c))
-                        .ok_or("未确认单次结算费用或超出上限，未扣费。")?;
-                    p.act(io, &["确认领取", "领取奖励"])?;
-                    let result = Pair::read(io)?;
-                    if !result.both(receipt) {
-                        return Err("领取后结算不明，不重复领取。".into());
+                    let amount = cost(&p.0).filter(|c| Some(*c) == cost(&p.1));
+                    if amount.is_some() {
+                        self.pending_receipt.set(false);
+                        if p.weekly_remaining()? == Some(0) {
+                            return Ok(Encounter::Exhausted);
+                        }
                     }
+                    let amount = amount
+                        .filter(|c| *c <= remaining && self.cost.is_none_or(|n| n == *c))
+                        .ok_or("未确认单次结算费用或超出上限，未确认扣费。")?;
+                    let point = p
+                        .button(&["确认领取", "领取奖励"])
+                        .ok_or("未确认唯一的领取按钮，未扣费。")?;
+                    let unclear = |reason| {
+                        format!("领取后结算不明，本轮 {amount} 波片是否扣除待核对，不重复领取。{reason}")
+                    };
+                    self.pending_receipt.set(true);
+                    press(io, point).map_err(unclear)?;
+                    let result = Pair::read(io).map_err(unclear)?;
+                    if !result.both(receipt) {
+                        return Err(unclear(String::new()));
+                    }
+                    self.pending_receipt.set(false);
                     return Ok(Encounter::Verified(Round {
                         used: amount,
-                        echoes,
+                        echoes: *echoes,
                         final_screen: result,
                     }));
                 }
@@ -955,10 +1282,14 @@ impl Plan<'_> {
                     if previous == "settle" {
                         return Err("结算入口未响应，不重试。".into());
                     }
+                    self.pending_receipt.set(true);
                     io.key(b'F'.into())?;
                     io.wait(850)?;
                     previous = "settle".into();
                     continue;
+                }
+                if self.pending_receipt.get() {
+                    return Err("未核实结算入口打开了确认页，波片状态待核对。".into());
                 }
                 if p.has(&["领取奖励"]) && !p.has(&["消耗", "波片", "确认"]) {
                     return Err("未看到明确波片费用，停止领取。".into());
@@ -969,18 +1300,27 @@ impl Plan<'_> {
             }
             let can_absorb = p.target(|v| f_prompt(v, &["吸收", "吸收声骸"])).is_some();
             let previous_receipt = echo_receipt(&p.0) || echo_receipt(&p.1);
-            if self.absorb && fought && can_absorb && !previous_receipt {
-                io.key(b'F'.into())?;
-                io.wait(1200)?;
-                let receipt = Pair::read(io)?;
+            if self.absorb
+                && fought
+                && can_absorb
+                && !previous_receipt
+                && p.both(|v| target_in_view(v, target))
+            {
+                combat.confirm_exit()?;
+                let unclear = |reason| format!("吸收结果不明确，不重试。{reason}");
+                self.pending_receipt.set(true);
+                io.key(b'F'.into()).map_err(unclear)?;
+                io.wait(1200).map_err(unclear)?;
+                let receipt = Pair::read(io).map_err(unclear)?;
                 if !receipt.both(no_charge) || !receipt.both(echo_receipt) {
                     return Err("吸收结果不明确，不重试。".into());
                 }
-                echoes += 1;
+                self.pending_receipt.set(false);
+                *echoes += 1;
                 if !self.clear_nest {
                     return Ok(Encounter::Verified(Round {
                         used: 0,
-                        echoes,
+                        echoes: *echoes,
                         final_screen: receipt,
                     }));
                 }
@@ -991,27 +1331,31 @@ impl Plan<'_> {
                 && confirmed_target
                 && fought
                 && !can_absorb
-                && p.both(|v| v.iter().any(nest_clear_status))
+                && p.both(|v| target_in_view(v, target) && v.iter().any(nest_clear_status))
             {
+                combat.confirm_exit()?;
                 return Ok(Encounter::Verified(Round {
                     used: 0,
-                    echoes,
+                    echoes: *echoes,
                     final_screen: p,
                 }));
             }
             if confirmed_target
                 && level_ok
                 && (!completed || self.clear_nest)
-                && (!matches!(self.page, "当前位置" | "讨伐强敌" | "特殊梦魇" | "特异梦魇")
+                && (!self.boss_route() || p.both(|v| boss_enemy(v).as_deref() == Some(target)))
+                && (self.page != "梦魇巢穴"
                     || fought
+                    || previous == "场地入口"
                     || p.both(|v| target_in_view(v, target)))
-                && assist::combat_step(io, &p.0, &p.1, turns, true, self.liberation)?
             {
-                turns += 1;
-                fought = true;
-                idle = 0;
-                previous.clear();
-                continue;
+                if let Some(input) = combat.next(io, &p.0, &p.1, start.elapsed())? {
+                    input.send_combat(io, deadline)?;
+                    fought = true;
+                    idle = 0;
+                    previous.clear();
+                    continue;
+                }
             }
             let action = if !fought
                 && confirmed_target
@@ -1071,14 +1415,14 @@ impl Plan<'_> {
             } else {
                 idle += 1;
                 if idle >= 12 {
-                    return Err(format!(
-                        "没有识别到可操作的传送、战斗或结算界面，已核实吸收 {echoes} 次。"
-                    ));
+                    combat.confirm_exit()?;
+                    return Err("没有识别到可操作的传送、战斗或结算界面。".into());
                 }
                 io.wait(600)?;
             }
         }
-        Err(format!("单轮超时，未确认结算，已核实吸收 {echoes} 次。"))
+        combat.confirm_exit()?;
+        Err("单轮超时，未确认结算。".into())
     }
 }
 
@@ -1132,6 +1476,7 @@ mod tests {
             runs: 3,
             waveplate_limit: 40,
             until_daily: false,
+            combat: FarmCombat::default(),
         };
         let io = Screens::default();
         setup_simulation(&io, 40);
@@ -1153,8 +1498,124 @@ mod tests {
         let io = Screens::default();
         setup_simulation(&io, 40);
         io.twice(vec![line("未识别", 0.5, 0.15)], false);
-        assert!(task.run(&io).unwrap_err().contains("结算不明"));
+        let (status, report) = task.outcome(&io);
+        assert_eq!(status, StepStatus::Unknown);
+        assert!(report.contains("本轮 40 波片是否扣除待核对"));
         assert_eq!(io.actions.borrow().len(), 4);
+    }
+
+    #[test]
+    fn checks_weekly_remaining_before_submitting_the_round() {
+        let task = Farm::Simulation {
+            material: "贝币".into(),
+            runs: 2,
+            waveplate_limit: 80,
+            until_daily: false,
+            combat: FarmCombat::default(),
+        };
+        for (readings, expected) in [
+            (["0/3", "0/3"], StepStatus::Skipped),
+            (["1/3", "0/3"], StepStatus::Failed),
+            (["4/3", "4/3"], StepStatus::Failed),
+        ] {
+            let io = Screens::default();
+            setup_simulation(&io, 40);
+            for ((frame, _), count) in io.frames.borrow_mut().iter_mut().skip(6).zip(readings) {
+                frame.push(line(&format!("本周剩余领取次数：{count}"), 0.5, 0.61));
+            }
+            assert_eq!(task.outcome(&io).0, expected);
+            assert_eq!(io.actions.borrow().len(), 3);
+        }
+    }
+
+    #[test]
+    fn checks_weekly_remaining_after_receipt_and_before_restarting() {
+        let task = Farm::Simulation {
+            material: "贝币".into(),
+            runs: 2,
+            waveplate_limit: 80,
+            until_daily: false,
+            combat: FarmCombat::default(),
+        };
+        let with_counts = |io: &Screens, counts: [Option<&str>; 2]| {
+            for count in counts {
+                let mut frame = vec![line("获得奖励", 0.5, 0.15), line("再次挑战", 0.18, 0.9)];
+                if let Some(value) = count {
+                    frame.push(line(&format!("本周剩余领取次数：{value}"), 0.5, 0.61));
+                }
+                io.frames.borrow_mut().push_back((frame, [false; 5]));
+            }
+        };
+        for (receipt_counts, restart_counts, expected) in [
+            ([Some("0/3"); 2], [Some("0/3"); 2], StepStatus::Success),
+            ([None; 2], [Some("0/3"); 2], StepStatus::Success),
+            ([Some("1/3"), Some("0/3")], [None; 2], StepStatus::Failed),
+            ([None; 2], [Some("1/3"), Some("0/3")], StepStatus::Failed),
+        ] {
+            let io = Screens::default();
+            setup_simulation(&io, 40);
+            with_counts(&io, receipt_counts);
+            with_counts(&io, restart_counts);
+            let (status, report) = task.outcome(&io);
+            assert_eq!(status, expected, "{report}");
+            assert!(report.contains("已核实 1 轮"));
+            assert!(report.contains("消耗 40"));
+            assert_eq!(io.actions.borrow().len(), 4);
+        }
+    }
+
+    #[test]
+    fn material_combat_confirms_the_healer_and_switch_back_before_payment() {
+        let task: Farm = serde_json::from_value(serde_json::json!({
+            "taskId": "simulation",
+            "params": {
+                "material": "贝币", "runs": 1, "waveplateLimit": 40, "untilDaily": false,
+                "combat": {"teamCharacters": "通用，通用，通用", "healerSlot": 2}
+            }
+        }))
+        .unwrap();
+        for returned in [true, false] {
+            let io = Screens::default();
+            setup_simulation(&io, 40);
+            let mut queue = io.frames.borrow_mut();
+            let settlement = queue.split_off(6);
+            queue.truncate(4);
+            drop(queue);
+            let party = |active, hp| {
+                let mut frame = boss_hud("Lv.90 目标", None);
+                frame[1].text = hp;
+                for (slot, y) in [0.206, 0.328, 0.450].into_iter().enumerate() {
+                    if slot + 1 != active {
+                        let mut indicator = line(&(slot + 1).to_string(), 0.909, y);
+                        indicator.width = 0.015;
+                        frame.push(indicator);
+                    }
+                }
+                frame
+            };
+            io.twice(party(1, "2000/12000".into()), false);
+            if returned {
+                io.twice(party(2, "12000/12000".into()), false);
+                io.twice(party(2, "12000/12000".into()), false);
+                io.twice(party(1, "9000/12000".into()), false);
+            }
+            io.frames.borrow_mut().extend(settlement);
+            io.twice(vec![line("获得奖励", 0.5, 0.15)], false);
+            let (status, report) = task.outcome(&io);
+            let actions = io.actions.borrow();
+            assert_eq!(actions[2], "key 50");
+            if returned {
+                assert_eq!(status, StepStatus::Success, "{report}");
+                assert_eq!(
+                    &actions[3..],
+                    ["key 69", "key 49", "click 0.5 0.5", "click 0.64 0.7"]
+                );
+            } else {
+                assert_eq!(status, StepStatus::Failed, "{report}");
+                assert!(report.contains("队伍切换"));
+                assert_eq!(actions.len(), 3);
+            }
+        }
     }
 
     #[test]
@@ -1164,6 +1625,7 @@ mod tests {
             runs: 2,
             waveplate_limit: 80,
             until_daily: false,
+            combat: FarmCombat::default(),
         };
         let io = Screens::default();
         setup_simulation(&io, 40);
@@ -1174,12 +1636,80 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_after_the_next_claim_keeps_the_first_round_and_leaves_the_second_unknown() {
+        #[derive(Default)]
+        struct CancelAfterSecondClaim(Screens, Cell<u8>);
+
+        impl Control for CancelAfterSecondClaim {
+            fn read(&self, score: bool) -> Result<Vec<Line>, String> {
+                self.0.read(score)
+            }
+
+            fn wait(&self, ms: u64) -> Result<(), String> {
+                if self.1.get() >= 2 {
+                    return Err("任务已取消".into());
+                }
+                self.0.wait(ms)
+            }
+
+            fn click(&self, point: Point) -> Result<(), String> {
+                if point == (0.64, 0.7) {
+                    self.1.set(self.1.get() + 1);
+                }
+                self.0.click(point)
+            }
+
+            fn key(&self, key: u16) -> Result<(), String> {
+                self.0.key(key)
+            }
+
+            fn move_to(&self, point: Point) -> Result<(), String> {
+                self.0.move_to(point)
+            }
+
+            fn progress(&self, message: &str) {
+                self.0.progress(message);
+            }
+        }
+
+        let task = Farm::Simulation {
+            material: "贝币".into(),
+            runs: 2,
+            waveplate_limit: 80,
+            until_daily: false,
+            combat: FarmCombat::default(),
+        };
+        let io = CancelAfterSecondClaim::default();
+        setup_simulation(&io.0, 40);
+        io.0.twice(vec![line("获得奖励", 0.5, 0.15)], false);
+        io.0.twice(
+            vec![line("挑战成功", 0.52, 0.21), line("再次挑战", 0.18, 0.9)],
+            false,
+        );
+        io.0.twice(boss_hud("Lv.90 目标", Some(line("贝币", 0.2, 0.2))), false);
+        io.0.twice(
+            vec![
+                line("挑战成功", 0.52, 0.21),
+                line("领取奖励需消耗40点结晶波片", 0.5, 0.5),
+                line("确认领取", 0.64, 0.7),
+            ],
+            false,
+        );
+        let (status, report) = task.outcome(&io);
+        assert_eq!(status, StepStatus::Unknown);
+        assert!(report.contains("已核实 1 轮，已消耗 40 波片"));
+        assert!(report.contains("任务已取消"));
+        assert_eq!(io.1.get(), 2);
+    }
+
+    #[test]
     fn retries_a_confirmed_failure_before_any_spend() {
         let task = Farm::Simulation {
             material: "贝币".into(),
             runs: 1,
             waveplate_limit: 40,
             until_daily: false,
+            combat: FarmCombat::default(),
         };
         let io = Screens::default();
         setup_simulation(&io, 40);
@@ -1218,6 +1748,7 @@ mod tests {
             respawn_seconds: 10,
             pick_up_echoes: true,
             use_liberation: false,
+            combat: FarmCombat::default(),
         };
         let io = Screens::default();
         for _ in 0..2 {
@@ -1236,11 +1767,83 @@ mod tests {
     }
 
     #[test]
+    fn stops_when_a_different_boss_enters_view_after_the_first_attack() {
+        let task = Farm::Boss {
+            boss: "目标首领".into(),
+            travel_mode: "当前位置".into(),
+            guide_index: 1,
+            boss_level: 0,
+            runs: 1,
+            respawn_seconds: 0,
+            pick_up_echoes: true,
+            use_liberation: false,
+            combat: FarmCombat::default(),
+        };
+        let io = Screens::default();
+        io.twice(boss_hud("Lv.90 目标首领", None), false);
+        io.twice(boss_hud("Lv.90 目标首领", None), false);
+        io.twice(
+            boss_hud("Lv.90 其他首领", Some(line("目标首领", 0.2, 0.2))),
+            false,
+        );
+        assert!(task.run(&io).unwrap_err().contains("所选首领不一致"));
+        assert_eq!(*io.actions.borrow(), ["click 0.5 0.5"]);
+    }
+
+    #[test]
+    fn follows_the_named_weekly_boss_route_and_leaves_without_claiming() {
+        let task = Farm::Boss {
+            boss: "目标首领".into(),
+            travel_mode: "周本挑战".into(),
+            guide_index: 1,
+            boss_level: 0,
+            runs: 1,
+            respawn_seconds: 0,
+            pick_up_echoes: true,
+            use_liberation: false,
+            combat: FarmCombat::default(),
+        };
+        let io = Screens::default();
+        for lines in [
+            vec![
+                line("周本挑战", 0.3, 0.13),
+                line("目标首领", 0.46, 0.60),
+                line("前往", 0.9, 0.60),
+            ],
+            vec![
+                line("传送至：目标首领", 0.45, 0.3),
+                line("快速旅行", 0.82, 0.86),
+            ],
+            vec![
+                line("确认传送至：目标首领", 0.45, 0.3),
+                line("确认传送", 0.62, 0.68),
+            ],
+            boss_hud("Lv.90 目标首领", None),
+            boss_hud("目标首领", Some(line("F：吸收", 0.62, 0.5))),
+            boss_hud("目标首领", Some(line("获得声骸", 0.2, 0.45))),
+        ] {
+            io.twice(lines, false);
+        }
+        assert!(task.run(&io).unwrap().contains("消耗 0/0"));
+        assert_eq!(
+            *io.actions.borrow(),
+            [
+                "click 0.9 0.6",
+                "click 0.82 0.86",
+                "click 0.62 0.68",
+                "click 0.5 0.5",
+                "key 70"
+            ]
+        );
+    }
+
+    #[test]
     fn nest_checks_multiple_receipts_and_completion() {
         let task = Farm::NightmareNest {
             nest_names: "石径巢穴".into(),
             first_echo_only: false,
             use_liberation: false,
+            combat: FarmCombat::default(),
         };
         let io = Screens::default();
         io.twice(
@@ -1289,6 +1892,7 @@ mod tests {
             runs: 1,
             waveplate_limit: 40,
             until_daily: false,
+            combat: FarmCombat::default(),
         };
         let mut bad = live_layout();
         bad[6].text = "10".into();
@@ -1336,17 +1940,53 @@ mod tests {
             runs: 4,
             waveplate_limit: 240,
             until_daily: true,
+            combat: FarmCombat::default(),
         };
         assert!(task.run(&io).unwrap().contains("跳过"));
         io.twice(
             vec![
                 line("周常乐园", 0.21, 0.17),
                 line("本周积分6000/6000", 0.2, 0.81),
+                line("开始游戏", 0.72, 0.9),
+                line("领取每周奖励", 0.51, 0.86),
             ],
             false,
         );
-        assert!(garden(&io, 2, false, "金色").unwrap().contains("已满"));
+        let task = Farm::WeeklyGarden {
+            max_minutes: 2,
+            claim_rewards: false,
+            blessing: "金色".into(),
+        };
+        let (status, report) = task.outcome(&io);
+        assert_eq!(status, StepStatus::Skipped);
+        assert!(report.contains("已满"));
         assert!(io.actions.borrow().is_empty());
+    }
+
+    #[test]
+    fn garden_requires_weekly_reward_scope_and_reports_a_missing_receipt() {
+        let task = Farm::WeeklyGarden {
+            max_minutes: 2,
+            claim_rewards: true,
+            blessing: "紫色".into(),
+        };
+        let lobby = |action| {
+            vec![
+                line("幻梦游园", 0.2, 0.12),
+                line("本周积分6000/6000", 0.2, 0.81),
+                line(action, 0.51, 0.86),
+            ]
+        };
+        let io = Screens::default();
+        io.twice(lobby("一键领取"), false);
+        assert_eq!(task.outcome(&io).0, StepStatus::Failed);
+        assert!(io.actions.borrow().is_empty());
+
+        let io = Screens::default();
+        io.twice(lobby("领取每周奖励"), false);
+        io.twice(vec![line("未识别", 0.5, 0.15)], false);
+        assert_eq!(task.outcome(&io).0, StepStatus::Unknown);
+        assert_eq!(*io.actions.borrow(), ["click 0.51 0.86"]);
     }
 
     #[test]
@@ -1389,7 +2029,12 @@ mod tests {
         ] {
             io.twice(screen, false);
         }
-        assert!(garden(&io, 2, true, "金色").unwrap().contains("奖励已领取"));
+        let task = Farm::WeeklyGarden {
+            max_minutes: 2,
+            claim_rewards: true,
+            blessing: "金色".into(),
+        };
+        assert!(task.run(&io).unwrap().contains("奖励已领取"));
         assert_eq!(
             *io.actions.borrow(),
             [
@@ -1421,6 +2066,7 @@ mod tests {
             runs: 1,
             waveplate_limit: 40,
             until_daily: false,
+            combat: FarmCombat::default(),
         };
         assert!(task.run(&io).unwrap().contains("已满"));
         io.twice(
@@ -1436,6 +2082,7 @@ mod tests {
             runs: 1,
             waveplate_limit: 60,
             until_daily: false,
+            combat: FarmCombat::default(),
         };
         assert!(task.run(&io).is_err());
         assert!(io.actions.borrow().is_empty());
@@ -1458,6 +2105,7 @@ mod tests {
             runs: 3,
             waveplate_limit: 120,
             until_daily: false,
+            combat: FarmCombat::default(),
         };
         let io = Screens::default();
         io.twice(
@@ -1498,6 +2146,7 @@ mod tests {
             runs: 3,
             waveplate_limit: 120,
             until_daily: false,
+            combat: FarmCombat::default(),
         };
         let io = Screens::default();
         io.frames.borrow_mut().push_back((
@@ -1527,6 +2176,7 @@ mod tests {
             runs: 3,
             waveplate_limit: 120,
             until_daily: true,
+            combat: FarmCombat::default(),
         };
         pending_daily(&io);
         setup_simulation(&io, 40);
@@ -1552,6 +2202,7 @@ mod tests {
             runs: 3,
             waveplate_limit: 0,
             until_daily: true,
+            combat: FarmCombat::default(),
         };
         pending_daily(&io);
         io.twice(

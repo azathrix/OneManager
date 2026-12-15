@@ -34,6 +34,7 @@ fn live_group(id: &str, game_count: usize) -> Group {
         mode: RunMode::Live,
         items: (1..=game_count)
             .map(|index| Item {
+                launch_on_demand: false,
                 game_id: format!("game-{index}"),
                 task_id: Some("test-task".into()),
                 config: json!({"value": 1}),
@@ -711,6 +712,7 @@ fn profiled_group(scheduler: &mut Scheduler, id: &str, game_count: usize) -> Gro
 
 fn ruled_item(game_id: &str, rows: &[(&Profile, u8)]) -> Item {
     Item {
+        launch_on_demand: false,
         game_id: game_id.into(),
         task_id: None,
         config: empty_config(),
@@ -1510,6 +1512,30 @@ fn cancelled_live_worker_blocks_the_queue_until_it_exits_and_cannot_overwrite_th
     assert_eq!(cancelled.attempts[0].steps[0].status, StepStatus::Success);
     assert_eq!(cancelled.attempts[0].steps[1].status, StepStatus::Cancelled);
     assert!(cancelled.attempts[0].steps[1].message.contains("进入日常"));
+}
+
+#[test]
+fn cancellation_preserves_late_unknown_receipt_without_advancing_or_retrying() {
+    let (_directory, mut scheduler, calls) = mock_live_scheduler();
+    let group = profiled_group(&mut scheduler, "pending", 2);
+    scheduler.save_group(group).unwrap();
+    let now = local_time(10, 12, 0);
+    scheduler.run_group("pending", now).unwrap();
+    tick(&mut scheduler, now).unwrap();
+    let first = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    first.emit_step("claim", StepStatus::Running, "正在核实结算");
+    let id = scheduler.snapshot().unwrap().runs[0].id.clone();
+    scheduler.cancel_run(&id, now + 1).unwrap();
+    first.emit_step("claim", StepStatus::Unknown, "40 波片待核对");
+    first.finish(&mut scheduler, false, true, "回执状态不明");
+    assert!(tick(&mut scheduler, now + 2).unwrap());
+    let run = &scheduler.snapshot().unwrap().runs[0];
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(run.attempts.len(), 1);
+    assert_eq!(run.attempts[0].status, AttemptStatus::Cancelled);
+    assert_eq!(run.attempts[0].steps[0].status, StepStatus::Unknown);
+    assert!(run.attempts[0].steps[0].message.contains("40 波片待核对"));
+    assert!(calls.try_recv().is_err());
 }
 
 #[test]

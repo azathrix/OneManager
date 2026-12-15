@@ -4,12 +4,14 @@ export type ResultState = 'success' | 'failed' | 'running' | 'cancelled' | 'inte
 export interface GameSettings {
   gameId: string
   gamePath: string
+  launchOnDemand: boolean
   paths: string[]
   profileOrder: string[]
 }
 export interface Rule { profileId: string; days: number }
 export interface Item {
   gameId: string
+  launchOnDemand?: boolean
   rules?: Rule[]
   taskId?: string
   profileId?: string
@@ -64,6 +66,7 @@ export interface PluginTask {
 }
 export interface Plugin {
   protocol: 1
+  canLaunch: boolean
   gameId: string
   name: string
   version: string
@@ -85,7 +88,7 @@ export function taskSummary(plugins: Plugin[], item?: Item) {
   if (!item) return ''
   const plugin = plugins.find(p => p.gameId === item.gameId)
   const tasks = item.config?.tasks
-  const ids = Array.isArray(tasks) ? tasks.map(t => t?.taskId) : [item.taskId]
+  const ids = Array.isArray(tasks) ? tasks.filter(t => t?.enabled !== false).map(t => t?.taskId) : [item.taskId]
   return ids.map(id => plugin?.tasks.find(t => t.id === id)?.name ?? id).join(' → ')
 }
 
@@ -102,7 +105,7 @@ export function itemRules(item: Item): Rule[] {
   return Array.from(days, ([profileId, mask]) => ({ profileId, days: mask }))
 }
 
-export function resolveGroup(group: Group, profiles: Profile[], day: number): Group | undefined {
+export function resolveGroup(group: Group, profiles: Profile[], day: number, settings: GameSettings[] = []): Group | undefined {
   const items: Item[] = []
   for (const item of group.items) {
     if (!item.rules && !item.profileId) {
@@ -115,6 +118,11 @@ export function resolveGroup(group: Group, profiles: Profile[], day: number): Gr
       if (!profile) return
       items.push(profileItem(profile))
     }
+  }
+  for (const game of settings) {
+    if (!game.launchOnDemand) continue
+    const first = items.find(item => item.gameId === game.gameId)
+    if (first) first.launchOnDemand = true
   }
   return { ...group, items }
 }
@@ -132,7 +140,7 @@ export function stepRows(plugins: Plugin[], item: Item, attempt?: Attempt) {
   const tasks = item.config?.tasks
   if (!Array.isArray(tasks)) return []
   const plugin = plugins.find(p => p.gameId === item.gameId)
-  return tasks.map(({ id, taskId }) => ({
+  return tasks.filter(row => row.enabled !== false).map(({ id, taskId }) => ({
     id, name: plugin?.tasks.find(t => t.id === taskId)?.name ?? taskId,
     result: attempt?.steps?.find(step => step.id === id),
   }))

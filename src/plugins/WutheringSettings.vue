@@ -3,7 +3,7 @@ import type { Plugin, Profile } from '../model'
 import AccountCards, { cardIssue, type AccountCard } from './AccountCards.vue'
 import { fields, validField, optionIssue, selectedStats, stats } from './wutheringFields'
 
-type TaskRow = { id: string; taskId: string; params: Record<string, unknown> }
+type TaskRow = { id: string; taskId: string; enabled?: boolean; params: Record<string, unknown> }
 
 const tableLimit = 32
 const minInterval = 300
@@ -40,20 +40,26 @@ function extraIssue({ taskId, params }: TaskRow) {
 }
 
 // Only fields added after 0.3.6 may be missing in a saved table or account card.
-function resolvedRow(row: TaskRow): TaskRow {
+function resolvedRow(row: TaskRow, plugin: Plugin): TaskRow {
+  const combat = plugin.tasks.find(task => task.id === row.taskId)?.defaults.combat
+  if (combat && typeof combat === 'object') {
+    const current = row.params.combat
+    if (current !== undefined && (!current || typeof current !== 'object' || Array.isArray(current))) return row
+    return { ...row, params: { ...row.params, combat: { ...combat, ...current } } }
+  }
   if (row.taskId === 'enhance-echoes') return { ...row, params: {
     maxEchoes: 1, lockPassing: false, discardRejected: false, requireFirstEffective: false, requireEffectiveBeforeCrit: false,
     ...row.params,
   } }
   if (!['auto-combat', 'continuous-assist'].includes(row.taskId)) return row
   return { ...row, params: {
-    useEchoSkill: false, rotateTeam: false, teamCharacters: '', healerSlot: 0, healBelowPercent: 40,
+    useEchoSkill: false, rotateTeam: false, teamCharacters: '', healerSlot: 0, healBelowPercent: 40, heavyAttackMs: 0,
     ...row.params,
   } }
 }
 
 function validParams(row: TaskRow, plugin: Plugin): boolean {
-  const { taskId, params } = resolvedRow(row)
+  const { taskId, params } = resolvedRow(row, plugin)
   switch (taskId) {
     case 'probe-window':
       return typeof params.requireDailyPage === 'boolean'
@@ -65,11 +71,17 @@ function validParams(row: TaskRow, plugin: Plugin): boolean {
       const schema = plugin.tasks.find(task => task.id === taskId)?.defaults
       return !!schema && Object.keys(params).length === Object.keys(schema).length &&
         Object.entries(schema).every(([key, initial]) => {
+          if (key === 'combat') {
+            const settings = params.combat as Record<string, unknown>
+            return !!settings && typeof settings === 'object' && !!initial && typeof initial === 'object' &&
+              Object.keys(settings).length === Object.keys(initial).length &&
+              Object.entries(initial).every(([field, value]) => validField(field, settings[field], value))
+          }
           if (key !== 'accounts') return validField(key, params[key], initial)
           const cards = params.accounts as AccountCard[]
           return Array.isArray(cards) && !cardIssue(cards, params) && cards.every(card =>
             Array.isArray(card.tasks) && card.tasks.length <= 8 && card.tasks.every(row =>
-              isTaskRow(row) && !extraIssue(row) && validParams(row, plugin)))
+              isTaskRow(row) && !('enabled' in row) && !extraIssue(row) && validParams(row, plugin)))
         }) && !optionIssue(taskId, params)
     }
   }
@@ -79,13 +91,16 @@ export function validWutheringConfig(config: Profile['config'], plugin: Plugin) 
   const rows = taskRows(config.tasks)
   return Array.isArray(config.tasks) && rows.length === config.tasks.length &&
     rows.length >= 1 && rows.length <= tableLimit && new Set(rows.map(row => row.id)).size === rows.length &&
-    rows.every(row => row.id.trim() && plugin.tasks.some(task => task.id === row.taskId) && validParams(row, plugin))
+    rows.some(row => row.enabled !== false) && rows.every(row =>
+      (!('enabled' in row) || typeof row.enabled === 'boolean') &&
+      row.id.trim() && plugin.tasks.some(task => task.id === row.taskId) && validParams(row, plugin))
 }
 </script>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from 'vue'
-import { ArrowDown, ArrowUp, ChevronRight, Eye, Gamepad2, Gift, GripVertical, Monitor, Plus, Trash2, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ChevronRight, Copy, Eye, Gamepad2, Gift, GripVertical, Monitor, Plus, ToggleLeft, ToggleRight, Trash2, X } from '@lucide/vue'
+import TaskPicker from './TaskPicker.vue'
 import { moveTo, useSortable } from './sortable'
 
 const props = defineProps<{ plugin: Plugin; embedded?: boolean }>()
@@ -100,15 +115,19 @@ const subPlugin = computed(() => ({
   }),
 }))
 const config = defineModel<Profile['config']>('config', { required: true })
-const rows = computed(() => taskRows(config.value.tasks).map(resolvedRow))
+const rows = computed(() => taskRows(config.value.tasks).map(row => resolvedRow(row, props.plugin)))
+const activeCount = computed(() => rows.value.filter(row => row.enabled !== false).length)
 const taskTypes = computed(() => new Map(props.plugin.tasks.map(task => [task.id, task])))
 const categories = computed(() => [...new Set(props.plugin.tasks.map(task => task.category))])
+const pickerTasks = computed(() => props.plugin.tasks.filter(task => task.id !== 'multi-account-daily'))
 const typeToAdd = ref(props.plugin.tasks[0]?.id ?? '')
 const selectedId = ref('')
 const parametersOpen = ref(true)
 const selected = computed(() => rows.value.find(row => row.id === selectedId.value) ?? rows.value[0])
 const selectedType = computed(() => selected.value && taskTypes.value.get(selected.value.taskId))
-const taskList = ref<HTMLOListElement>()
+const combatSchema = computed(() => selectedType.value?.defaults.combat as Record<string, unknown> | undefined)
+const combatValues = computed(() => (selected.value?.params.combat ?? {}) as Record<string, unknown>)
+const taskList = ref<HTMLDivElement>()
 const taskSymbols = new Map([
   ['probe-window', { icon: Monitor, color: '#356dc3', summary: '窗口与画面' }],
   ['inspect-daily', { icon: Eye, color: '#187862', summary: '读取活跃度' }],
@@ -132,14 +151,26 @@ function selectTask(id: string) {
   parametersOpen.value = true
 }
 
-async function addTask() {
-  const task = taskTypes.value.get(typeToAdd.value)
-  if (!task || rows.value.length >= maxTasks.value) return
+async function insertTask(row: Omit<TaskRow, 'id'>, index = rows.value.length) {
+  if (rows.value.length >= maxTasks.value) return
   const id = Array.from(crypto.getRandomValues(new Uint32Array(3)), value => value.toString(16).padStart(8, '0')).join('')
-  updateRows([...rows.value, { id, taskId: task.id, params: JSON.parse(JSON.stringify(task.defaults)) }])
+  const next = rows.value.slice()
+  next.splice(index, 0, { ...row, id, params: JSON.parse(JSON.stringify(row.params)) })
+  updateRows(next)
   selectTask(id)
   await nextTick()
-  if (taskList.value) taskList.value.scrollTop = taskList.value.scrollHeight
+  const list = taskList.value
+  const item = list?.querySelector(`[data-task-id="${id}"]`)
+  if (list && item) list.scrollTop += Math.max(0, item.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 3)
+}
+
+function addTask(taskId: string) {
+  const task = taskTypes.value.get(taskId)
+  if (task) void insertTask({ taskId, params: task.defaults })
+}
+
+function toggleTask(row: TaskRow) {
+  updateRows(rows.value.map(entry => entry.id === row.id ? { ...entry, enabled: row.enabled === false } : entry))
 }
 
 function removeTask(index: number) {
@@ -163,12 +194,13 @@ function moveByKey(event: KeyboardEvent, index: number) {
   reorder(index, index + (event.key === 'ArrowUp' ? -1 : 1))
 }
 
-function setParam(key: string, event: Event) {
+function setParam(key: string, event: Event, combat = false) {
   const row = selected.value
   if (!row) return
   const input = event.target as HTMLInputElement
   const value = input.type === 'checkbox' ? input.checked : input.type !== 'number' ? input.value : Number.isNaN(input.valueAsNumber) ? '' : input.valueAsNumber
-  assign(key, value)
+  if (combat) assign('combat', { ...combatValues.value, [key]: value })
+  else assign(key, value)
 }
 
 function toggleStat(stat: string) {
@@ -190,12 +222,14 @@ function assign(key: string, value: unknown) {
       <slot name="heading"/>
       <header class="flex task-heading">
         <h3 :id="uid + '-task'">执行顺序</h3>
-        <small>{{ rows.length }} 项</small>
+        <small v-if="!embedded && activeCount !== rows.length">{{ activeCount }} / {{ rows.length }} 项启用</small>
+        <small v-else>{{ rows.length }} 项</small>
       </header>
       <div ref="taskList" class="task-list-window" :class="{ compact: embedded }">
         <TransitionGroup tag="ol" name="task-order" class="task-order" data-testid="task-order" aria-label="执行顺序">
           <li v-for="(row, index) in rows" :key="row.id" class="task-row" data-testid="task-row"
             :data-task-id="row.id" :data-task-type="row.taskId"
+            :data-enabled="embedded ? undefined : row.enabled !== false"
             :data-selected="parametersOpen && selected?.id === row.id"
             :data-dragged="dragged === row.id" :data-drop-target="dropTarget === row.id"
             @dragover="dragOver($event, row.id)" @drop="dropTask($event, row.id)">
@@ -210,12 +244,23 @@ function assign(key: string, value: unknown) {
               <span class="task-symbol" :style="{ '--symbol': taskSymbols.get(row.taskId)?.color }">
                 <component :is="taskSymbols.get(row.taskId)?.icon ?? Gamepad2" :size="17"/>
               </span>
-              <strong>{{ taskTypes.get(row.taskId)?.name ?? row.taskId }}</strong>
-              <small v-if="!validParams(row, plugin)" class="failed">参数无效</small>
-              <small v-else class="task-summary">{{ taskSymbols.get(row.taskId)?.summary ?? taskTypes.get(row.taskId)?.category }}</small>
+              <span class="task-text" :class="{ 'embedded-task-text': embedded }">
+                <strong>{{ taskTypes.get(row.taskId)?.name ?? row.taskId }}</strong>
+                <small v-if="!validParams(row, plugin)" class="failed">参数无效</small>
+                <small v-else-if="!embedded && row.enabled === false">已禁用</small>
+                <small v-else class="task-summary">{{ taskSymbols.get(row.taskId)?.summary ?? taskTypes.get(row.taskId)?.category }}</small>
+              </span>
               <ChevronRight class="row-chevron" :size="15"/>
             </button>
             <div class="flex row-actions">
+              <button v-if="!embedded" class="icon-btn task-toggle" type="button" role="switch" data-testid="task-toggle"
+                :aria-checked="row.enabled !== false" :aria-label="`执行第 ${index + 1} 项`"
+                :title="row.enabled === false ? '启用任务' : '禁用任务'" @click="toggleTask(row)">
+                <ToggleLeft v-if="row.enabled === false" :size="18"/><ToggleRight v-else :size="18"/>
+              </button>
+              <button v-if="!embedded" class="icon-btn" type="button" data-testid="task-copy"
+                :disabled="rows.length >= maxTasks" :aria-label="`复制第 ${index + 1} 项`"
+                title="复制任务" @click="insertTask(row, index + 1)"><Copy/></button>
               <button class="icon-btn" type="button" data-testid="task-move-up" :disabled="index === 0"
                 :aria-label="`上移第 ${index + 1} 项`" title="上移" @click="reorder(index, index - 1)"><ArrowUp/></button>
               <button class="icon-btn" type="button" data-testid="task-move-down" :disabled="index === rows.length - 1"
@@ -227,7 +272,9 @@ function assign(key: string, value: unknown) {
         </TransitionGroup>
       </div>
       <p v-if="!rows.length" class="task-empty muted">{{ embedded ? '可按需添加此账号的附加任务。' : '添加至少一项任务后即可保存。' }}</p>
+      <p v-else-if="!embedded && !activeCount" class="task-warning failed" role="status">至少启用一项任务后即可保存。</p>
       <div class="task-add">
+        <TaskPicker v-if="!embedded" :game-name="plugin.name" :tasks="pickerTasks" :full="rows.length >= maxTasks" @add="addTask"/>
         <select v-model="typeToAdd" data-testid="task-type-to-add" aria-label="选择要添加的任务"
           :disabled="rows.length >= maxTasks">
           <optgroup v-for="category in categories" :key="category" :label="category ?? plugin.name">
@@ -235,7 +282,7 @@ function assign(key: string, value: unknown) {
           </optgroup>
         </select>
         <button class="btn outline" type="button" data-testid="task-add" :disabled="!typeToAdd || rows.length >= maxTasks"
-          @click="addTask"><Plus/>添加任务</button>
+          @click="addTask(typeToAdd)"><Plus/>添加任务</button>
       </div>
       <slot name="actions"/>
     </section>
@@ -294,7 +341,7 @@ function assign(key: string, value: unknown) {
                   @change="setParam(key, $event)">
                 {{ fields[key]?.label ?? key }}
               </label>
-              <label v-else-if="key !== 'accounts'" class="control">{{ fields[key]?.label ?? key }}
+              <label v-else-if="key !== 'accounts' && key !== 'combat' && !(embedded && key === 'heavyAttackMs')" class="control">{{ fields[key]?.label ?? key }}
                 <select v-if="fields[key]?.choices" :data-testid="'field-' + key" :value="selected.params[key]"
                   @change="setParam(key, $event)">
                   <option v-for="choice in fields[key].choices" :key="choice">{{ choice }}</option>
@@ -307,6 +354,24 @@ function assign(key: string, value: unknown) {
               </label>
             </template>
           </div>
+          <details v-if="!embedded && combatSchema" class="combat-options">
+            <summary data-testid="combat-options">战斗策略 · {{ combatValues.rotateTeam ? '队伍轮换' : '当前角色' }}</summary>
+            <div class="task-parameters">
+              <template v-for="(initial, key) in combatSchema" :key="key">
+                <label v-if="typeof initial === 'boolean'" class="check-control switch-control">
+                  <input type="checkbox" role="switch" :data-testid="'combat-' + key" :checked="combatValues[key] === true"
+                    @change="setParam(key, $event, true)">
+                  {{ fields[key].label }}
+                </label>
+                <label v-else class="control">{{ fields[key].label }}
+                  <input :type="typeof initial === 'number' ? 'number' : 'text'" :data-testid="'combat-' + key"
+                    :value="combatValues[key]" :min="fields[key].min" :max="fields[key].max"
+                    :aria-invalid="!validField(key, combatValues[key], initial)" @input="setParam(key, $event, true)">
+                  <small v-if="fields[key].hint">{{ fields[key].hint }}</small>
+                </label>
+              </template>
+            </div>
+          </details>
           <AccountCards v-if="!embedded && selected.taskId === 'multi-account-daily'"
             :cards="selected.params.accounts as AccountCard[]" :shared="selected.params" @change="assign('accounts', $event)">
             <template #default="{ rows: tasks, update }">
@@ -345,6 +410,8 @@ h3, h4 { margin: 0; font-size: 14px; font-weight: 600; }
 }
 .task-row:last-child { margin-bottom: 0; }
 .task-row[data-selected=true] { background: #f2f3ff; border-color: #bcc2ff; }
+.task-row[data-enabled=false] .task-select { color: var(--muted); }
+.task-row[data-enabled=false] .task-symbol { color: #64748b; background: #edf0f4; }
 .task-row[data-dragged=true] { opacity: .5; }
 .task-row[data-drop-target=true] { border-color: var(--plugin-accent, var(--accent)); background: #eaedff; }
 .task-order-move { transition: transform .16s; }
@@ -353,6 +420,8 @@ h3, h4 { margin: 0; font-size: 14px; font-weight: 600; }
 .task-select { gap: 8px; min-width: 0; min-height: 48px; padding: 5px 7px; text-align: left; line-height: 1.35; }
 .task-select strong { overflow-wrap: anywhere; font-size: 13px; }
 .task-select small { flex-shrink: 0; }
+.task-text { display: grid; min-width: 0; gap: 2px; }
+.embedded-task-text { display: contents; }
 .task-symbol {
   --symbol: #5965a9;
   display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 7px;
@@ -360,9 +429,11 @@ h3, h4 { margin: 0; font-size: 14px; font-weight: 600; }
 }
 .row-chevron { margin-left: auto; color: var(--muted); }
 .row-actions .icon-btn { width: 26px; height: 28px; }
+.row-actions .task-toggle[aria-checked=true] { color: var(--plugin-accent, var(--accent)); }
 .row-actions .icon-btn:not(:disabled):hover { color: #145cc3; background: #dbeaff; }
 .row-actions .remove-task:not(:disabled):hover { color: #ad2434; background: #fce9ed; }
 .task-empty { padding: 20px 12px; border: 1px dashed var(--line); border-radius: 10px; margin: 0; }
+.task-warning { margin: 8px 0 0; font-size: 12px; }
 .task-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .task-add select { flex: 1 1 135px; font-size: 13px; }
 .task-add .btn { padding-inline: 10px; }
@@ -372,6 +443,8 @@ h3, h4 { margin: 0; font-size: 14px; font-weight: 600; }
 .parameter-heading .icon-btn { margin-right: -5px; }
 .task-details p { margin: 5px 0 11px; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .task-parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 9px 12px; }
+.combat-options { margin-top: 12px; border-top: 1px solid var(--line); }
+.combat-options summary { padding: 12px 0 6px; font-size: 13px; color: var(--plugin-accent); font-weight: 600; cursor: pointer; }
 .check-control { display: flex; align-items: center; gap: 8px; font-size: 13px; min-height: 32px; line-height: 1.45; }
 .check-control input { margin: 0; accent-color: var(--plugin-accent, var(--accent)); }
 .switch-control { flex-direction: row-reverse; justify-content: space-between; }
@@ -395,5 +468,6 @@ h3, h4 { margin: 0; font-size: 14px; font-weight: 600; }
 }
 @container (max-width: 450px) {
   .task-summary { display: none; }
+  .task-row[data-enabled] .row-chevron { display: none; }
 }
 </style>

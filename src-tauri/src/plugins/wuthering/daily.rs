@@ -1,4 +1,5 @@
-use super::assist::play_hud;
+use super::assist::{clear_center, play_hud};
+use super::benefits::{receipt_dismiss, reward_overlay};
 use super::{compact, daily_page, has, points, same, Control, Line, Point};
 use crate::vision::Image;
 
@@ -89,7 +90,7 @@ fn require_safe(lines: &[Line]) -> Result<(), String> {
     Ok(())
 }
 
-fn milestone_footer((lines, markers): &View) -> bool {
+fn milestone_footer(lines: &[Line], markers: [bool; 5]) -> bool {
     // 档位分数紧邻勾选图标。指南其它页同样显示活动标签，但没有这排档位。
     markers.iter().any(|&checked| checked)
         || lines.iter().any(|l| {
@@ -112,13 +113,8 @@ enum Page {
     Unknown,
 }
 
-fn page(view: &View) -> Page {
-    let lines = &view.0;
-    if lines.iter().any(|l| {
-        (0.3..0.7).contains(&l.x)
-            && (0.14..0.65).contains(&l.y)
-            && matches!(compact(l).as_str(), "获得奖励" | "获得道具" | "奖励预览")
-    }) {
+fn page(lines: &[Line], markers: [bool; 5]) -> Page {
+    if reward_overlay(lines) {
         return Page::Unknown;
     }
     let hud = play_hud(lines);
@@ -126,7 +122,7 @@ fn page(view: &View) -> Page {
     let mut tabs = lines.iter().filter(|l| activity_tab(l));
     let tab = tabs.next();
     let score = points(lines);
-    if daily_page(lines) && milestone_footer(view) {
+    if daily_page(lines) && milestone_footer(lines, markers) {
         return match score {
             Some(score) if !hud => Page::Daily(score),
             _ => Page::Unknown,
@@ -145,12 +141,32 @@ fn page(view: &View) -> Page {
     Page::Unknown
 }
 
-fn confirmed_page((a, b): &Views) -> Page {
-    match (page(a), page(b)) {
+fn matching_page(a: (&[Line], [bool; 5]), b: (&[Line], [bool; 5])) -> Page {
+    match (page(a.0, a.1), page(b.0, b.1)) {
         (Page::World, Page::World) => Page::World,
         (Page::Guide(a), Page::Guide(b)) if same(a, b) => Page::Guide(b),
         (Page::Daily(a), Page::Daily(b)) if a == b => Page::Daily(b),
         _ => Page::Unknown,
+    }
+}
+
+fn confirmed_page(((a, a_markers), (b, b_markers)): &Views) -> Page {
+    matching_page((a, *a_markers), (b, *b_markers))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReadyPage {
+    World,
+    Guide,
+}
+
+pub(super) fn confirmed_ready(a: &[Line], b: &[Line]) -> Option<ReadyPage> {
+    require_safe(a).ok()?;
+    require_safe(b).ok()?;
+    match matching_page((a, [false; 5]), (b, [false; 5])) {
+        Page::World if clear_center(a, &[]) && clear_center(b, &[]) => Some(ReadyPage::World),
+        Page::Guide(_) | Page::Daily(_) => Some(ReadyPage::Guide),
+        _ => None,
     }
 }
 
@@ -505,14 +521,18 @@ pub(super) fn claim_outcome(
                     .map_err(|e| (format!("{summary} · {e}"), false))?;
                 let unknown = |e| (format!("{summary} · 领奖结果不明，停止领取。{e}"), true);
                 io.click(point).map_err(unknown)?;
-                screens = wait_for(
-                    io,
-                    ms,
-                    1100,
-                    "未能核实活跃度或领取标志的变化。",
-                    |v| action.verified(v, score),
-                )
+                let dismiss = |((a, _), (b, _)): &Views| receipt_dismiss([a, b]);
+                let verified_receipt = |v: &Views| action.verified(v, score);
+                let timeout = "未能核实活跃度或领取标志的变化。";
+                screens = wait_for(io, ms, 1100, timeout, |v| {
+                    verified_receipt(v) || dismiss(v).is_some()
+                })
                 .map_err(unknown)?;
+                if let Some(close) = dismiss(&screens) {
+                    io.preflight().map_err(unknown)?;
+                    io.click(close).map_err(unknown)?;
+                    screens = wait_for(io, ms, 900, timeout, verified_receipt).map_err(unknown)?;
+                }
                 verified.push(action);
             }
         }
@@ -779,6 +799,37 @@ mod tests {
     }
 
     #[test]
+    fn goal_reward_overlay_requires_safe_dismissal_and_original_reward_state() {
+        let mut taken = Scene::Goal.frame().0;
+        taken[7].text = "已领取".into();
+        let overlay = vec![
+            line("获得奖励", 0.5, 0.21),
+            line("点击空白处关闭", 0.50, 0.82),
+        ];
+        let io = Screens::default();
+        io.twice(Scene::Goal.frame().0, false);
+        io.twice(overlay.clone(), false);
+        io.twice(taken, false);
+        let (summary, skipped) = claim_outcome(&io, 300, true, true, false).unwrap();
+        assert!(!skipped);
+        assert!(summary.contains("已核实领取 1 次"));
+        assert_eq!(
+            *io.actions.borrow(),
+            ["click 0.881 0.247", "click 0.5 0.82"]
+        );
+
+        let io = Screens::default();
+        io.twice(Scene::Goal.frame().0, false);
+        let mut trade = overlay;
+        trade.push(line("是否消耗", 0.51, 0.56));
+        io.twice(trade, false);
+        let (summary, unknown) = claim_outcome(&io, 300, true, true, false).unwrap_err();
+        assert!(unknown);
+        assert!(summary.contains("已核实领取 0 次"));
+        assert_eq!(*io.actions.borrow(), ["click 0.881 0.247"]);
+    }
+
+    #[test]
     fn no_repeat_on_taken_rewards_unknown_or_inconsistent_frame() {
         let preview = Screens::default();
         preview.twice(live_layout(), true);
@@ -896,6 +947,7 @@ mod tests {
             &serde_json::json!({"gamePath":crate::game_window::discover(),"tasks":[{"id":"accept","taskId":"claim-daily","params":{"sampleIntervalMs":700,"autoNavigate":true,"claimGoals":true,"claimMilestones":true}}]}),
             std::sync::Arc::default(),
             tx,
+            false,
         );
         assert!(result.success, "{}", result.message);
         println!("{}", result.message);

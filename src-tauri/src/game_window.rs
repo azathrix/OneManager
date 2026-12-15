@@ -1,4 +1,5 @@
 mod input_access;
+mod launch;
 
 use std::{
     collections::HashSet,
@@ -46,6 +47,8 @@ use windows::{
     },
 };
 use winreg::{enums::*, RegKey};
+
+pub use launch::connect_wuthering;
 
 const GAME_DIRECTORY: &str = "Wuthering Waves Game";
 const LAUNCHER: &str = "Wuthering Waves.exe";
@@ -338,12 +341,15 @@ pub fn find_zenless(path: &str) -> Result<GameWindow, String> {
 }
 
 fn find_client(client: &Path, filename: &str) -> Result<GameWindow, String> {
+    scan_client(client, filename, current_session()?)?
+        .ok_or_else(|| "未找到本次登录内已打开的游戏窗口。请先启动游戏并切回其他应用。".into())
+}
+
+fn scan_client(client: &Path, filename: &str, session: u32) -> Result<Option<GameWindow>, String> {
     let mut scan = WindowScan {
         client,
         filename,
-        session: session_id(unsafe { GetCurrentProcessId() })
-            .filter(|id| *id != 0)
-            .ok_or("无法确认当前 Windows 交互会话。")?,
+        session,
         image: vec![0u16; 32_768],
         matches: Vec::new(),
     };
@@ -359,11 +365,7 @@ fn find_client(client: &Path, filename: &str) -> Result<GameWindow, String> {
     if scan.matches.len() > 1 {
         return Err("检测到多个游戏窗口，无法确定唯一的游戏窗口。".into());
     }
-    let target = scan
-        .matches
-        .pop()
-        .ok_or("未找到本次登录内已打开的游戏窗口。请先启动游戏并切回其他应用。")?;
-    Ok(target)
+    Ok(scan.matches.pop())
 }
 
 struct WindowScan<'a> {
@@ -401,17 +403,7 @@ impl WindowScan<'_> {
         }
         .ok()?;
         let process = unsafe { OwnedHandle::from_raw_handle(handle.0) };
-        let mut length = self.image.len() as u32;
-        unsafe {
-            QueryFullProcessImageNameW(
-                handle,
-                PROCESS_NAME_WIN32,
-                PWSTR(self.image.as_mut_ptr()),
-                &mut length,
-            )
-        }
-        .ok()?;
-        let image = PathBuf::from(OsString::from_wide(&self.image[..length as usize]));
+        let image = process_image(handle, &mut self.image).ok()?;
         if local_executable(&image, self.filename).ok()?.as_path() != self.client {
             return None;
         }
@@ -427,9 +419,34 @@ impl WindowScan<'_> {
 }
 
 fn session_id(pid: u32) -> Option<u32> {
+    process_session(pid).ok()
+}
+
+fn process_session(pid: u32) -> windows::core::Result<u32> {
     let mut session = 0;
-    unsafe { ProcessIdToSessionId(pid, &mut session) }.ok()?;
-    Some(session)
+    unsafe { ProcessIdToSessionId(pid, &mut session) }?;
+    Ok(session)
+}
+
+fn current_session() -> Result<u32, String> {
+    session_id(unsafe { GetCurrentProcessId() })
+        .filter(|id| *id != 0)
+        .ok_or_else(|| "无法确认当前 Windows 交互会话。".into())
+}
+
+fn process_image(handle: HANDLE, image: &mut [u16]) -> windows::core::Result<PathBuf> {
+    let mut length = image.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(image.as_mut_ptr()),
+            &mut length,
+        )
+    }?;
+    Ok(PathBuf::from(OsString::from_wide(
+        &image[..length as usize],
+    )))
 }
 
 fn is_top_level(hwnd: HWND) -> bool {
@@ -472,9 +489,7 @@ impl GameWindow {
     pub fn check(&self) -> Result<(), String> {
         self.check_owner()?;
         let hwnd = self.window_handle();
-        let mut foreground = 0;
-        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut foreground)) };
-        if foreground == 0 || foreground == self.pid {
+        if self.in_foreground_or_switching() {
             return Err("游戏在前台或系统正在切换窗口。请切回其他应用，不要最小化游戏。".into());
         }
         if unsafe { IsIconic(hwnd) }.as_bool() {
@@ -488,6 +503,12 @@ impl GameWindow {
         crate::vision::check_visibility(hwnd)?;
 
         self.client_size().map(|_| ())
+    }
+
+    fn in_foreground_or_switching(&self) -> bool {
+        let mut foreground = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut foreground)) };
+        foreground == 0 || foreground == self.pid
     }
 
     /// Check window identity and the Windows message integrity requirement without sending input.

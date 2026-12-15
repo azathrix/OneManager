@@ -27,32 +27,35 @@ fn mail_frame(subject: &str, action: &str) -> Vec<Line> {
     ]
 }
 
+fn bulk_frame(caption: &str) -> Vec<Line> {
+    vec![
+        line("邮件", 0.13, 0.08),
+        line("邮件列表", 0.18, 0.18),
+        line(caption, 0.78, 0.9),
+    ]
+}
+
 #[test]
 fn bulk_mail_is_opt_in_and_never_substituted_for_a_specific_subject() {
     let task = Benefits::ClaimAllMail {
         sample_interval_ms: 700,
     };
-    let panel = |caption: &str| {
-        vec![
-            line("邮件", 0.13, 0.08),
-            line("邮件列表", 0.18, 0.18),
-            line(caption, 0.78, 0.9),
-        ]
-    };
     let io = Screens::default();
-    io.twice(panel("一键领取"), false);
+    io.twice(bulk_frame("一键领取"), false);
     assert!(mail(SUBJECT).run(&io).is_err());
     assert!(io.actions.borrow().is_empty());
-    io.twice(panel("一键领取"), false);
-    io.twice(panel("附件已全部领取"), false);
+    io.twice(bulk_frame("一键领取"), false);
+    io.twice(bulk_frame("附件已全部领取"), false);
+    io.twice(world_frame(), false);
     assert_eq!(task.outcome(&io).0, StepStatus::Success);
-    io.twice(panel("暂无可领取附件"), false);
+    io.twice(bulk_frame("暂无可领取附件"), false);
+    io.twice(world_frame(), false);
     assert_eq!(task.outcome(&io).0, StepStatus::Skipped);
-    assert_eq!(io.actions.borrow().len(), 1);
+    assert_eq!(*io.actions.borrow(), ["click 0.78 0.9", "key 27", "key 27"]);
     for screen in [
         mail_frame(SUBJECT, "领取附件"),
-        panel("删除全部"),
-        panel("确认领取"),
+        bulk_frame("删除全部"),
+        bulk_frame("确认领取"),
     ] {
         let io = Screens::default();
         io.twice(screen, false);
@@ -92,6 +95,131 @@ fn month_frame(action: &str) -> Vec<Line> {
         line("月相观测卡生效中", 0.49, 0.51),
         line(action, 0.49, 0.85),
     ]
+}
+
+fn reward_receipt() -> Vec<Line> {
+    vec![
+        line("获得奖励", 0.5, 0.21),
+        line("点击空白处关闭", 0.50, 0.82),
+    ]
+}
+
+#[test]
+fn verified_reward_receipts_close_once_before_checking_each_source_again() {
+    for (task, offer, taken, first_input) in [
+        (
+            mail(SUBJECT),
+            mail_frame(SUBJECT, "领取附件"),
+            mail_frame(SUBJECT, "附件已领取"),
+            "click 0.82 0.87",
+        ),
+        (
+            Benefits::ClaimAllMail {
+                sample_interval_ms: 300,
+            },
+            bulk_frame("一键领取"),
+            bulk_frame("附件已全部领取"),
+            "click 0.78 0.9",
+        ),
+        (
+            Benefits::ClaimMonthlyCard {
+                sample_interval_ms: 300,
+            },
+            month_frame("领取今日奖励"),
+            month_frame("今日奖励已领取"),
+            "click 0.49 0.85",
+        ),
+        (
+            Benefits::ClaimBattlePass {
+                sample_interval_ms: 300,
+            },
+            pass_frame("基础奖励", "领取基础奖励"),
+            pass_frame("基础奖励", "基础奖励已领取"),
+            "click 0.76 0.86",
+        ),
+    ] {
+        let io = Screens::default();
+        io.twice(offer, false);
+        io.twice(reward_receipt(), false);
+        io.twice(taken, false);
+        io.twice(world_frame(), false);
+        assert_eq!(task.outcome(&io).0, StepStatus::Success);
+        assert_eq!(
+            *io.actions.borrow(),
+            [first_input, "click 0.5 0.82", "key 27"]
+        );
+    }
+}
+
+#[test]
+fn receipt_is_never_dismissed_without_own_claim_or_in_a_transaction() {
+    let io = Screens::default();
+    io.twice(reward_receipt(), false);
+    assert_eq!(mail(SUBJECT).outcome(&io).0, StepStatus::Failed);
+    assert!(io.actions.borrow().is_empty());
+
+    for (offer, extra) in [
+        ("获得奖励", "支付费用"),
+        ("获得奖励", "确认"),
+        ("获得奖励", "领取失败"),
+        ("奖励预览", "今日可领取"),
+        ("未知提示", "点击继续"),
+    ] {
+        let io = Screens::default();
+        io.twice(mail_frame(SUBJECT, "领取附件"), false);
+        let mut receipt = reward_receipt();
+        receipt[0].text = offer.into();
+        receipt.push(line(extra, 0.52, 0.60));
+        io.twice(receipt, false);
+        assert_eq!(mail(SUBJECT).outcome(&io).0, StepStatus::Unknown);
+        assert_eq!(*io.actions.borrow(), ["click 0.82 0.87"]);
+    }
+}
+
+#[test]
+fn generic_receipt_alone_never_verifies_the_target_or_allows_a_second_close() {
+    for next in [
+        mail_frame("另外的邮件", "附件已领取"),
+        mail_frame(SUBJECT, "领取附件"),
+        world_frame(),
+        reward_receipt(),
+    ] {
+        let io = Screens::default();
+        io.twice(mail_frame(SUBJECT, "领取附件"), false);
+        io.twice(reward_receipt(), false);
+        for _ in 0..3 {
+            io.twice(next.clone(), false);
+        }
+        assert_eq!(mail(SUBJECT).outcome(&io).0, StepStatus::Unknown);
+        assert_eq!(*io.actions.borrow(), ["click 0.82 0.87", "click 0.5 0.82"]);
+    }
+}
+
+#[test]
+fn rewards_handoff_from_guide_and_report_unverified_return_separately() {
+    let io = Screens::default();
+    io.twice(daily_frame("1/1"), false);
+    io.twice(world_frame(), false);
+    io.twice(terminal_frame("邮件"), false);
+    io.twice(mail_frame(SUBJECT, "领取附件"), false);
+    io.twice(mail_frame(SUBJECT, "附件已领取"), false);
+    let mut prompt = terminal_frame("邮件");
+    prompt.push(line("取消", 0.5, 0.55));
+    io.twice(prompt, false);
+
+    let (status, summary) = mail(SUBJECT).outcome(&io);
+    assert_eq!(status, StepStatus::Unknown);
+    assert!(summary.contains("已核实领取成功") && summary.contains("未核实返回"));
+    assert_eq!(
+        *io.actions.borrow(),
+        [
+            "key 27",
+            "key 27",
+            "click 0.74 0.39",
+            "click 0.82 0.87",
+            "key 27"
+        ]
+    );
 }
 
 #[test]
@@ -147,14 +275,16 @@ fn mail_claim_is_scoped_to_the_exact_open_message_and_checks_result() {
     let io = Screens::default();
     io.twice(mail_frame(SUBJECT, "领取附件"), false);
     io.twice(mail_frame(SUBJECT, "附件已领取"), false);
+    io.twice(world_frame(), false);
     assert!(mail(SUBJECT).run(&io).unwrap().contains("已核实"));
-    assert_eq!(*io.actions.borrow(), ["click 0.82 0.87"]);
+    assert_eq!(*io.actions.borrow(), ["click 0.82 0.87", "key 27"]);
 
     for (label, status) in [("已领取", "已领取"), ("无附件", "无可领取项")] {
         let io = Screens::default();
         io.twice(mail_frame(SUBJECT, label), false);
+        io.twice(world_frame(), false);
         assert!(mail(SUBJECT).run(&io).unwrap().contains(status));
-        assert!(io.actions.borrow().is_empty());
+        assert_eq!(*io.actions.borrow(), ["key 27"]);
     }
     for (subject, label) in [
         ("周年奖励补发", "领取附件"),
@@ -220,8 +350,9 @@ fn outcomes_distinguish_skipped_success_failed_and_unverified_inputs() {
     for label in ["附件已领取", "无附件"] {
         let io = Screens::default();
         io.twice(mail_frame(SUBJECT, label), false);
+        io.twice(world_frame(), false);
         assert_eq!(task.outcome(&io).0, StepStatus::Skipped);
-        assert!(io.actions.borrow().is_empty());
+        assert_eq!(*io.actions.borrow(), ["key 27"]);
     }
 
     let io = Screens::default();
@@ -232,8 +363,9 @@ fn outcomes_distinguish_skipped_success_failed_and_unverified_inputs() {
     let io = Screens::default();
     io.twice(mail_frame(SUBJECT, "领取附件"), false);
     io.twice(mail_frame(SUBJECT, "附件已领取"), false);
+    io.twice(world_frame(), false);
     assert_eq!(task.outcome(&io).0, StepStatus::Success);
-    assert_eq!(*io.actions.borrow(), ["click 0.82 0.87"]);
+    assert_eq!(*io.actions.borrow(), ["click 0.82 0.87", "key 27"]);
 
     let io = Screens::default();
     io.twice(mail_frame(SUBJECT, "领取附件"), false);
@@ -274,6 +406,8 @@ fn mail_can_open_from_world_choose_exact_list_item_and_wait_for_receipt() {
     animation.push(line("获得奖励", 0.5, 0.4));
     io.twice(animation, false);
     io.twice(receipt.clone(), false);
+    io.twice(terminal_frame("邮件"), false);
+    io.twice(world_frame(), false);
     let name = mail(SUBJECT);
     assert!(name.run(&io).unwrap().contains("已核实领取成功"));
     let actions = [
@@ -281,12 +415,18 @@ fn mail_can_open_from_world_choose_exact_list_item_and_wait_for_receipt() {
         "click 0.74 0.39",
         "click 0.22 0.38",
         "click 0.82 0.87",
+        "key 27",
+        "key 27",
     ];
     assert_eq!(*io.actions.borrow(), actions);
 
     io.twice(receipt, false);
+    io.twice(world_frame(), false);
     assert!(name.run(&io).unwrap().contains("已领取"));
-    assert_eq!(*io.actions.borrow(), actions);
+    assert_eq!(
+        *io.actions.borrow(),
+        [actions.as_slice(), &["key 27"]].concat()
+    );
 }
 
 #[test]
@@ -314,8 +454,9 @@ fn monthly_and_pass_require_distinct_free_claim_scope() {
     let io = Screens::default();
     io.twice(month_frame("领取今日奖励"), false);
     io.twice(month_frame("今日奖励已领取"), false);
+    io.twice(world_frame(), false);
     assert!(card.run(&io).unwrap().contains("已核实"));
-    assert_eq!(*io.actions.borrow(), ["click 0.49 0.85"]);
+    assert_eq!(*io.actions.borrow(), ["click 0.49 0.85", "key 27"]);
 
     for label in ["未生效", "开通月卡"] {
         let io = Screens::default();
@@ -332,8 +473,9 @@ fn monthly_and_pass_require_distinct_free_claim_scope() {
     let io = Screens::default();
     io.twice(pass_frame("基础奖励", "领取基础奖励"), false);
     io.twice(pass_frame("基础奖励", "基础奖励已领取"), false);
+    io.twice(world_frame(), false);
     assert!(pass.run(&io).unwrap().contains("已核实"));
-    assert_eq!(*io.actions.borrow(), ["click 0.76 0.86"]);
+    assert_eq!(*io.actions.borrow(), ["click 0.76 0.86", "key 27"]);
     for (scope, label) in [
         ("基础奖励", "购买等级"),
         ("高级电台", "领取基础奖励"),
@@ -355,8 +497,12 @@ fn card_and_pass_open_only_verified_entries_and_keep_free_scope() {
     io.twice(terminal_frame("月相观测卡"), false);
     io.twice(month_frame("领取今日奖励"), false);
     io.twice(month_frame("今日奖励已领取"), false);
+    io.twice(world_frame(), false);
     assert!(card.run(&io).unwrap().contains("已核实领取成功"));
-    assert_eq!(*io.actions.borrow(), ["click 0.74 0.39", "click 0.49 0.85"]);
+    assert_eq!(
+        *io.actions.borrow(),
+        ["click 0.74 0.39", "click 0.49 0.85", "key 27"]
+    );
 
     let io = Screens::default();
     io.twice(terminal_frame("商城"), false);
@@ -374,10 +520,16 @@ fn card_and_pass_open_only_verified_entries_and_keep_free_scope() {
     );
     io.twice(pass_frame("基础奖励", "领取基础奖励"), false);
     io.twice(pass_frame("基础奖励", "基础奖励已领取"), false);
+    io.twice(world_frame(), false);
     assert!(pass.run(&io).unwrap().contains("已核实领取成功"));
     assert_eq!(
         *io.actions.borrow(),
-        ["click 0.74 0.39", "click 0.42 0.18", "click 0.76 0.86"]
+        [
+            "click 0.74 0.39",
+            "click 0.42 0.18",
+            "click 0.76 0.86",
+            "key 27"
+        ]
     );
 }
 

@@ -1,6 +1,7 @@
 use super::{
-    click, compact, discard_state, echo_state, enhance_page, exact, label_value, level, lock_state,
-    point, stable, Control, EchoState, Line, Point,
+    click, compact, discard_state, echo_identity, echo_state, enhance_page, exact, label_value,
+    level, lock_state, point, stable, unequipped, unmarked, Control, EchoIdentity, EchoState,
+    Failure, Line, Point, RunResult, PRIMARY,
 };
 
 #[derive(PartialEq)]
@@ -12,7 +13,7 @@ pub(super) enum Start {
 #[derive(PartialEq)]
 pub(super) struct Bag {
     pub(super) filter: String,
-    name: String,
+    identity: EchoIdentity,
 }
 
 fn bag_filter(lines: &[Line]) -> Option<String> {
@@ -25,17 +26,28 @@ fn bag_filter(lines: &[Line]) -> Option<String> {
         .filter(|filter| !matches!(filter.as_str(), "全部" | "无" | "未筛选"))
 }
 
+fn matches_primary_filter(filter: &str, primary: &str) -> bool {
+    let mut attributes = filter
+        .split(['、', ',', '，', '/'])
+        .filter(|name| PRIMARY.contains(name));
+    attributes
+        .next()
+        .is_none_or(|first| first == primary || attributes.any(|name| name == primary))
+}
+
 fn selected(lines: &[Line]) -> Option<(Bag, Option<Point>)> {
     let filter = bag_filter(lines)?;
     if level(&label_value(lines, &["等级", "当前等级"])?) != Some(0)
-        || lock_state(lines).as_deref() != Some("未锁定")
-        || discard_state(lines).as_deref() == Some("已弃置")
-        || exact(lines, &["已锁定", "已弃置", "已装备", "装备中"])
+        || !unequipped(lines)
+        || !unmarked(lines)
     {
         return None;
     }
-    let name = label_value(lines, &["声骸名称", "当前声骸"])?;
-    Some((Bag { filter, name }, Some(point(lines, &["培养"])?)))
+    let identity = echo_identity(lines)?;
+    if !matches_primary_filter(&filter, &identity.primary) {
+        return None;
+    }
+    Some((Bag { filter, identity }, Some(point(lines, &["培养"])?)))
 }
 
 pub(super) fn start(lines: &[Line]) -> Option<(Start, Option<Point>)> {
@@ -55,7 +67,8 @@ pub(super) fn open(
     io.wait(ms)?;
     stable(io, ms, "同一声骸的强化页", |lines| {
         let state = enhance_page(lines)?;
-        (state.name == bag.name && state.level == 0).then(|| (state, point(lines, &["阶段放入"])))
+        (state.identity == bag.identity && state.level == 0)
+            .then(|| (state, point(lines, &["阶段放入"])))
     })
 }
 
@@ -128,7 +141,7 @@ pub(super) fn mark(
     ms: u64,
     state: &EchoState,
     action: Mark,
-) -> Result<&'static str, String> {
+) -> RunResult<&'static str> {
     let (button_labels, result) = match action {
         Mark::Lock => (&["锁定", "锁定声骸"][..], "，已锁定"),
         Mark::Discard => (&["弃置", "标记弃置"][..], "，已标记弃置"),
@@ -138,23 +151,24 @@ pub(super) fn mark(
         ms,
         "同一声骸处于未锁定且未弃置状态",
         |lines| {
-            (enhance_page(lines)? == *state && discard_state(lines).as_deref() == Some("未弃置"))
-                .then(|| ((), point(lines, button_labels)))
+            (enhance_page(lines)? == *state).then_some(((), Some(point(lines, button_labels)?)))
         },
     )?;
-    click(io, button, button_labels[0])?;
-    io.wait(ms)?;
+    let uncertain = |error| Failure::unknown(format!("声骸标记结果待核对，{error}"));
+    click(io, button, button_labels[0]).map_err(uncertain)?;
+    io.wait(ms).map_err(uncertain)?;
     stable(io, ms, "同一声骸的标记结果", |lines| {
-        let (lock, discard) = match action {
-            Mark::Lock => ("已锁定", "未弃置"),
-            Mark::Discard => ("未锁定", "已弃置"),
+        let (lock, discard, conflicts) = match action {
+            Mark::Lock => ("已锁定", "未弃置", ["未锁定", "已弃置"]),
+            Mark::Discard => ("未锁定", "已弃置", ["已锁定", "未弃置"]),
         };
         (echo_state(lines)? == *state
             && lock_state(lines).as_deref() == Some(lock)
-            && discard_state(lines).as_deref() == Some(discard))
+            && discard_state(lines).as_deref() == Some(discard)
+            && !exact(lines, &conflicts))
         .then_some(((), None))
     })
-    .map_err(|error| format!("声骸标记结果待核对，{error}"))?;
+    .map_err(uncertain)?;
     Ok(result)
 }
 
@@ -166,7 +180,7 @@ pub(super) fn enhance_result(
 ) -> Result<EchoState, String> {
     let verify = |lines: &[Line]| {
         let result = enhance_page(lines)?;
-        (result.name == original.name
+        (result.identity == original.identity
             && result.level == target_level
             && result.stats.starts_with(&original.stats))
         .then_some((result, None))

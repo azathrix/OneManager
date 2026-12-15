@@ -24,6 +24,7 @@ export const fields: Record<string, Field> = {
   useResonanceSkill: { label: '使用共鸣技能' },
   useLiberation: { label: '使用共鸣解放' },
   useEchoSkill: { label: '使用声骸技能' },
+  heavyAttackMs: { label: '重击时长（毫秒）', min: 0, max: 1500, hint: '0 关闭，启用时填 200–1500。仅在确认战斗画面后按住左键' },
   rotateTeam: { label: '轮换队伍成员' },
   teamCharacters: { label: '队伍角色', hint: '按 1–3 号位填写，用逗号分隔。支持通用、维里奈、守岸人、白芷，留空使用通用策略' },
   healerSlot: { label: '治疗位', min: 0, max: 3, hint: '填 1–3 号位，0 关闭低血量切换' },
@@ -82,6 +83,8 @@ export function validField(key: string, value: unknown, initial: unknown) {
 }
 
 export function optionIssue(id: string, params: Record<string, unknown>) {
+  if (params.combat && typeof params.combat === 'object') params = { ...params, ...params.combat }
+  if (Number(params.heavyAttackMs) > 0 && Number(params.heavyAttackMs) < 200) return '重击时长须为 0 或 200–1500 毫秒。'
   if (Number(params.healerSlot) > 0 && !(params.useResonanceSkill || params.useLiberation)) return '启用治疗位需要开启共鸣技能或共鸣解放。'
   if (typeof params.teamCharacters === 'string' && params.teamCharacters.trim()) {
     const team = params.teamCharacters.split(/[,，]/).map(name => name.trim())

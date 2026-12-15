@@ -1,4 +1,5 @@
 use super::{Line, Point, Session};
+use std::{thread, time::Duration};
 
 pub(super) trait Control {
     fn preflight(&self) -> Result<(), String> {
@@ -11,6 +12,14 @@ pub(super) trait Control {
     fn wait(&self, ms: u64) -> Result<(), String>;
     fn key(&self, key: u16) -> Result<(), String>;
     fn click(&self, point: Point) -> Result<(), String>;
+    fn hold_left(
+        &self,
+        _point: Point,
+        _duration: Duration,
+        _observe: impl FnMut(&[Line]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        Err("当前控制器不支持定向重击。".into())
+    }
     fn move_to(&self, point: Point) -> Result<(), String>;
     fn scroll(&self, _point: Point, _detents: i16) -> Result<(), String> {
         Err("当前控制器不支持列表滚动。".into())
@@ -66,6 +75,43 @@ impl Control for Session<'_> {
     }
     fn click(&self, point: Point) -> Result<(), String> {
         self.mouse(point, true)
+    }
+    fn hold_left(
+        &self,
+        point: Point,
+        duration: Duration,
+        mut observe: impl FnMut(&[Line]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        type Readout<'a> = thread::ScopedJoinHandle<'a, Result<Vec<Line>, String>>;
+        fn collect(reader: Readout<'_>) -> Result<Vec<Line>, String> {
+            reader
+                .join()
+                .map_err(|_| "重击期间窗口识别线程异常退出。".to_owned())?
+        }
+        thread::scope(|scope| {
+            let mut reader: Option<Readout<'_>> = None;
+            let held = self.hold_mouse(point, duration, || {
+                if let Some(finished) = reader.take_if(|reader| reader.is_finished()) {
+                    observe(&collect(finished)?)?;
+                }
+                if reader.is_none() {
+                    // OCR 可能超过按住时长，不在负责抬键的线程上等待 OCR。
+                    reader = Some(
+                        thread::Builder::new()
+                            .name("combat-hold-ocr".into())
+                            .spawn_scoped(scope, || self.read(false))
+                            .map_err(|error| format!("无法启动重击画面识别线程（{error}）。"))?,
+                    );
+                }
+                Ok(())
+            });
+            let final_read = reader.map(collect);
+            held?;
+            if let Some(lines) = final_read {
+                observe(&lines?)?;
+            }
+            self.0.check()
+        })
     }
     fn move_to(&self, point: Point) -> Result<(), String> {
         self.mouse(point, false)

@@ -111,6 +111,9 @@ fn valid_time(time: &str) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub game_id: String,
+    // 只在解析本轮计划时由游戏设置赋值，不能从用户编排的调度行指定。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub launch_on_demand: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     #[serde(default = "empty_config")]
@@ -562,19 +565,23 @@ impl Scheduler {
         let mut waiting = false;
         if let Some(worker) = &self.live_worker {
             waiting = worker.result.is_none();
-            if let Some(mut run) =
-                store::run(&tx, &worker.run_id)?.filter(|run| worker.matches(run))
-            {
+            let mut worker_run = store::run(&tx, &worker.run_id)?;
+            if let Some(run) = worker_run.as_mut().filter(|run| worker.matches(run)) {
                 let progress_changed = worker.record_progress(run.attempts.last_mut().unwrap());
                 if let Some(result) = &worker.result {
                     run.advance_after_result(result, now)?;
                     if run.status == RunStatus::Running {
-                        launch = Some(LiveLaunch::for_run(&run)?);
+                        launch = Some(LiveLaunch::for_run(run)?);
                     }
                     event_time = run.finished_at.unwrap_or(event_time);
-                    store::update_run(&tx, &run)?;
+                    store::update_run(&tx, run)?;
                     changed = true;
                 } else if progress_changed {
+                    store::update_run(&tx, run)?;
+                    changed = true;
+                }
+            } else if let Some(mut run) = worker_run {
+                if worker.record_cancelled_risk(&mut run) {
                     store::update_run(&tx, &run)?;
                     changed = true;
                 }

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 pub struct GameSettings {
     game_id: String,
     game_path: String,
+    launch_on_demand: bool,
     paths: Vec<String>,
     profile_order: Vec<String>,
 }
@@ -64,16 +65,23 @@ fn enabled_path(db: &Connection, game_id: &str) -> Result<Option<String>> {
     .ok_or_else(|| "请先在游戏中心安装或启用该游戏插件。".to_string())
 }
 
-pub(super) fn validate_game_installation(db: &Connection, game_id: &str) -> Result<()> {
+pub(super) fn launch_setting(db: &Connection, game_id: &str) -> Result<bool> {
     // 独立调度器测试使用注入的内存插件。
     #[cfg(test)]
     if !db
         .table_exists(None, "game_installations")
         .map_err(error_message)?
     {
-        return Ok(());
+        return Ok(false);
     }
-    enabled_path(db, game_id).map(|_| ())
+    db.query_row(
+        "SELECT launch_on_demand FROM game_installations WHERE game_id=?1 AND enabled=1",
+        [game_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(error_message)?
+    .ok_or_else(|| "请先在游戏中心安装或启用该游戏插件。".into())
 }
 
 pub(super) fn validate_installation(db: &Connection, profile: &Profile) -> Result<()> {
@@ -114,10 +122,18 @@ impl Scheduler {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS game_installations (
                 game_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL,
-                path TEXT, profile_order TEXT NOT NULL DEFAULT '[]'
+                path TEXT, profile_order TEXT NOT NULL DEFAULT '[]',
+                launch_on_demand INTEGER NOT NULL DEFAULT 0
             );",
         )
         .map_err(error_message)?;
+        let has_launch: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('game_installations') WHERE name='launch_on_demand')",
+            [], |row| row.get(0),
+        ).map_err(error_message)?;
+        if !has_launch {
+            tx.execute_batch("ALTER TABLE game_installations ADD COLUMN launch_on_demand INTEGER NOT NULL DEFAULT 0;").map_err(error_message)?;
+        }
         // NULL 表示旧任务表路径冲突，保持原映射直到用户显式选择。停用的记录不能因重启而重新启用。
         let profiles = store::profiles(&tx)?;
         let groups = store::groups(&tx)?;
@@ -142,7 +158,7 @@ impl Scheduler {
         let groups = store::groups(&self.db)?;
         let mut configured = configured_paths(&profiles, &groups);
         let mut query = self.db.prepare(
-            "SELECT game_id,path,profile_order FROM game_installations WHERE enabled=1 ORDER BY rowid",
+            "SELECT game_id,path,profile_order,launch_on_demand FROM game_installations WHERE enabled=1 ORDER BY rowid",
         ).map_err(error_message)?;
         let rows = query
             .query_map([], |row| {
@@ -150,12 +166,13 @@ impl Scheduler {
                     row.get::<_, String>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, bool>(3)?,
                 ))
             })
             .map_err(error_message)?;
         let mut settings = Vec::new();
         for row in rows {
-            let (game_id, path, order) = row.map_err(error_message)?;
+            let (game_id, path, order, launch_on_demand) = row.map_err(error_message)?;
             let mut profile_order: Vec<String> =
                 serde_json::from_str(&order).map_err(error_message)?;
             let game_profiles = profiles
@@ -180,6 +197,7 @@ impl Scheduler {
             };
             settings.push(GameSettings {
                 game_id,
+                launch_on_demand,
                 game_path: path.unwrap_or_default(),
                 paths,
                 profile_order,
@@ -245,8 +263,17 @@ impl Scheduler {
         tx.commit().map_err(error_message)
     }
 
-    pub fn save_game_path(&mut self, id: &str, path: &str, confirmed: &[String]) -> Result<()> {
+    pub fn save_game_path(
+        &mut self,
+        id: &str,
+        path: &str,
+        confirmed: &[String],
+        launch_on_demand: bool,
+    ) -> Result<()> {
         check_path(path)?;
+        if launch_on_demand && (!crate::plugins::can_launch(id) || path.trim().is_empty()) {
+            return Err("请确认插件支持按需启动并指定客户端路径。".into());
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -261,9 +288,12 @@ impl Scheduler {
         {
             return Err("受影响的定时调度表已变化，请重新确认游戏路径。".into());
         }
+        if launch_on_demand {
+            store::require_launch_support(&tx)?;
+        }
         tx.execute(
-            "UPDATE game_installations SET path=?2 WHERE game_id=?1",
-            params![id, path],
+            "UPDATE game_installations SET path=?2, launch_on_demand=?3 WHERE game_id=?1",
+            params![id, path, launch_on_demand],
         )
         .map_err(error_message)?;
         // 保留现有插件的数据格式。只同步未来计划，已入队和历史运行有各自的不可变快照。
@@ -328,6 +358,117 @@ mod tests {
         let config = profile("", "", path).config;
         serde_json::from_value(json!({"gameId": GAME, "taskId": "daily-checks", "config": config}))
             .unwrap()
+    }
+
+    #[test]
+    fn legacy_installation_does_not_start_games_and_launch_is_limited_to_first_selected_table() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("legacy.sqlite3");
+        let db = store::open(&file).unwrap();
+        db.execute_batch("CREATE TABLE game_installations(game_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, path TEXT, profile_order TEXT NOT NULL DEFAULT '[]');").unwrap();
+        db.execute(
+            "INSERT INTO game_installations(game_id, enabled, path) VALUES(?1,1,?2)",
+            params![GAME, FIRST_PATH],
+        )
+        .unwrap();
+        drop(db);
+        let mut s = Scheduler::open(&file, NOW).unwrap();
+        assert!(!s.game_settings().unwrap()[0].launch_on_demand);
+        let daily = s
+            .save_profile(profile("", "日常", FIRST_PATH), &[])
+            .unwrap();
+        let weekly = s
+            .save_profile(profile("", "周常", FIRST_PATH), &[])
+            .unwrap();
+        let item: Item = serde_json::from_value(json!({"gameId":GAME,"rules":[
+            {"profileId":weekly.id,"days":32},{"profileId":daily.id,"days":127}
+        ]}))
+        .unwrap();
+        let mut g = group("morning", true, item);
+        g.items[0].launch_on_demand = true;
+        assert!(s.save_group(g.clone()).unwrap_err().contains("游戏设置"));
+        g.items[0].launch_on_demand = false;
+        let week = super::super::WEEKDAYS
+            .map(|day| super::super::profiles::select_for_day(&s.db, g.clone(), day).unwrap());
+        s.save_scheduled(g.clone(), &week).unwrap();
+        assert!(s.save_game_path(GAME, FIRST_PATH, &[], true).is_err());
+        assert!(s
+            .save_game_path(GAME, "", std::slice::from_ref(&g.id), true)
+            .is_err());
+        let version = |s: &Scheduler| {
+            s.db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap()
+        };
+        assert_eq!(version(&s), 4);
+        s.save_game_path(GAME, FIRST_PATH, std::slice::from_ref(&g.id), true)
+            .unwrap();
+        assert_eq!(version(&s), 5);
+        assert!(s.save_scheduled(g.clone(), &week).is_err());
+        drop(s);
+        let mut s = Scheduler::open(&file, NOW + 1).unwrap();
+        assert!(s.game_settings().unwrap()[0].launch_on_demand);
+        for day in [chrono::Weekday::Mon, chrono::Weekday::Sat] {
+            let selected = super::super::profiles::select_for_day(&s.db, g.clone(), day).unwrap();
+            assert_eq!(
+                selected.items.len(),
+                if day == chrono::Weekday::Mon { 1 } else { 2 }
+            );
+            for (i, item) in selected.items.iter().enumerate() {
+                assert_eq!(item.launch_on_demand, i == 0);
+            }
+        }
+        s.run_group(&g.id, NOW + 1).unwrap();
+        let snapshot = s.snapshot().unwrap();
+        let queued = &snapshot.runs[0].group.items[0];
+        assert!(s
+            .enqueue_profile(queued, NOW + 1)
+            .unwrap_err()
+            .contains("排队"));
+        assert_eq!(s.snapshot().unwrap().runs.len(), 1);
+    }
+
+    #[test]
+    fn temporary_run_rechecks_confirmation_and_preserves_a_separate_snapshot() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut s = Scheduler::open(&directory.path().join("single.sqlite3"), NOW).unwrap();
+        s.install_game(GAME, FIRST_PATH).unwrap();
+        let p = s
+            .save_profile(profile("", "日常", FIRST_PATH), &[])
+            .unwrap();
+        let mut item = inline(FIRST_PATH);
+        item.profile_id = Some(p.id);
+        item.profile_name = Some(p.name);
+        s.save_game_path(GAME, FIRST_PATH, &[], true).unwrap();
+        assert!(s.enqueue_profile(&item, NOW).is_err());
+        item.launch_on_demand = true;
+        let mut stale = item.clone();
+        stale.config["tasks"][0]["params"]["requireDailyPage"] = json!(true);
+        assert!(s.enqueue_profile(&stale, NOW).is_err());
+        stale = item.clone();
+        stale.profile_name = Some("旧名".into());
+        assert!(s.enqueue_profile(&stale, NOW).is_err());
+        s.enqueue_profile(&item, NOW).unwrap();
+        assert!(s.enqueue_profile(&item, NOW).is_err());
+        s.save_game_path(GAME, SECOND_PATH, &[], false).unwrap();
+        let snapshot = s.snapshot().unwrap();
+        assert!(snapshot.groups.is_empty());
+        assert_eq!(snapshot.runs.len(), 1);
+        let run = &snapshot.runs[0];
+        assert_eq!(run.status, RunStatus::Queued);
+        assert_eq!(run.group.items, vec![item.clone()]);
+        assert_eq!(run.group.retries, 0);
+        assert_eq!(
+            s.db.query_row("SELECT count(*) FROM scheduled_days", [], |row| row
+                .get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+        assert!(s.disable_game(GAME).is_err());
+        s.cancel_run(&run.id, NOW + 1).unwrap();
+        s.disable_game(GAME).unwrap();
+        item.config["gamePath"] = json!(SECOND_PATH);
+        item.launch_on_demand = false;
+        assert!(s.enqueue_profile(&item, NOW + 2).is_err());
     }
 
     #[test]
@@ -432,10 +573,12 @@ mod tests {
             assert_eq!(snapshot.groups, vec![original.clone()]);
             assert!(scheduler.disable_game(GAME).is_err());
             scheduler.run_group(&original.id, NOW).unwrap();
-            assert!(scheduler.save_game_path(GAME, NEW_PATH, &[]).is_err());
+            assert!(scheduler
+                .save_game_path(GAME, NEW_PATH, &[], false)
+                .is_err());
             assert_eq!(scheduler.snapshot().unwrap().groups, vec![original.clone()]);
             scheduler
-                .save_game_path(GAME, NEW_PATH, std::slice::from_ref(&original.id))
+                .save_game_path(GAME, NEW_PATH, std::slice::from_ref(&original.id), false)
                 .unwrap();
             let snapshot = scheduler.snapshot().unwrap();
             assert_eq!(snapshot.runs[0].group, original);
@@ -465,6 +608,7 @@ mod tests {
             .save_profile(profile("", "日常", FIRST_PATH), &[])
             .unwrap();
         let rules = Item {
+            launch_on_demand: false,
             rules: Some(vec![ProfileRule {
                 profile_id: saved.id.clone(),
                 days: 127,
@@ -483,11 +627,11 @@ mod tests {
         scheduler.save_scheduled(group.clone(), &week).unwrap();
         scheduler.run_group(&group.id, NOW).unwrap();
         assert!(scheduler
-            .save_game_path(GAME, NEW_PATH, &["stale".into()])
+            .save_game_path(GAME, NEW_PATH, &["stale".into()], false)
             .is_err());
         assert_eq!(scheduler.snapshot().unwrap().profiles, vec![saved]);
         scheduler
-            .save_game_path(GAME, NEW_PATH, std::slice::from_ref(&group.id))
+            .save_game_path(GAME, NEW_PATH, std::slice::from_ref(&group.id), false)
             .unwrap();
         let snapshot = scheduler.snapshot().unwrap();
         assert_eq!(snapshot.groups, vec![group]);

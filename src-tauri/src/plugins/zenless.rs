@@ -17,6 +17,7 @@ use std::{
 
 pub(super) const PLUGIN: Plugin = Plugin {
     game_id: "zenless-zone-zero",
+    can_launch: false,
     entry: "handbook",
     manifest: include_str!("zenless.json"),
     defaults: || json!({"gamePath":discover_zenless(),"tasks":[{"id":"start","taskId":"check-window","params":{"sampleIntervalMs":700,"requireHandbook":false}}]}),
@@ -30,7 +31,7 @@ pub(super) const PLUGIN: Plugin = Plugin {
         Ok(())
     },
     validate: |v| parse(v).map(|_| ()),
-    run,
+    run: |v, cancel, tx, _| run(v, cancel, tx),
 };
 
 #[derive(Deserialize)]
@@ -43,6 +44,8 @@ struct Table {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Row {
     id: String,
+    #[serde(default = "super::enabled_by_default")]
+    enabled: bool,
     task_id: String,
     params: Value,
 }
@@ -111,7 +114,13 @@ fn parse(v: &Value) -> Result<Plan, String> {
         {
             return Err("任务行标识无效或重复".into());
         }
-        tasks.push((row.id, parse_action(&row.task_id, &row.params)?));
+        let action = parse_action(&row.task_id, &row.params)?;
+        if row.enabled {
+            tasks.push((row.id, action));
+        }
+    }
+    if tasks.is_empty() {
+        return Err("请至少启用一项任务。".into());
     }
     Ok((table.game_path, tasks))
 }

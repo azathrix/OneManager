@@ -1,7 +1,7 @@
 import { ref, shallowRef, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { GameSettings, Group, Plugin, Profile, Snapshot } from './model'
+import type { GameSettings, Group, Item, Plugin, Profile, Snapshot } from './model'
 
 export function useScheduler() {
   const data = shallowRef<Snapshot>({ groups: [], runs: [], profiles: [] })
@@ -66,8 +66,8 @@ export function useScheduler() {
     data, ready, busy, error, clockError, settings,
     installGame: async (gameId: string, gamePath: string) => Boolean(await change('install_game', { gameId, gamePath })),
     disableGame: async (gameId: string) => Boolean(await change('disable_game', { gameId })),
-    savePath: async (gameId: string, gamePath: string, confirmedGroups: string[]) =>
-      Boolean(await change('save_game_path', { gameId, gamePath, confirmedGroups })),
+    savePath: async (gameId: string, gamePath: string, confirmedGroups: string[], launchOnDemand: boolean) =>
+      Boolean(await change('save_game_path', { gameId, gamePath, confirmedGroups, launchOnDemand })),
     orderProfiles: async (gameId: string, ids: string[]) => Boolean(await change('order_profiles', { gameId, ids })),
     plugins, pluginsLoading, pluginsError, refreshPlugins,
     save: (group: Group, confirmedWeek?: Group[]) => change<Group>('save_group', { group, confirmedWeek }),
@@ -75,6 +75,7 @@ export function useScheduler() {
     saveProfile: async (profile: Profile, confirmedGroups: string[]) =>
       (await change<Profile>('save_profile', { profile, confirmedGroups }))?.result,
     deleteProfile: async (id: string) => Boolean(await change('delete_profile', { id })),
+    runProfile: (confirmedItem: Item) => change('run_profile', { confirmedItem }),
     run: (id: string, confirmedGroup: Group, confirmedSelection: Group) =>
       change('run_group', { id, confirmedGroup, confirmedSelection }),
     cancel: (id: string) => change('cancel_run', { id }),

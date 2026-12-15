@@ -10,6 +10,11 @@ const zenlessFields: Record<string, string> = {
 
 function parameters(gameId: string, config: Record<string, unknown> = {}) {
   return Object.entries(config).flatMap(([key, value]) => {
+    if (gameId === 'wuthering-waves' && key === 'combat' && value && typeof value === 'object') {
+      return Object.entries(value).map(([field, setting]) => ({
+        key: 'combat-' + field, label: wutheringFields[field]?.label ?? field, value: format(setting),
+      }))
+    }
     if (gameId === 'wuthering-waves' && key === 'accounts' && Array.isArray(value)) {
       return value.map((card, i) => ({ key: 'card-' + i, label: '账号 ' + (i+1), value: accountSummary(card, config) }))
     }
@@ -28,7 +33,7 @@ function accountSummary(card: Record<string, unknown>, shared: Record<string, un
   if (Array.isArray(card.tasks)) {
     for (const row of card.tasks) {
       const task = plugin?.tasks.find(t => t.id === row.taskId)
-      const options = Object.entries(row.params ?? {}).map(([key,value]) => (wutheringFields[key]?.label ?? key) + ' ' + format(value))
+      const options = parameters('wuthering-waves', row.params).map(({label, value}) => label + ' ' + value)
       labels.push((task?.name ?? row.taskId) + '（' + options.join('，') + '）')
     }
   }
@@ -44,11 +49,12 @@ function format(value: unknown) {
 const entries = computed(() => props.items.map(item => {
   const plugin = props.plugins.find(p => p.gameId === item.gameId)
   const { tasks, ...settings } = item.config ?? {}
-  const rows: { taskId?: string; params?: Record<string, unknown> }[] = Array.isArray(tasks) ? tasks : [{ taskId: item.taskId }]
+  const rows: { taskId?: string; params?: Record<string, unknown> }[] = Array.isArray(tasks) ? tasks.filter(row => row.enabled !== false) : [{ taskId: item.taskId }]
   return {
     id: item.gameId,
     title: plugin?.name ?? game(item.gameId).title,
     profile: item.profileName,
+    launch: item.launchOnDemand,
     settings: parameters(item.gameId, settings),
     steps: rows.map(row => {
       const task = plugin?.tasks.find(t => t.id === row.taskId)
@@ -62,6 +68,7 @@ const entries = computed(() => props.items.map(item => {
   <ol class="games">
     <li v-for="(entry, i) in entries" :key="entry.id + ':' + i">
       <b>{{ entry.title }} · {{ entry.profile }}</b>
+      <small v-if="entry.launch" data-testid="confirmed-launch">未打开时启动游戏一次，可能显示启动器、登录或系统授权窗口。</small>
       <dl v-if="entry.settings.length">
         <div v-for="setting in entry.settings" :key="setting.key">
           <dt>{{ setting.label }}</dt><dd>{{ setting.value }}</dd>

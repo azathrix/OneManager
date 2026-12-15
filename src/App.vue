@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { CircleAlert, Clock3, LayoutGrid, SquareTerminal, X, LoaderCircle } from '@lucide/vue'
-import { attemptIndex, game, isActive, resolveGroup, stepRows, weekdays, type Group, type Item } from './model'
+import { attemptIndex, game, isActive, profileItem, resolveGroup, stepRows, weekdays, type Group, type Item, type Profile } from './model'
 import { useScheduler } from './useScheduler'
 import ScheduleCenter from './ScheduleCenter.vue'
 import Dashboard from './Dashboard.vue'
@@ -11,7 +11,7 @@ import brand from './assets/maid.png'
 
 const { data, busy, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins,
   settings, installGame, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
-  remove, run, cancel } = useScheduler()
+  remove, run, runProfile, cancel } = useScheduler()
 const pages = [
   { id: 'dashboard', name: '控制台', icon: SquareTerminal },
   { id: 'plugins', name: '游戏中心', icon: LayoutGrid },
@@ -55,7 +55,7 @@ function navigate(id: typeof page.value) {
 }
 const confirmation = ref<HTMLDialogElement>()
 interface Confirmation {
-  kind: 'run' | 'schedule'
+  kind: 'run' | 'schedule' | 'profile'
   group: Group
   selections: Group[]
   day: number
@@ -69,7 +69,7 @@ const confirmedPlans = computed(() => {
   action.selections.forEach((group, i) => {
     const key = JSON.stringify(group.items.map(item => [item.gameId, item.profileId]))
     const entry = entries.get(key) ?? { key, items: group.items, days: [] }
-    entry.days.push(weekdays[action.kind === 'run' ? action.day - 1 : i])
+    entry.days.push(weekdays[action.kind === 'schedule' ? i : action.day - 1])
     entries.set(key, entry)
   })
   return [...entries.values()]
@@ -85,12 +85,18 @@ async function saveGroup(group: Group): Promise<Group | undefined> {
   return new Promise(resolve => { void showConfirmation('schedule', group, resolve) })
 }
 
+function confirmProfile(profile: Profile) {
+  void showConfirmation('profile', {
+    id: '', name: profile.name, enabled: false, time: '', retries: 0, mode: 'live', items: [profileItem(profile)],
+  })
+}
+
 async function showConfirmation(kind: Confirmation['kind'], group: Group, done?: Confirmation['done']) {
   if (pending.value || busy.value) return done?.()
   error.value = ''
   const day = new Date().getDay() || 7
   today.value = day
-  const selections = (kind === 'run' ? [day] : [1,2,3,4,5,6,7]).map(n => resolveGroup(group, data.value.profiles, n))
+  const selections = (kind === 'schedule' ? [1,2,3,4,5,6,7] : [day]).map(n => resolveGroup(group, data.value.profiles, n, settings.value))
   if (!selections.every((g): g is Group => Boolean(g)) || !selections.some(g => g.items.length)) {
     error.value = '没有可执行的任务表，请检查调度中心的游戏、任务表及星期。'
     return done?.()
@@ -109,7 +115,9 @@ async function confirmExecution() {
   if (!action || !canConfirm.value) return
   confirmation.value?.close()
   pending.value = undefined
-  if (action.kind === 'run') await run(action.group.id, action.group, action.selections[0])
+  if (action.kind === 'profile') {
+    if (await runProfile(action.selections[0].items[0])) navigate('dashboard')
+  } else if (action.kind === 'run') await run(action.group.id, action.group, action.selections[0])
   else action.done?.((await save(action.group, action.selections))?.result)
 }
 </script>
@@ -128,7 +136,7 @@ async function confirmExecution() {
         <button v-if="active" class="live push truncate" :title="activeTitle" @click="navigate('dashboard')">
           <LoaderCircle class="spin"/><span class="truncate">{{ activeTitle }}</span>
         </button>
-        <small v-else class="push">v0.3.7</small>
+        <small v-else class="push">v0.3.10</small>
       </div>
     </div>
     <main ref="main">
@@ -145,7 +153,7 @@ async function confirmExecution() {
           <PluginView ref="pluginView" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
             :error="pluginsError || error" :disabled="!ready || busy" :save-profile="saveProfile" :active-run="!!active"
             :settings="settings" :install-game="installGame" :disable-game="disableGame" :save-path="savePath"
-            :order-profiles="orderProfiles" :delete-profile="deleteProfile" @refresh="refreshPlugins"/>
+            :order-profiles="orderProfiles" :delete-profile="deleteProfile" @refresh="refreshPlugins" @run-profile="confirmProfile"/>
         </div>
         <div v-show="page === 'groups'">
           <ScheduleCenter v-if="ready" :groups="groups" :profiles="data.profiles" :runs="data.runs" :plugins="installed"
@@ -158,9 +166,10 @@ async function confirmExecution() {
   <dialog ref="confirmation" aria-labelledby="confirmation-title" class="confirmation" @cancel.prevent="closeConfirmation">
     <template v-if="pending">
       <header class="flex"><CircleAlert/><h2 id="confirmation-title">
-        {{ pending.kind === 'run' ? '确认真实运行' : '确认启用真实定时' }}
+        {{ pending.kind === 'profile' ? '确认单表运行' : pending.kind === 'run' ? '确认真实运行' : '确认启用真实定时' }}
       </h2></header>
-      <p v-if="pending.kind === 'run'">开始后将运行「{{ pending.group.name }}」中的游戏任务。</p>
+      <p v-if="pending.kind === 'profile'">本次只运行「{{ pending.group.name }}」一次，不改变定时安排。{{ active ? '已在运行的任务结束后按队列执行。' : '' }}</p>
+      <p v-else-if="pending.kind === 'run'">开始后将运行「{{ pending.group.name }}」中的游戏任务。</p>
       <p v-else>应用运行时，「{{ pending.group.name }}」将在本地时间按所选星期在 {{ pending.group.time }} 自动运行，无需再次确认。</p>
       <p class="window-scope" data-testid="execution-risk">请核对以下任务的顺序和参数。操作类任务可向游戏窗口发送输入，可能领取奖励、进入战斗或消耗游戏资源。</p>
       <div class="confirmed-plans">
@@ -173,8 +182,8 @@ async function confirmExecution() {
       <p v-if="!canConfirm && !busy" class="failed">正在读取插件或插件不可用，请检查游戏中心和星期安排。</p>
       <footer class="flex confirm-actions">
         <button type="button" class="btn secondary push" autofocus @click="closeConfirmation">返回</button>
-        <button type="button" class="btn primary" :data-testid="pending.kind === 'run' ? 'confirm-live' : 'confirm-schedule'"
-          :disabled="!canConfirm" @click="confirmExecution">{{ pending.kind === 'run' ? '确认并运行' : '保存并启用定时' }}</button>
+        <button type="button" class="btn primary" :data-testid="pending.kind === 'schedule' ? 'confirm-schedule' : 'confirm-live'"
+          :disabled="!canConfirm" @click="confirmExecution">{{ pending.kind === 'schedule' ? '保存并启用定时' : '确认并运行' }}</button>
       </footer>
     </template>
   </dialog>

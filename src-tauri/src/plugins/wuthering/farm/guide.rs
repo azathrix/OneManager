@@ -1,5 +1,6 @@
 use super::{
-    compact, has, labeled_quantity, material_label, same, selected_page, Control, Line, Pair, Point,
+    compact, has, labeled_quantity, material_label, same, selected_page, weekly_label, Control,
+    Line, Pair, Point,
 };
 use std::collections::HashSet;
 
@@ -107,6 +108,7 @@ fn rows(lines: &[Line]) -> Option<Vec<Row>> {
                     && label.chars().any(|ch| ch.is_alphabetic())
                     && labeled_quantity(&label).is_none()
                     && !material_label(&label)
+                    && weekly_label(&label).is_none()
                     && !ROW_ACTIONS.contains(&label.as_str())
                     && !has(
                         std::slice::from_ref(l),

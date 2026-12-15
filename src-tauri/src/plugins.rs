@@ -39,6 +39,8 @@ pub struct Manifest {
     game_id: String,
     name: String,
     version: String,
+    #[serde(skip_deserializing)]
+    can_launch: bool,
     #[serde(default)]
     release_notes: String,
     description: String,
@@ -62,18 +64,27 @@ struct Task {
 /// Only compiled-in implementations are executable. A manifest cannot supply a command.
 struct Plugin {
     game_id: &'static str,
+    can_launch: bool,
     entry: &'static str,
     manifest: &'static str,
     defaults: fn() -> Value,
     validate_manifest: fn(&[Task]) -> Result<(), String>,
     validate: fn(&Value) -> Result<(), String>,
-    run: fn(&Value, Arc<AtomicBool>, Sender<Progress>) -> TaskResult,
+    run: fn(&Value, Arc<AtomicBool>, Sender<Progress>, bool) -> TaskResult,
 }
 
 const BUILTINS: &[Plugin] = &[wuthering::PLUGIN, zenless::PLUGIN];
 
 pub fn is_available(id: &str) -> bool {
     BUILTINS.iter().any(|plugin| plugin.game_id == id)
+}
+
+pub fn can_launch(id: &str) -> bool {
+    BUILTINS.iter().any(|p| p.game_id == id && p.can_launch)
+}
+
+fn enabled_by_default() -> bool {
+    true
 }
 
 impl Plugin {
@@ -97,6 +108,7 @@ impl Plugin {
         (self.validate_manifest)(&manifest.tasks)?;
         (self.validate)(&defaults)?;
         manifest.default_config = defaults;
+        manifest.can_launch = self.can_launch;
         Ok(manifest)
     }
 }
@@ -138,7 +150,10 @@ pub fn execute(item: Item, cancel: Arc<AtomicBool>, progress: Sender<Progress>) 
         return fail("已取消");
     }
     match resolve(&item) {
-        Ok(plugin) => (plugin.run)(&item.config, cancel, progress),
+        Ok(plugin) if !item.launch_on_demand || plugin.can_launch => {
+            (plugin.run)(&item.config, cancel, progress, item.launch_on_demand)
+        }
+        Ok(_) => fail("插件不支持按需启动"),
         Err(reason) => fail(reason),
     }
 }

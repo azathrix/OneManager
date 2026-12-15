@@ -10,7 +10,7 @@ use std::{
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 type Point = (f32, f32);
 use windows::Win32::{
@@ -107,6 +107,35 @@ fn denied(code: u32) -> String {
     }
 }
 
+struct ButtonRelease<F: FnOnce() -> Result<(), String>>(Option<F>);
+
+impl<F: FnOnce() -> Result<(), String>> ButtonRelease<F> {
+    fn finish(&mut self) -> Result<(), String> {
+        self.0.take().map_or(Ok(()), |release| release())
+    }
+}
+
+impl<F: FnOnce() -> Result<(), String>> Drop for ButtonRelease<F> {
+    fn drop(&mut self) {
+        let _ = self.finish();
+    }
+}
+
+fn hold_with_release(
+    press: impl FnOnce() -> Result<(), String>,
+    hold: impl FnOnce() -> Result<(), String>,
+    release: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut release = ButtonRelease(Some(release));
+    let result = press().and_then(|()| hold());
+    match (result, release.finish()) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(reason), Ok(())) => Err(reason),
+        (Ok(()), Err(release)) => Err(format!("未能释放游戏窗口左键。{release}")),
+        (Err(reason), Err(release)) => Err(format!("{reason} 未能释放游戏窗口左键。{release}")),
+    }
+}
+
 impl Session<'_> {
     pub(super) fn target(&self) -> Result<HWND, String> {
         self.0.check()?;
@@ -145,6 +174,48 @@ impl Session<'_> {
         // Once pressed, release even if cancellation came in. Never release on a reused HWND.
         self.1.check_owner()?;
         send(WM_LBUTTONUP, 0)?;
+        self.0.check()
+    }
+
+    pub(super) fn hold_mouse(
+        &self,
+        point: Point,
+        duration: Duration,
+        mut inspect: impl FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let release_at = Instant::now() + duration;
+        let hwnd = self.target()?;
+        let point = coords(point, self.1.client_size()?)?;
+        self.1.check_owner()?;
+        self.0.check()?;
+        if Instant::now() >= release_at {
+            return Err("重击按下前已超过预定释放时间。".into());
+        }
+        let post = |message, buttons| {
+            unsafe { PostMessageW(Some(hwnd), message, WPARAM(buttons), point) }
+                .map_err(|error| denied(error.code().0 as u32 & 0xffff))
+        };
+        hold_with_release(
+            || post(WM_LBUTTONDOWN, 1),
+            || loop {
+                self.0.check()?;
+                self.1.check()?;
+                if Instant::now() >= release_at {
+                    return Ok(());
+                }
+                inspect()?;
+                thread::sleep(
+                    release_at
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(25)),
+                );
+            },
+            || {
+                // Queue the release even if the original window is hung or no longer interactive.
+                self.1.check_owner()?;
+                post(WM_LBUTTONUP, 0)
+            },
+        )?;
         self.0.check()
     }
 }
@@ -231,4 +302,37 @@ fn coordinates_are_normalized_and_local() {
     for v in [-0.1, 1.0, f32::NAN, f32::INFINITY] {
         assert!(coords((v, 0.2), (1920, 1080)).is_err())
     }
+}
+
+#[test]
+fn left_button_release_runs_once_on_success_timeout_or_cancellation() {
+    use std::cell::RefCell;
+
+    for result in [Ok(()), Err("任务已取消".into()), Err("画面超时".into())] {
+        let calls = RefCell::new(Vec::new());
+        let outcome = hold_with_release(
+            || {
+                calls.borrow_mut().push("按下");
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("保持");
+                result.clone()
+            },
+            || {
+                calls.borrow_mut().push("释放");
+                Ok(())
+            },
+        );
+        assert_eq!(outcome, result);
+        assert_eq!(*calls.borrow(), ["按下", "保持", "释放"]);
+    }
+
+    let changed = hold_with_release(
+        || Ok(()),
+        || Err("窗口身份变更".into()),
+        || Err("禁止向替换窗口发送输入".into()),
+    )
+    .unwrap_err();
+    assert!(changed.contains("窗口身份变更") && changed.contains("未能释放"));
 }

@@ -21,6 +21,7 @@ pub struct Profile {
 impl Profile {
     fn to_item(&self) -> Item {
         Item {
+            launch_on_demand: false,
             game_id: self.game_id.clone(),
             task_id: Some(self.task_id.clone()),
             config: self.config.clone(),
@@ -45,6 +46,61 @@ impl Profile {
 }
 
 impl Scheduler {
+    /// 临时运行只创建运行快照，不写调度表或当天的定时触发记录。
+    pub fn enqueue_profile(&mut self, confirmed: &Item, now: i64) -> Result<()> {
+        if self.shutting_down.get() {
+            return Err("调度器正在退出。".into());
+        }
+        let id = confirmed
+            .profile_id
+            .as_deref()
+            .ok_or("请选择已保存的任务表。")?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error_message)?;
+        let profile = profile_for_item(&tx, id, confirmed)?;
+        super::game_settings::validate_installation(&tx, &profile)?;
+        let mut item = profile.to_item();
+        item.launch_on_demand = super::game_settings::launch_setting(&tx, &item.game_id)?;
+        if &item != confirmed {
+            return Err("任务表或启动方式已变化，请重新核对后再运行。".into());
+        }
+        (self.validate_task)(&item)?;
+        // 独立命名空间，避免与任何合法调度表 ID 冲突。
+        let run_key = format!("profile:{id}");
+        if store::active_runs(&tx)?.iter().any(|run| {
+            run.group
+                .items
+                .iter()
+                .any(|row| row.profile_id.as_deref() == Some(id))
+        }) {
+            return Err("该任务表已在排队或运行中，请等待本轮结束后再试。".into());
+        }
+        let local = chrono::DateTime::from_timestamp_millis(now)
+            .ok_or("当前时间超出可用范围。")?
+            .with_timezone(&chrono::Local);
+        let group = Group {
+            id: run_key,
+            name: format!("单表运行 · {}", profile.name),
+            enabled: false,
+            time: local.format("%H:%M").to_string(),
+            mode: super::RunMode::Live,
+            retries: 0,
+            items: vec![item],
+        };
+        store::insert_run(
+            &tx,
+            &super::Run::new(
+                group,
+                super::Trigger::Manual,
+                now,
+                local.date_naive().to_string(),
+            ),
+        )?;
+        tx.commit().map_err(error_message)
+    }
+
     pub fn save_profile(
         &mut self,
         mut profile: Profile,
@@ -145,6 +201,9 @@ impl Scheduler {
 
 pub(super) fn validate_group(db: &Connection, group: &Group, saved: Option<&Group>) -> Result<()> {
     for item in &group.items {
+        if item.launch_on_demand {
+            return Err("请在游戏设置中修改启动方式。".into());
+        }
         if let Some(rules) = &item.rules {
             if item.profile_id.is_some()
                 || item.profile_name.is_some()
@@ -211,8 +270,8 @@ pub(super) fn select_for_day(db: &Connection, mut group: Group, weekday: Weekday
             item.overrides.clear();
             selected.push(item);
         }
-        if let Some(item) = selected.get(previous_count) {
-            super::game_settings::validate_game_installation(db, &item.game_id)?;
+        if let Some(item) = selected.get_mut(previous_count) {
+            item.launch_on_demand = super::game_settings::launch_setting(db, &item.game_id)?;
         }
     }
     group.items = selected;

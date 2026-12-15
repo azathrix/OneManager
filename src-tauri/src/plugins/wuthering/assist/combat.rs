@@ -1,6 +1,6 @@
 use super::{
     blocked, clear_center, compact, enemy_label, has, health_readings, play_hud, point, same,
-    unique, world, Control, Input, Line,
+    unique, validate_heavy_attack_ms, world, Control, Input, Line,
 };
 use std::time::Duration;
 
@@ -55,6 +55,14 @@ impl Move {
     }
 }
 
+fn attack_input(hold: Duration) -> Input {
+    if hold.is_zero() {
+        Attack.input()
+    } else {
+        Input::HoldLeft((0.5, 0.5), hold)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Character {
     Generic,
@@ -78,7 +86,7 @@ impl Character {
     }
 }
 
-pub(super) struct Settings {
+pub(in crate::plugins::wuthering) struct Settings {
     skill: bool,
     liberation: bool,
     echo: bool,
@@ -86,10 +94,11 @@ pub(super) struct Settings {
     roster: Option<[Character; 3]>,
     healer: Option<u8>,
     threshold: u8,
+    heavy_attack: Duration,
 }
 
 impl Settings {
-    pub(super) fn new(
+    pub(in crate::plugins::wuthering) fn new(
         skill: bool,
         liberation: bool,
         echo: bool,
@@ -131,7 +140,17 @@ impl Settings {
             roster,
             healer: (healer != 0).then_some(healer),
             threshold,
+            heavy_attack: Duration::ZERO,
         })
+    }
+
+    pub(in crate::plugins::wuthering) fn with_heavy_attack(
+        mut self,
+        milliseconds: u64,
+    ) -> Result<Self, String> {
+        validate_heavy_attack_ms(milliseconds)?;
+        self.heavy_attack = Duration::from_millis(milliseconds);
+        Ok(self)
     }
 
     fn allows(&self, action: Move) -> bool {
@@ -186,11 +205,18 @@ fn fault(lines: &[Line]) -> Option<&'static str> {
     }
 }
 
-pub(super) fn check_fault(previous: &[Line], current: &[Line]) -> Result<(), String> {
+pub(in crate::plugins::wuthering) fn check_fault(
+    previous: &[Line],
+    current: &[Line],
+) -> Result<(), String> {
     match fault(current).filter(|current| fault(previous) == Some(*current)) {
         Some(message) => Err(message.into()),
         None => Ok(()),
     }
+}
+
+pub(super) fn watch_hold(lines: &[Line]) -> Result<(), String> {
+    fault(lines).map_or(Ok(()), |reason| Err(reason.into()))
 }
 
 pub(super) fn basic_input(
@@ -200,6 +226,7 @@ pub(super) fn basic_input(
     skill: bool,
     liberation: bool,
     echo: bool,
+    heavy_attack: Duration,
 ) -> Input {
     let action = if liberation && turn % 12 == 7 {
         Liberation
@@ -212,6 +239,9 @@ pub(super) fn basic_input(
     };
     if action.cooling_down(previous) || action.cooling_down(current) {
         Attack.input()
+    } else if matches!(action, Attack) && turn % 6 == 3 {
+        // 从第 4 拍起每 6 拍最多替换一个计划普攻，保留技能及冷却时的补位。
+        attack_input(heavy_attack)
     } else {
         action.input()
     }
@@ -346,26 +376,28 @@ impl Party {
     }
 }
 
-pub(super) struct State {
+pub(in crate::plugins::wuthering) struct State {
     settings: Settings,
     turn: usize,
+    rotation_attacks: u8,
     engaged: bool,
     lost_since: Option<Duration>,
     party: Party,
 }
 
 impl State {
-    pub(super) fn new(settings: Settings) -> Self {
+    pub(in crate::plugins::wuthering) fn new(settings: Settings) -> Self {
         Self {
             settings,
             turn: 0,
+            rotation_attacks: 0,
             engaged: false,
             lost_since: None,
             party: Party::default(),
         }
     }
 
-    pub(super) fn uses_team(&self) -> bool {
+    pub(in crate::plugins::wuthering) fn uses_team(&self) -> bool {
         self.settings.rotate || self.settings.healer.is_some() || self.settings.roster.is_some()
     }
 
@@ -373,8 +405,12 @@ impl State {
         self.engaged
     }
 
-    pub(super) fn finish(&self) -> Result<(), String> {
-        self.party.check_switch()?;
+    pub(in crate::plugins::wuthering) fn confirm_exit(&self) -> Result<(), String> {
+        self.party.check_switch()
+    }
+
+    pub(in crate::plugins::wuthering) fn finish(&self) -> Result<(), String> {
+        self.confirm_exit()?;
         if self.party.missing_since.is_some() {
             Err("战斗辅助结束，未能核实队伍栏和当前角色".into())
         } else if self.lost_since.is_some() {
@@ -384,7 +420,7 @@ impl State {
         }
     }
 
-    pub(super) fn next(
+    pub(in crate::plugins::wuthering) fn next(
         &mut self,
         io: &impl Control,
         previous: &[Line],
@@ -408,6 +444,7 @@ impl State {
                 self.settings.skill,
                 self.settings.liberation,
                 self.settings.echo,
+                self.settings.heavy_attack,
             );
             self.turn += 1;
             Ok(Some(input))
@@ -431,6 +468,7 @@ impl State {
             self.party.check_switch()?;
             self.engaged = false;
             self.turn = 0;
+            self.rotation_attacks = 0;
             self.party = Party::default();
             self.lost_since = None;
         } else if elapsed.saturating_sub(*self.lost_since.get_or_insert(elapsed)) >= HUD_TIMEOUT {
@@ -459,13 +497,21 @@ impl State {
             .settings
             .roster
             .map_or(Character::Generic, |team| team[slot as usize - 1]);
-        let sequence = character.sequence(self.party.healing.is_some());
+        let healing = self.party.healing.is_some();
+        let sequence = character.sequence(healing);
         while let Some(&action) = sequence.get(self.turn) {
             self.turn += 1;
             if self.settings.allows(action)
                 && !action.cooling_down(previous)
                 && !action.cooling_down(current)
             {
+                if matches!(action, Attack) && !healing {
+                    // 轮换中第三个计划普攻可换成重击，治疗和换人照常。
+                    self.rotation_attacks = (self.rotation_attacks + 1) % 3;
+                    if self.rotation_attacks == 0 {
+                        return Ok(Some(attack_input(self.settings.heavy_attack)));
+                    }
+                }
                 return Ok(Some(action.input()));
             }
         }

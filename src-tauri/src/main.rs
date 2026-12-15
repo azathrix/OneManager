@@ -66,10 +66,11 @@ fn save_game_path(
     game_id: String,
     game_path: String,
     confirmed_groups: Vec<String>,
+    launch_on_demand: bool,
 ) -> Result<(), String> {
     engine
         .lock()?
-        .save_game_path(&game_id, &game_path, &confirmed_groups)
+        .save_game_path(&game_id, &game_path, &confirmed_groups, launch_on_demand)
 }
 
 #[tauri::command]
@@ -107,6 +108,11 @@ fn delete_profile(engine: State<Engine>, id: String) -> Result<(), String> {
 #[tauri::command]
 fn delete_group(engine: State<Engine>, id: String) -> Result<(), String> {
     engine.lock()?.delete_group(&id)
+}
+
+#[tauri::command]
+fn run_profile(engine: State<Engine>, confirmed_item: scheduler::Item) -> Result<(), String> {
+    engine.lock()?.enqueue_profile(&confirmed_item, now())
 }
 
 #[tauri::command]
@@ -184,6 +190,7 @@ fn main() {
             save_group,
             delete_group,
             run_group,
+            run_profile,
             cancel_run
         ])
         .setup(move |app| {

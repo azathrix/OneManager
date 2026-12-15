@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { BookOpen, Check, ChevronLeft, Copy, GripVertical, LayoutTemplate, Monitor, Plus, RotateCw, Trash2 } from '@lucide/vue'
+import { BookOpen, Check, ChevronLeft, Copy, GripVertical, LayoutTemplate, Monitor, Play, Plus, RotateCw, Trash2 } from '@lucide/vue'
 import { coverFor, game, profileItem, type GameSettings, type Group, type Plugin, type Profile } from './model'
 import RunPlan from './RunPlan.vue'
 import GameCatalog from './plugins/GameCatalog.vue'
@@ -22,12 +22,12 @@ const props = defineProps<{
   activeRun?: boolean
   installGame: (id: string, path: string) => Promise<boolean>
   disableGame: (id: string) => Promise<boolean>
-  savePath: (id: string, path: string, confirmedGroups: string[]) => Promise<boolean>
+  savePath: (id: string, path: string, confirmedGroups: string[], launchOnDemand: boolean) => Promise<boolean>
   orderProfiles: (id: string, ids: string[]) => Promise<boolean>
   saveProfile: (profile: Profile, confirmedGroups: string[]) => Promise<Profile | undefined>
   deleteProfile: (id: string) => Promise<boolean>
 }>()
-const emit = defineEmits<{ refresh: [] }>()
+const emit = defineEmits<{ refresh: []; runProfile: [profile: Profile] }>()
 
 const editors = new Map<string, {
   component: Component
@@ -64,7 +64,13 @@ const storedProfile = computed(() => profiles.value.find(profile => profile.id =
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(original.value))
 const path = ref('')
 const savedPath = computed(() => gameSettings.value?.gamePath ?? '')
-const pathDirty = computed(() => path.value !== savedPath.value)
+const launch = ref(false)
+const savedLaunch = computed(() => gameSettings.value?.launchOnDemand ?? false)
+const pathDirty = computed(() => path.value !== savedPath.value || launch.value !== savedLaunch.value)
+function resetSettings() {
+  path.value = savedPath.value
+  launch.value = savedLaunch.value
+}
 const pathValid = computed(() => new TextEncoder().encode(path.value.trim()).length <= 1024 && !/\p{Cc}/u.test(path.value))
 const busy = ref(false)
 const requestError = ref('')
@@ -162,14 +168,14 @@ function openGame(id: string) {
   gameId.value = id
   presetId.value = ''
   tab.value = 'tasks'
-  path.value = savedPath.value
+  resetSettings()
   edit(profiles.value[0])
 }
 
 function closeGame() {
   leaveDraft(() => {
     gameId.value = ''
-    path.value = ''
+    resetSettings()
     edit()
   }, true)
 }
@@ -354,7 +360,7 @@ function requestDelete() {
 
 function persistPath(value: string, groups: string[]) {
   return perform('保存游戏设置失败，请重试。', async () => {
-    if (!await props.savePath(gameId.value, value, groups)) return false
+    if (!await props.savePath(gameId.value, value, groups, launch.value)) return false
     path.value = value
     if (draft.value) draft.value.config.gamePath = value
     if (original.value) original.value.config.gamePath = value
@@ -369,7 +375,7 @@ function requestPathSave() {
   const value = path.value.trim()
   const groups = scheduledGameGroups.value
   const conflict = Boolean(gameSettings.value?.paths.length)
-  if (!groups.length && !conflict) {
+  if (!groups.length && !conflict && !launch.value) {
     void persistPath(value, [])
     return
   }
@@ -377,7 +383,9 @@ function requestPathSave() {
     heading: '确认保存游戏启动设置',
     message: [
       conflict ? '保存后会为此游戏的全部任务表统一客户端路径。' : '',
-      groups.length ? `${formatGroups(groups)}已开启定时。后续运行会使用新的客户端路径。` : '',
+      groups.length ? `${formatGroups(groups)}已开启定时。后续运行会使用新的启动设置。` : '',
+      launch.value ? '运行到此游戏时，若未打开，将尝试启动一次。可能出现前台窗口、系统授权或登录提示。' : '只连接已打开的游戏，不主动启动。',
+      launch.value && !savedLaunch.value ? '开启后将升级本地数据库，旧版管理器将无法再打开此库。' : '',
     ].filter(Boolean).join(''),
     label: '确认并保存',
     action: () => persistPath(value, groups.map(group => group.id)),
@@ -398,7 +406,7 @@ function requestDisable() {
     action: () => perform('停用插件失败，请重试。', async () => {
       if (!await props.disableGame(gameId.value)) return false
       gameId.value = ''
-      path.value = ''
+      resetSettings()
       edit()
       closeDialog()
       status.value = '插件已停用'
@@ -484,8 +492,11 @@ function requestDisable() {
                   <span class="feedback" :class="dirty ? 'muted' : 'success'" role="status">
                     {{ dirty ? '有未保存的更改' : status || '已保存' }}
                   </span>
+                  <button v-if="storedProfile && !dirty" class="btn primary" type="button" data-testid="run-profile"
+                    :disabled="!valid || pathDirty" :title="pathDirty ? '请先保存或取消启动设置更改' : '只运行本表一次，不改变定时安排'"
+                    @click="emit('runProfile', storedProfile)"><Play :size="15"/>运行此表</button>
                   <button v-if="dirty" class="btn outline" type="button" data-testid="profile-cancel" @click="cancelEdit">取消</button>
-                  <button class="btn primary" type="submit" data-testid="profile-save" :disabled="!valid || !dirty">
+                  <button class="btn" :class="dirty ? 'primary' : 'outline'" type="submit" data-testid="profile-save" :disabled="!valid || !dirty">
                     <Check :size="16"/>保存任务表
                   </button>
                 </footer>
@@ -526,17 +537,29 @@ function requestDisable() {
                   type="button" @click="path = entry">{{ entry }}</button>
               </div>
             </div>
-            <dl class="connection">
-              <dt>启动方式</dt><dd>仅连接已打开的游戏</dd>
-            </dl>
+            <fieldset v-if="plugin?.canLaunch" class="launch-mode">
+              <legend>启动方式</legend>
+              <div class="launch-options">
+                <label :class="{ chosen: !launch }">
+                  <input type="radio" name="launch" v-model="launch" :value="false" data-testid="connect-only">
+                  <span>仅连接已打开的游戏<small>游戏未开时记录失败，继续下一款。</small></span>
+                </label>
+                <label :class="{ chosen: launch }">
+                  <input type="radio" name="launch" v-model="launch" :value="true" data-testid="launch-on-demand">
+                  <span>按需启动<small>轮到此游戏时才启动，已打开就直接连接。</small></span>
+                </label>
+              </div>
+              <p v-if="launch" class="launch-tip">{{ path.trim() ? '启动时可能需要手动处理授权、登录或更新。建议搭配「登录与日常」预设。' : '请先填写客户端路径。' }}</p>
+            </fieldset>
+            <dl v-else class="connection"><dt>启动方式</dt><dd>仅连接已打开的游戏</dd></dl>
             <p class="window-hint muted">{{ selectedGame.title }}使用简体中文、16:9 窗口。窗口可以被其他应用遮挡，请保持游戏窗口未最小化。</p>
             <footer class="editor-actions">
               <span class="feedback" :class="pathDirty ? 'muted' : 'success'" role="status">
                 {{ pathDirty ? '有未保存的更改' : status }}
               </span>
-              <button v-if="pathDirty" class="btn outline" type="button" @click="path = savedPath">取消</button>
+              <button v-if="pathDirty" class="btn outline" type="button" @click="resetSettings">取消</button>
               <button class="btn primary" type="submit" data-testid="game-settings-save"
-                :disabled="!pathValid || (!pathDirty && !gameSettings.paths.length)">保存游戏设置</button>
+                :disabled="!pathValid || (launch && !path.trim()) || (!pathDirty && !gameSettings.paths.length)">保存游戏设置</button>
             </footer>
           </fieldset>
         </form>
@@ -681,6 +704,14 @@ fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 .connection { margin: 14px 0 4px; display: flex; gap: 12px; font-size: 13px; }
 .connection dt { font-weight: 600; }
 .connection dd { margin: 0; }
+fieldset.launch-mode { margin: 18px 0 10px; font-size: 13px; }
+.launch-mode legend { padding: 0 0 8px; font-weight: 600; }
+.launch-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(245px,1fr)); gap: 10px; }
+.launch-options label { display: flex; gap: 9px; align-items: baseline; padding: 12px; border: 1px solid var(--line); border-radius: 11px; font-weight: 600; cursor: pointer; }
+.launch-options label.chosen { background: #f3f5ff; border-color: #acb5fa; color: var(--plugin-accent); }
+.launch-options input { margin: 0; accent-color: var(--plugin-accent); }
+.launch-options small { display: block; color: var(--muted); margin-top: 4px; font-size: 12px; font-weight: 400; }
+.launch-tip { color: #88560e; }
 .window-hint { margin: 6px 0; }
 .plugin-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .plugin-controls .btn { white-space: nowrap; }

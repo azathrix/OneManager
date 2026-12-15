@@ -1,8 +1,10 @@
 use super::{compact, has, same, world, Control, Line, Point};
+use crate::scheduler::StepStatus;
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
-mod combat;
+pub(super) mod combat;
+mod single_login;
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(
@@ -43,6 +45,8 @@ pub(super) enum Assist {
         #[serde(default)]
         rotate_team: bool,
         #[serde(default)]
+        heavy_attack_ms: u64,
+        #[serde(default)]
         team_characters: String,
         #[serde(default)]
         healer_slot: u8,
@@ -73,6 +77,8 @@ pub(super) enum Assist {
         use_echo_skill: bool,
         #[serde(default)]
         rotate_team: bool,
+        #[serde(default)]
+        heavy_attack_ms: u64,
         #[serde(default)]
         team_characters: String,
         #[serde(default)]
@@ -155,7 +161,7 @@ impl Assist {
     fn options(&self) -> Options<'_> {
         let mut options = Options::default();
         match self {
-            Self::AutoLogin { .. } => options.login = true,
+            Self::AutoLogin { .. } | Self::AutoCombat { .. } => {}
             Self::SkipDialog { .. } => options.dialog = true,
             Self::FastTravel { destination, .. } => options.travel = Some(destination),
             Self::AutoPickup {
@@ -170,7 +176,6 @@ impl Assist {
                     block: block_list,
                 });
             }
-            Self::AutoCombat { .. } => {}
             Self::ResetMouse { .. } => options.mouse = true,
             Self::Combined {
                 auto_login,
@@ -204,6 +209,7 @@ impl Assist {
             use_liberation,
             use_echo_skill,
             rotate_team,
+            heavy_attack_ms,
             team_characters,
             healer_slot,
             heal_below_percent,
@@ -214,6 +220,7 @@ impl Assist {
             use_liberation,
             use_echo_skill,
             rotate_team,
+            heavy_attack_ms,
             team_characters,
             healer_slot,
             heal_below_percent,
@@ -230,7 +237,8 @@ impl Assist {
             team_characters,
             *healer_slot,
             *heal_below_percent,
-        )?;
+        )?
+        .with_heavy_attack(*heavy_attack_ms)?;
         Ok((!matches!(
             self,
             Self::Combined {
@@ -293,9 +301,16 @@ impl Assist {
     pub(super) fn run(&self, io: &impl Control) -> Result<String, String> {
         self.validate()?;
         let (seconds, interval_ms) = self.timing();
+        if matches!(self, Self::AutoLogin { .. }) {
+            return match single_login::run(io, seconds, interval_ms) {
+                (StepStatus::Success | StepStatus::Skipped, text) => Ok(text),
+                (_, text) => Err(text),
+            };
+        }
         let interval = Duration::from_millis(interval_ms);
         let start = Instant::now();
         let limit = Duration::from_secs(seconds);
+        let deadline = start + limit;
         let options = self.options();
         let mut combat = self.combat_options()?.map(combat::State::new);
         let team_ocr = combat.as_ref().is_some_and(combat::State::uses_team);
@@ -335,7 +350,7 @@ impl Assist {
                 None => None,
             };
             if let Some(input) = combat_input {
-                input.send(io)?;
+                input.send_combat(io, deadline)?;
                 if counts[Kind::Combat as usize] == 0 {
                     io.progress("已向游戏窗口发送战斗输入");
                 }
@@ -380,6 +395,23 @@ impl Assist {
         }
         Ok(format!("辅助时段结束，已发送{}", summary.join("、")))
     }
+
+    pub(super) fn outcome(&self, io: &impl Control) -> (StepStatus, String) {
+        if let Self::AutoLogin {
+            duration_seconds,
+            sample_interval_ms,
+        } = *self
+        {
+            return match self.validate() {
+                Ok(()) => single_login::run(io, duration_seconds, sample_interval_ms),
+                Err(error) => (StepStatus::Failed, error),
+            };
+        }
+        match self.run(io) {
+            Ok(text) => (StepStatus::Success, text),
+            Err(error) => (StepStatus::Failed, format!("失败，{error}")),
+        }
+    }
 }
 
 fn valid_text(text: &str, limit: usize) -> bool {
@@ -412,8 +444,9 @@ impl Kind {
 }
 
 #[derive(Clone, Copy)]
-enum Input {
+pub(super) enum Input {
     Click(Point),
+    HoldLeft(Point, Duration),
     Key(u16),
     Move(Point),
 }
@@ -422,9 +455,23 @@ impl Input {
     fn send(self, io: &impl Control) -> Result<(), String> {
         match self {
             Self::Click(point) => io.click(point),
+            Self::HoldLeft(point, duration) => io.hold_left(point, duration, combat::watch_hold),
             Self::Key(key) => io.key(key),
             Self::Move(point) => io.move_to(point),
         }
+    }
+
+    pub(super) fn send_combat(self, io: &impl Control, deadline: Instant) -> Result<(), String> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("战斗观察时限已到。".into());
+        }
+        if let Self::HoldLeft(point, duration) = self {
+            if remaining < duration {
+                return io.click(point);
+            }
+        }
+        self.send(io)
     }
 }
 
@@ -528,7 +575,7 @@ fn blocked(lines: &[Line]) -> bool {
         .any(|line| matches!(compact(line).as_str(), "确定" | "取消" | "关闭" | "继续"))
 }
 
-fn clear_center(lines: &[Line], allowed: &[&Line]) -> bool {
+pub(super) fn clear_center(lines: &[Line], allowed: &[&Line]) -> bool {
     lines.iter().all(|line| {
         !(0.34..0.67).contains(&line.x)
             || !(0.28..0.74).contains(&line.y)
@@ -740,7 +787,15 @@ fn enemy_label(line: &Line) -> bool {
         && enemy_level(&compact(line))
 }
 
+pub(super) fn validate_heavy_attack_ms(ms: u64) -> Result<(), String> {
+    if ms != 0 && !(200..=1500).contains(&ms) {
+        return Err("重击时长须为 0（关闭）或 200 至 1500 毫秒。".into());
+    }
+    Ok(())
+}
+
 /// `true` 只表示已发送这一拍战斗输入。调用方需独立核验挑战结果，并限定自己的观察时长。
+#[cfg(test)]
 pub(super) fn combat_step(
     io: &impl Control,
     previous: &[Line],
@@ -760,35 +815,38 @@ pub(super) fn combat_step(
         use_resonance_skill,
         use_liberation,
         false,
+        Duration::ZERO,
     )
     .send(io)?;
     Ok(true)
 }
 
+fn requires_login_verification(lines: &[Line]) -> bool {
+    has(
+        lines,
+        &[
+            "验证码",
+            "输入密码",
+            "密码登录",
+            "人工验证",
+            "人机验证",
+            "安全验证",
+            "实名认证",
+            "授权登录",
+            "需要授权",
+            "请求授权",
+            "同意授权",
+            "扫码登录",
+            "新设备验证",
+        ],
+    ) || lines
+        .iter()
+        .any(|line| matches!(compact(line).trim_end_matches([':', '：']), "密码" | "授权"))
+}
+
 impl Options<'_> {
     fn observe(&self, lines: &[Line], skip_requested: bool) -> Result<Option<Action>, String> {
-        if self.login
-            && (has(
-                lines,
-                &[
-                    "验证码",
-                    "输入密码",
-                    "密码登录",
-                    "人工验证",
-                    "人机验证",
-                    "安全验证",
-                    "实名认证",
-                    "授权登录",
-                    "需要授权",
-                    "请求授权",
-                    "同意授权",
-                    "扫码登录",
-                    "新设备验证",
-                ],
-            ) || lines
-                .iter()
-                .any(|line| matches!(compact(line).trim_end_matches([':', '：']), "密码" | "授权")))
-        {
+        if self.login && requires_login_verification(lines) {
             return Err("登录需要人工验证、凭据或授权，辅助已停止".into());
         }
         Ok(self.action(lines, skip_requested))
@@ -844,6 +902,8 @@ mod tests {
         frames: RefCell<VecDeque<Vec<Line>>>,
         sent: RefCell<Vec<Input>>,
         cancel_on_wait: bool,
+        held_frames: Vec<Vec<Line>>,
+        released: std::cell::Cell<usize>,
     }
 
     impl Control for Fake {
@@ -866,6 +926,20 @@ mod tests {
         fn click(&self, point: Point) -> Result<(), String> {
             self.sent.borrow_mut().push(Input::Click(point));
             Ok(())
+        }
+
+        fn hold_left(
+            &self,
+            point: Point,
+            duration: Duration,
+            mut observe: impl FnMut(&[Line]) -> Result<(), String>,
+        ) -> Result<(), String> {
+            self.sent
+                .borrow_mut()
+                .push(Input::HoldLeft(point, duration));
+            let result = self.held_frames.iter().try_for_each(|frame| observe(frame));
+            self.released.set(self.released.get() + 1);
+            result
         }
 
         fn move_to(&self, point: Point) -> Result<(), String> {
@@ -1038,7 +1112,7 @@ mod tests {
             frames: RefCell::new(VecDeque::from([login.clone()])),
             ..Default::default()
         };
-        assert!(task.run(&io).unwrap().contains("未连续识别"));
+        assert!(task.run(&io).unwrap_err().contains("未连续确认"));
         assert!(io.sent.borrow().is_empty());
 
         let io = Fake {
@@ -1048,6 +1122,104 @@ mod tests {
         };
         assert_eq!(task.run(&io).unwrap_err(), "任务已取消");
         assert!(io.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn standalone_login_finishes_once_two_ready_frames_agree() {
+        let task = Assist::AutoLogin {
+            duration_seconds: 30,
+            sample_interval_ms: 400,
+        };
+        let connect = vec![line("鸣潮", 0.5, 0.15), line("点击连接", 0.5, 0.62)];
+        let enter = vec![line("鸣潮", 0.5, 0.15), line("进入游戏", 0.5, 0.62)];
+        let guide = vec![line("索拉指南", 0.09, 0.04), line("活跃度", 0.17, 0.13)];
+        for (ready, page) in [(hud(), "大世界"), (guide, "索拉指南")] {
+            let io = Fake {
+                frames: RefCell::new(VecDeque::from([
+                    connect.clone(),
+                    connect.clone(),
+                    vec![line("正在连接", 0.5, 0.53)],
+                    enter.clone(),
+                    enter.clone(),
+                    ready.clone(),
+                    ready.clone(),
+                    vec![],
+                ])),
+                ..Default::default()
+            };
+            let (status, summary) = task.outcome(&io);
+            assert_eq!(status, StepStatus::Success);
+            assert!(summary.contains(page));
+            assert_eq!(io.sent.borrow().len(), 2);
+            assert_eq!(io.frames.borrow().len(), 1);
+
+            let already_ready = Fake {
+                frames: RefCell::new(VecDeque::from([ready.clone(), ready, vec![]])),
+                ..Default::default()
+            };
+            assert_eq!(task.outcome(&already_ready).0, StepStatus::Skipped);
+            assert!(already_ready.sent.borrow().is_empty());
+            assert_eq!(already_ready.frames.borrow().len(), 1);
+        }
+    }
+
+    #[test]
+    fn standalone_login_reports_obstacles_and_never_replays_unverified_input() {
+        let task = Assist::AutoLogin {
+            duration_seconds: 3,
+            sample_interval_ms: 400,
+        };
+        let login = vec![line("鸣潮", 0.5, 0.15), line("点击进入", 0.5, 0.62)];
+        for (reason, detail, stop) in [
+            ("请输入验证码", "验证", true),
+            ("正在更新资源", "更新", true),
+            ("服务器维护中", "服务器", true),
+            ("正在排队", "排队", false),
+            ("正在加载", "加载", false),
+        ] {
+            let prompt = vec![line(reason, 0.5, 0.52)];
+            let io = Fake {
+                frames: RefCell::new(VecDeque::from(vec![prompt.clone(); 8])),
+                ..Default::default()
+            };
+            let (status, summary) = task.outcome(&io);
+            assert_eq!(status, StepStatus::Failed);
+            assert!(summary.contains(detail), "{summary}");
+            assert_eq!(io.frames.borrow().len(), if stop { 7 } else { 0 });
+            assert!(io.sent.borrow().is_empty());
+
+            let io = Fake {
+                frames: RefCell::new(VecDeque::from(
+                    [login.clone(), login.clone()]
+                        .into_iter()
+                        .chain(std::iter::repeat_n(prompt, 6))
+                        .collect::<Vec<_>>(),
+                )),
+                ..Default::default()
+            };
+            let (status, summary) = task.outcome(&io);
+            assert_eq!(status, StepStatus::Unknown);
+            assert!(summary.contains(detail), "{summary}");
+            assert_eq!(io.sent.borrow().len(), 1);
+        }
+
+        let io = Fake {
+            frames: RefCell::new(VecDeque::from([
+                login.clone(),
+                login.clone(),
+                hud(),
+                vec![],
+                vec![],
+                login.clone(),
+                login.clone(),
+                login,
+            ])),
+            ..Default::default()
+        };
+        let (status, summary) = task.outcome(&io);
+        assert_eq!(status, StepStatus::Unknown);
+        assert!(summary.contains("超时"));
+        assert_eq!(io.sent.borrow().len(), 1);
     }
 
     #[test]
@@ -1183,6 +1355,120 @@ mod tests {
             matches!(io.sent.borrow().as_slice(), [Input::Click(p), Input::Key(69), Input::Key(82)]
             if same(*p, (0.5, 0.5)))
         );
+    }
+
+    #[test]
+    fn heavy_attack_is_opt_in_for_independent_and_combined_combat() {
+        let auto_combat = json!({"taskId":"auto-combat","params":{
+            "durationSeconds": 4, "sampleIntervalMs": 500,
+            "useResonanceSkill": true, "useLiberation": false
+        }});
+        let mut combined = combo();
+        combined["params"]["autoCombat"] = json!(true);
+        for mut config in [auto_combat, combined] {
+            let fight = fight(1, "12000/12000");
+            let parse = |value| serde_json::from_value::<Assist>(value).unwrap();
+            let game = || Fake {
+                frames: RefCell::new(VecDeque::from(vec![fight.clone(); 11])),
+                ..Default::default()
+            };
+            let io = game();
+            parse(config.clone()).run(&io).unwrap();
+            assert_eq!(io.released.get(), 0);
+            assert!(matches!(io.sent.borrow().get(3), Some(Input::Click(_))));
+            for ms in [0, 200, 1500] {
+                config["params"]["heavyAttackMs"] = json!(ms);
+                assert!(parse(config.clone()).validate().is_ok());
+            }
+            for ms in [1, 199, 1501] {
+                config["params"]["heavyAttackMs"] = json!(ms);
+                assert!(parse(config.clone()).validate().is_err());
+            }
+            config["params"]["heavyAttackMs"] = json!(450);
+            let io = game();
+            parse(config).run(&io).unwrap();
+            let sent = io.sent.borrow();
+            assert!(matches!(sent.get(2), Some(Input::Key(69))));
+            assert!(matches!(sent.get(3), Some(Input::HoldLeft(point, hold))
+                if same(*point, (0.5, 0.5)) && *hold == Duration::from_millis(450)));
+            assert_eq!(io.released.get(), 1);
+        }
+    }
+
+    #[test]
+    fn heavy_attack_releases_on_fault_and_respects_remaining_combat_time() {
+        let input = Input::HoldLeft((0.5, 0.5), Duration::from_millis(750));
+        for (fault, message) in [
+            (fight(1, "0/12000"), "角色死亡"),
+            (vec![line("连接中断", 0.5, 0.5)], "连接异常"),
+        ] {
+            let io = Fake {
+                held_frames: vec![fault],
+                ..Default::default()
+            };
+            let result = input.send_combat(&io, Instant::now() + Duration::from_secs(2));
+            assert!(result.unwrap_err().contains(message));
+            assert_eq!(io.sent.borrow().len(), 1);
+            assert_eq!(io.released.get(), 1);
+        }
+        let io = Fake::default();
+        assert!(input.send_combat(&io, Instant::now()).is_err());
+        assert!(io.sent.borrow().is_empty());
+        input
+            .send_combat(&io, Instant::now() + Duration::from_millis(200))
+            .unwrap();
+        assert!(matches!(io.sent.borrow().as_slice(), [Input::Click(_)]));
+        assert_eq!(io.released.get(), 0);
+    }
+
+    #[test]
+    fn rotation_keeps_skill_and_switch_inputs_while_replacing_a_planned_attack() {
+        let io = Fake::default();
+        let settings = combat::Settings::new(true, true, true, true, "维里奈,守岸人,白芷", 0, 40)
+            .unwrap()
+            .with_heavy_attack(600)
+            .unwrap();
+        let mut state = combat::State::new(settings);
+        let first = fight(1, "12000/12000");
+        let mut actions = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        for tick in 0..10 {
+            let input = state
+                .next(&io, &first, &first, Duration::from_millis(tick * 400))
+                .unwrap()
+                .unwrap();
+            input.send_combat(&io, deadline).unwrap();
+            actions.push(input);
+        }
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                Input::Click(_),
+                Input::Click(_),
+                Input::HoldLeft(_, _),
+                Input::Key(82),
+                Input::Key(69),
+                Input::Key(81),
+                Input::Key(32),
+                Input::Click(_),
+                Input::Click(_),
+                Input::Key(50)
+            ]
+        ));
+        assert_eq!(io.released.get(), 1);
+        assert!(state.confirm_exit().is_err());
+        let second = fight(2, "12000/12000");
+        assert!(state
+            .next(&io, &first, &second, Duration::from_secs(4))
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            state
+                .next(&io, &second, &second, Duration::from_secs(4))
+                .unwrap(),
+            Some(Input::Key(81))
+        ));
+        assert!(state.confirm_exit().is_ok());
     }
 
     #[test]

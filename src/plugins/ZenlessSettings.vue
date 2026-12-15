@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { Plugin, Profile } from '../model'
 
-type TaskRow = { id: string; taskId: string; params: Record<string, unknown> }
+type TaskRow = { id: string; taskId: string; enabled?: boolean; params: Record<string, unknown> }
 
 const taskLimit = 32
 const minInterval = 300
@@ -34,17 +34,19 @@ export function validZenlessConfig(config: Profile['config'], plugin: Plugin): b
   if (!Array.isArray(rows) || rows.length < 1 || rows.length > taskLimit) return false
   const ids = new Set<string>()
   for (const row of rows) {
-    if (!taskRow(row) || Object.keys(row).length !== 3 || !row.id.trim() || ids.has(row.id) ||
+    if (!taskRow(row) || ('enabled' in row && typeof row.enabled !== 'boolean') ||
+      Object.keys(row).length !== ('enabled' in row ? 4 : 3) || !row.id.trim() || ids.has(row.id) ||
       !plugin.tasks.some(task => task.id === row.taskId) || !validParams(row)) return false
     ids.add(row.id)
   }
-  return true
+  return rows.some(row => row.enabled !== false)
 }
 </script>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from 'vue'
-import { ArrowDown, ArrowUp, ChevronRight, GripVertical, Plus, Trash2, X } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ChevronRight, Copy, GripVertical, Plus, ToggleLeft, ToggleRight, Trash2, X } from '@lucide/vue'
+import TaskPicker from './TaskPicker.vue'
 import { moveTo, useSortable } from './sortable'
 
 const props = defineProps<{ plugin: Plugin }>()
@@ -55,6 +57,7 @@ const taskTypes = computed(() => new Map(props.plugin.tasks.map(task => [task.id
 const categories = computed(() => [...new Set(props.plugin.tasks.map(task => task.category))])
 const taskList = ref<HTMLDivElement>()
 const rows = computed(() => Array.isArray(config.value.tasks) ? config.value.tasks.filter(taskRow) : [])
+const activeCount = computed(() => rows.value.filter(row => row.enabled !== false).length)
 const selectedId = ref('')
 const parametersOpen = ref(true)
 const selected = computed(() => rows.value.find(row => row.id === selectedId.value) ?? rows.value[0])
@@ -73,15 +76,26 @@ function selectTask(id: string) {
   parametersOpen.value = true
 }
 
-async function addTask() {
-  const task = taskTypes.value.get(typeToAdd.value)
-  if (!task || rows.value.length >= taskLimit) return
+async function insertTask(row: Omit<TaskRow, 'id'>, index = rows.value.length) {
+  if (rows.value.length >= taskLimit) return
   const id = Array.from(crypto.getRandomValues(new Uint32Array(3)), value => value.toString(16).padStart(8, '0')).join('')
-  updateRows([...rows.value, { id, taskId: task.id, params: { ...task.defaults } }])
+  const next = rows.value.slice()
+  next.splice(index, 0, { ...row, id, params: JSON.parse(JSON.stringify(row.params)) })
+  updateRows(next)
   selectTask(id)
   await nextTick()
   const list = taskList.value
-  if (list) list.scrollTop = list.scrollHeight
+  const item = list?.querySelector(`[data-task-id="${id}"]`)
+  if (list && item) list.scrollTop += Math.max(0, item.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 3)
+}
+
+function addTask(taskId: string) {
+  const task = taskTypes.value.get(taskId)
+  if (task) void insertTask({ taskId, params: task.defaults })
+}
+
+function toggleTask(row: TaskRow) {
+  updateRows(rows.value.map(entry => entry.id === row.id ? { ...entry, enabled: row.enabled === false } : entry))
 }
 
 function removeTask(index: number) {
@@ -122,12 +136,14 @@ function setParam(key: string, event: Event) {
       <slot name="heading"/>
       <header class="task-heading flex">
         <h3 :id="uid + '-tasks'">执行顺序</h3>
-        <small>{{ rows.length }} 项</small>
+        <small v-if="activeCount !== rows.length">{{ activeCount }} / {{ rows.length }} 项启用</small>
+        <small v-else>{{ rows.length }} 项</small>
       </header>
       <div ref="taskList" class="task-list-window">
       <TransitionGroup tag="ol" name="task-order" class="task-order" data-testid="task-order" aria-label="执行顺序">
         <li v-for="(row, index) in rows" :key="row.id" class="task-row" data-testid="task-row"
           :data-task-id="row.id" :data-task-type="row.taskId" :data-selected="parametersOpen && selected?.id === row.id"
+          :data-enabled="row.enabled !== false"
           :data-dragged="source === row.id" :data-drop-target="target === row.id"
           @dragover="over($event, row.id)" @drop="drop($event, row.id)">
           <button class="icon-btn task-grip" type="button" data-testid="task-grip" :draggable="rows.length > 1"
@@ -138,11 +154,22 @@ function setParam(key: string, event: Event) {
           </button>
           <button class="task-select" type="button" data-testid="task-select" :aria-pressed="parametersOpen && selected?.id === row.id"
             @click="selectTask(row.id)">
-            <strong>{{ taskTypes.get(row.taskId)?.name ?? row.taskId }}</strong>
-            <small v-if="!validParams(row)" class="failed">参数无效</small>
+            <span class="task-text">
+              <strong>{{ taskTypes.get(row.taskId)?.name ?? row.taskId }}</strong>
+              <small v-if="!validParams(row)" class="failed">参数无效</small>
+              <small v-else-if="row.enabled === false">已禁用</small>
+            </span>
             <ChevronRight class="row-chevron" :size="15"/>
           </button>
           <div class="flex row-actions">
+            <button class="icon-btn task-toggle" type="button" role="switch" data-testid="task-toggle"
+              :aria-checked="row.enabled !== false" :aria-label="`执行第 ${index + 1} 项`"
+              :title="row.enabled === false ? '启用任务' : '禁用任务'" @click="toggleTask(row)">
+              <ToggleLeft v-if="row.enabled === false" :size="18"/><ToggleRight v-else :size="18"/>
+            </button>
+            <button class="icon-btn" type="button" data-testid="task-copy"
+              :disabled="rows.length >= taskLimit" :aria-label="`复制第 ${index + 1} 项`"
+              title="复制任务" @click="insertTask(row, index + 1)"><Copy/></button>
             <button class="icon-btn" type="button" data-testid="task-move-up" :disabled="index === 0"
               :aria-label="`上移第 ${index + 1} 项`" title="上移" @click="reorder(index, index - 1)"><ArrowUp/></button>
             <button class="icon-btn" type="button" data-testid="task-move-down" :disabled="index === rows.length - 1"
@@ -154,14 +181,16 @@ function setParam(key: string, event: Event) {
       </TransitionGroup>
       </div>
       <p v-if="!rows.length" class="muted">添加至少一项任务后即可保存。</p>
+      <p v-else-if="!activeCount" class="task-warning failed" role="status">至少启用一项任务后即可保存。</p>
       <div class="task-add">
+        <TaskPicker :game-name="plugin.name" :tasks="plugin.tasks" :full="rows.length >= taskLimit" @add="addTask"/>
         <select v-model="typeToAdd" data-testid="task-type-to-add" aria-label="选择要添加的任务" :disabled="rows.length >= taskLimit">
           <optgroup v-for="category in categories" :key="category" :label="category ?? plugin.name">
             <option v-for="task in plugin.tasks.filter(task => task.category === category)" :key="task.id" :value="task.id">{{ task.name }}</option>
           </optgroup>
         </select>
         <button class="btn outline" type="button" data-testid="task-add" :disabled="!typeToAdd || rows.length >= taskLimit"
-          @click="addTask"><Plus/>添加任务</button>
+          @click="addTask(typeToAdd)"><Plus/>添加任务</button>
       </div>
       <slot name="actions"/>
     </section>
@@ -209,12 +238,16 @@ h3, h4 { margin: 0; font-weight: 600; font-size: 14px; }
   background: color-mix(in srgb, var(--plugin-accent, var(--accent)) 9%, var(--surface));
 }
 .task-row[data-dragged=true] { opacity: .5; }
+.task-row[data-enabled=false] .task-select { color: var(--muted); }
 .task-order-move { transition: transform .16s; }
 .task-grip { width: 23px; cursor: grab; }
 .task-select { gap: 8px; min-width: 0; min-height: 46px; padding: 5px 7px; text-align: left; }
 .task-select strong { overflow-wrap: anywhere; font-size: 13px; }
+.task-text { display: grid; min-width: 0; gap: 2px; }
 .row-chevron { flex: none; margin-left: auto; color: var(--muted); }
 .row-actions .icon-btn { width: 26px; height: 28px; }
+.row-actions .task-toggle[aria-checked=true] { color: var(--plugin-accent, var(--accent)); }
+.task-warning { margin: 8px 0 0; font-size: 12px; }
 .task-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .task-add select { flex: 1 1 135px; }
 .task-details { padding: 15px 17px; border: 1px solid var(--line); border-radius: 14px; background: #f7f8fc; }
@@ -228,5 +261,8 @@ h3, h4 { margin: 0; font-weight: 600; font-size: 14px; }
 .control input[aria-invalid=true] { border-color: #d45c63; }
 @container (max-width: 710px) {
   .zenless-settings.two-columns { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 450px) {
+  .row-chevron { display: none; }
 }
 </style>

@@ -1,25 +1,74 @@
 use super::{
-    click, compact, exact, label_value, number, point, selected_fraction, stable,
-    unique_label_value, Control, Line, Point,
+    click, compact, exact, label_value, number, point, selected_fraction,
+    selection_protection_matches, stable, unique_label_value, Control, EchoIdentity, Failure, Line,
+    Point, RunResult, ECHO_NAME, MAIN_STAT, PRIMARY,
 };
 
-fn cost(text: &[Line], limit: u8) -> Option<u32> {
-    if exact(text, &["已锁定", "装备中", "已装备", "已弃置"]) {
+fn identities(text: &[Line], count: usize) -> Option<Vec<EchoIdentity>> {
+    let mut rows: Vec<_> = text
+        .iter()
+        .filter_map(|line| {
+            let content = compact(line);
+            let (label, value) = content.split_once([':', '：'])?;
+            (ECHO_NAME.contains(&label) || MAIN_STAT.contains(&label))
+                .then(|| (line, ECHO_NAME.contains(&label), value.to_owned()))
+        })
+        .collect();
+    if rows.len() != 2 * count
+        || rows
+            .iter()
+            .any(|(line, _, _)| !line.x.is_finite() || !line.y.is_finite())
+    {
+        return None;
+    }
+    rows.sort_by(|(a, _, _), (b, _, _)| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+    let mut echoes = Vec::with_capacity(count);
+    for pair in rows.as_chunks::<2>().0 {
+        let [(name_row, true, name), (stat_row, false, primary)] = pair else {
+            return None;
+        };
+        if name_row.x == stat_row.x && name_row.y == stat_row.y
+            || name.is_empty()
+            || !PRIMARY.contains(&primary.as_str())
+        {
+            return None;
+        }
+        echoes.push(EchoIdentity {
+            name: name.clone(),
+            primary: primary.clone(),
+        });
+    }
+    echoes.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    // With the same visible name, the result cannot be assigned to the original object.
+    if echoes.windows(2).any(|pair| pair[0].name == pair[1].name) {
+        return None;
+    }
+    Some(echoes)
+}
+
+fn selected(text: &[Line], limit: u8) -> Option<Vec<EchoIdentity>> {
+    if !selection_protection_matches(text, "未弃置") {
         return None;
     }
     let count = selected_fraction(text, &["已选"], "10")?;
-    let unlocked = label_value(text, &["已选锁定数"]).as_deref() == Some("0");
-    let equipped = unique_label_value(text, &["已选装备数"]).ok()?;
     let consume = label_value(text, &["消耗", "消耗材料"])?;
     let quantity = consume
         .strip_prefix("调频仪")?
         .strip_prefix(['x', '×', '*'])?;
-    (count > 0
-        && count <= u32::from(limit)
-        && unlocked
-        && equipped.as_deref().is_none_or(|count| count == "0")
-        && number(quantity) == Some(count))
-    .then_some(count)
+    if count == 0
+        || count > u32::from(limit)
+        || number(quantity) != Some(count)
+        || ![
+            &["已选锁定数"][..],
+            &["已选装备数"],
+            &["已选弃置数", "已选弃置数量"],
+        ]
+        .into_iter()
+        .all(|labels| label_value(text, labels).as_deref() == Some("0"))
+    {
+        return None;
+    }
+    identities(text, count as usize)
 }
 
 fn page(text: &[Line]) -> bool {
@@ -38,22 +87,27 @@ fn target_matches(text: &[Line], target: &str) -> bool {
     target_label(text).ok().flatten().as_deref() == Some(target)
 }
 
-fn receipt(text: &[Line], count: u32, target: &str) -> bool {
-    if !exact(text, &["获得声骸", "重构成功"]) {
-        return false;
-    }
-    let Ok(total) = unique_label_value(text, &["重构成功数量", "已重构数量", "获得声骸数量"])
-    else {
-        return false;
-    };
-    if total
-        .as_ref()
-        .is_some_and(|total| number(total.trim_end_matches('个')) != Some(count))
+fn receipt(text: &[Line], echoes: &[EchoIdentity], target: &str) -> Option<Vec<EchoIdentity>> {
+    if !exact(text, &["获得声骸", "重构成功"])
+        || exact(text, &["确认数据重构", "数据重构确认"])
+        || target_label(text)
+            .ok()?
+            .is_some_and(|shown| shown != target)
     {
-        return false;
+        return None;
     }
-    let stat_rows = text.iter().filter(|line| compact(line) == target).count();
-    stat_rows == count as usize || (total.is_some() && target_matches(text, target))
+    let total = label_value(text, &["重构成功数量", "已重构数量", "获得声骸数量"])?;
+    let total = number(total.trim_end_matches('个'))? as usize;
+    if total == 0 || total > echoes.len() {
+        return None;
+    }
+    let result = identities(text, total)?;
+    result
+        .iter()
+        .all(|entry| {
+            entry.primary == target && echoes.iter().any(|before| before.name == entry.name)
+        })
+        .then_some(result)
 }
 
 fn select_target(
@@ -61,7 +115,7 @@ fn select_target(
     ms: u64,
     opening: Option<Point>,
     target: &str,
-    count: u32,
+    echoes: &[EchoIdentity],
     limit: u8,
 ) -> Result<Option<Point>, String> {
     click(io, opening, "选择主音属性")?;
@@ -73,7 +127,7 @@ fn select_target(
     click(io, option, "目标主音属性")?;
     io.wait(ms)?;
     let committed = |text: &[Line]| {
-        (page(text) && cost(text, limit) == Some(count) && target_matches(text, target))
+        (page(text) && selected(text, limit)?.as_slice() == echoes && target_matches(text, target))
             .then_some(((), Some(point(text, &["数据重构"])?)))
     };
     let (direct, button) = stable(
@@ -96,8 +150,8 @@ fn select_target(
     stable(io, ms, "已应用的目标主属性与原材料预览", committed).map(|(_, button)| button)
 }
 
-pub(super) fn run(io: &impl Control, ms: u64, target: &str, limit: u8) -> Result<String, String> {
-    let ((count, ready), mut action) = stable(
+pub(super) fn run(io: &impl Control, ms: u64, target: &str, limit: u8) -> RunResult<String> {
+    let ((echoes, ready), mut action) = stable(
         io,
         ms,
         "主音重构页、所选声骸、调频仪消耗和主属性入口",
@@ -105,46 +159,77 @@ pub(super) fn run(io: &impl Control, ms: u64, target: &str, limit: u8) -> Result
             if !page(text) {
                 return None;
             }
-            let count = cost(text, limit)?;
-            let selected = target_label(text).ok()?;
-            let ready = selected.as_deref() == Some(target);
+            let echoes = selected(text, limit)?;
+            let ready = target_label(text).ok()?.as_deref() == Some(target);
+            if echoes.iter().any(|echo| echo.primary == target) {
+                return Some(((echoes, ready), None));
+            }
             let button = if ready {
                 point(text, &["数据重构"])
             } else {
                 point(text, &["选择主音属性", "选择主属性"])
             }?;
-            Some(((count, ready), Some(button)))
+            Some(((echoes, ready), Some(button)))
         },
     )?;
+    let count = echoes.len();
+    let already_matches = echoes.iter().filter(|echo| echo.primary == target).count();
+    if already_matches == count {
+        return Ok(format!(
+            "已核实 {count} 个声骸的主属性均为{target}，无需重构"
+        ));
+    }
+    if already_matches > 0 {
+        return Err(format!(
+            "选中的 {count} 个声骸中有 {already_matches} 个已达标，请移除后再重构"
+        )
+        .into());
+    }
     if !ready {
-        action = select_target(io, ms, action, target, count, limit)?;
+        action = select_target(io, ms, action, target, &echoes, limit)?;
     }
     io.progress(&format!(
         "核对 {count} 个未锁定声骸，目标主属性为{target}，消耗 {count} 个调频仪"
     ));
-    click(io, action, "数据重构")?;
-    io.wait(ms)?;
-    let confirmed = |text: &[Line]| receipt(text, count, target).then_some(((), None));
-    let uncertain = |error| format!("主属性重构结果待核对，{error}");
-    let (complete, confirm) = stable(
+    let uncertain = |error| {
+        Failure::unknown(format!(
+            "主属性重构结果待核对，已确认 0/{count} 个，{error}"
+        ))
+    };
+    click(io, action, "数据重构").map_err(uncertain)?;
+    io.wait(ms).map_err(uncertain)?;
+    let confirmed = |text: &[Line]| receipt(text, &echoes, target).map(|result| (result, None));
+    let (result, confirm) = stable(
         io,
         ms,
         "重构回执或原数量、属性与费用的确认",
         |text| {
-            if confirmed(text).is_some() {
-                return Some((true, None));
+            if let Some((result, _)) = confirmed(text) {
+                return Some((Some(result), None));
             }
             (exact(text, &["确认数据重构", "数据重构确认"])
-                && cost(text, limit) == Some(count)
+                && !exact(text, &["获得声骸", "重构成功"])
+                && selected(text, limit)? == echoes
                 && target_matches(text, target))
-            .then_some((false, Some(point(text, &["确认"])?)))
+            .then_some((None, Some(point(text, &["确认"])?)))
         },
     )
     .map_err(uncertain)?;
-    if !complete {
-        click(io, confirm, "确认数据重构")?;
-        io.wait(ms)?;
-        stable(io, ms, "重构数量与所得主属性", confirmed).map_err(uncertain)?;
+    let verified = match result {
+        Some(result) => result,
+        None => {
+            click(io, confirm, "确认数据重构").map_err(uncertain)?;
+            io.wait(ms).map_err(uncertain)?;
+            stable(io, ms, "重构数量与逐件所得主属性", confirmed)
+                .map_err(uncertain)?
+                .0
+        }
+    };
+    if verified.len() != count {
+        return Err(Failure::unknown(format!(
+            "主属性重构结果待核对，已确认 {}/{count} 个为{target}",
+            verified.len()
+        )));
     }
-    Ok(format!("提交 {count} 个声骸，已核对主属性为{target}"))
+    Ok(format!("已确认重构 {count} 个声骸，已核对主属性为{target}"))
 }

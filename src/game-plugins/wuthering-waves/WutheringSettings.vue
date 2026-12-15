@@ -127,9 +127,10 @@ export function validWutheringConfig(config: Profile['config'], plugin: Plugin) 
 
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
-import { ArrowDown, ArrowUp, ChevronRight, Copy, Eye, Gamepad2, Gift, GripVertical, Monitor, Plus, ToggleLeft, ToggleRight, Trash2, X } from '@lucide/vue'
-import TaskPicker from '../../plugins/TaskPicker.vue'
-import { notes } from './notes'
+import { ArrowDown, ArrowUp, ChevronRight, Copy, Gamepad2, GripVertical, Plus, ToggleLeft, ToggleRight, Trash2, X } from '@lucide/vue'
+import GoalPicker from './GoalPicker.vue'
+import { goals, goalCategories, goalName, goalCategory } from './goals'
+import { goalSummary } from './notes'
 import { moveTo, useSortable } from '../../plugins/sortable'
 
 const props = defineProps<{ plugin: Plugin; embedded?: boolean; workspace?: WutheringWorkspace }>()
@@ -147,10 +148,11 @@ const config = defineModel<Profile['config']>('config', { required: true })
 const v1 = computed(() => config.value.flowVersion === 1)
 const rows = computed(() => taskRows(config.value.tasks).map(row => resolvedRow(row, props.plugin)))
 const activeCount = computed(() => rows.value.filter(row => row.enabled !== false).length)
-const taskTypes = computed(() => new Map(props.plugin.tasks.map(task => [task.id, task])))
-const addableTasks = computed(() => props.plugin.tasks.filter(task => v1.value ? isFunctionalTask(task) : task.id !== wastesTaskId))
-const categories = computed(() => [...new Set(addableTasks.value.map(task => task.category))])
-const pickerTasks = computed(() => addableTasks.value.filter(task => task.id !== 'multi-account-daily'))
+const addableTasks = computed(() => props.plugin.tasks.filter(isFunctionalTask).map(task => ({
+  ...task, name: goalName(task.id), category: goalCategory(task.id),
+})))
+const categories = computed(() => goalCategories.filter(name => addableTasks.value.some(task => task.category === name)))
+const taskTypes = computed(() => new Map(addableTasks.value.map(task => [task.id, task])))
 const typeToAdd = ref('')
 watch(addableTasks, tasks => {
   if (!tasks.some(task => task.id === typeToAdd.value)) typeToAdd.value = tasks[0]?.id ?? ''
@@ -172,12 +174,6 @@ const bindingSlots = computed(() => {
 const selectedIssue = computed(() => selected.value &&
   (bindingIssue(selected.value, config.value) || optionIssue(selected.value.taskId, selected.value.params)))
 const taskList = ref<HTMLDivElement>()
-const taskSymbols = new Map([
-  ['probe-window', { icon: Monitor, color: '#356dc3', summary: '窗口与画面' }],
-  ['inspect-daily', { icon: Eye, color: '#187862', summary: '读取活跃度' }],
-  ['review-rewards', { icon: Eye, color: '#187862', summary: '核对结果' }],
-  ['claim-daily', { icon: Gift, color: '#a94e13', summary: '仅已达成' }],
-])
 const {
   source: dragged, target: dropTarget, start: startDrag, over: dragOver, drop: dropTask, finish: finishDrag,
 } = useSortable((source, target) => {
@@ -263,6 +259,7 @@ function setBinding(slot: TeamSlot, event: Event) {
 }
 
 function showParam(task: PluginTask, key: string) {
+  if (key === 'autoNavigate' || key === 'sampleIntervalMs') return false
   if (key === 'combat' || key === 'firstCombat' || key === 'secondCombat' || key === 'rotation') return false
   return !(key === 'useLiberation' && selectedBinding.value.combat && isRecord(task.defaults.combat))
 }
@@ -322,7 +319,7 @@ function patchTask(options: Record<string, unknown>) {
     <section class="task-settings" :aria-labelledby="uid + '-task'">
       <slot name="heading"/>
       <header class="flex task-heading">
-        <h3 :id="uid + '-task'">执行顺序</h3>
+        <h3 :id="uid + '-task'">任务顺序</h3>
         <small v-if="!embedded && activeCount !== rows.length">{{ activeCount }} / {{ rows.length }} 项启用</small>
         <small v-else>{{ rows.length }} 项</small>
       </header>
@@ -342,15 +339,15 @@ function patchTask(options: Record<string, unknown>) {
             </button>
             <button class="task-select" type="button" data-testid="task-select" :aria-pressed="parametersOpen && selected?.id === row.id"
               @click="selectTask(row.id)">
-              <span class="task-symbol" :style="{ '--symbol': taskSymbols.get(row.taskId)?.color }">
-                <component :is="taskSymbols.get(row.taskId)?.icon ?? Gamepad2" :size="17"/>
+              <span class="task-symbol">
+                <component :is="goals[row.taskId]?.icon ?? Gamepad2" :size="17"/>
               </span>
               <span class="task-text" :class="{ 'embedded-task-text': embedded }">
                 <strong>{{ taskTypes.get(row.taskId)?.name ?? row.taskId }}</strong>
                 <small v-if="bindingIssue(row, config)" class="failed">需选择两队</small>
                 <small v-else-if="!validParams(row, plugin)" class="failed">参数无效</small>
                 <small v-else-if="!embedded && row.enabled === false">已禁用</small>
-                <small v-else class="task-summary">{{ taskSymbols.get(row.taskId)?.summary ?? taskTypes.get(row.taskId)?.category }}</small>
+                <small v-else class="task-summary">{{ goalSummary(row.taskId, row.params) || goalCategory(row.taskId) }}</small>
               </span>
               <ChevronRight class="row-chevron" :size="15"/>
             </button>
@@ -376,7 +373,7 @@ function patchTask(options: Record<string, unknown>) {
       <p v-if="!rows.length" class="task-empty muted">{{ embedded ? '可按需添加此账号的附加任务。' : '添加至少一项任务后即可保存。' }}</p>
       <p v-else-if="!embedded && !activeCount" class="task-warning failed" role="status">至少启用一项任务后即可保存。</p>
       <div class="task-add">
-        <TaskPicker v-if="!embedded" :notes="notes" :game-name="plugin.name" :tasks="pickerTasks" :full="rows.length >= maxTasks" @add="addTask"/>
+        <GoalPicker v-if="!embedded" :game-name="plugin.name" :tasks="addableTasks" :full="rows.length >= maxTasks" @add="addTask"/>
         <select v-model="typeToAdd" data-testid="task-type-to-add" aria-label="选择要添加的任务"
           :disabled="rows.length >= maxTasks">
           <optgroup v-for="category in categories" :key="category" :label="category ?? plugin.name">
@@ -396,39 +393,7 @@ function patchTask(options: Record<string, unknown>) {
           <button class="icon-btn" type="button" aria-label="收起任务参数" data-testid="task-parameters-close"
             @click="parametersOpen = false"><X :size="16"/></button>
         </header>
-        <p>{{ selectedType.description }}</p>
-        <template v-if="selected.taskId === 'probe-window'">
-          <label class="check-control switch-control">
-            <input type="checkbox" role="switch" data-testid="field-requireDailyPage" :checked="selected.params.requireDailyPage === true"
-              @change="setParam('requireDailyPage', $event)">
-            要求当前显示活跃度页
-          </label>
-          <small>开启后，请先打开索拉指南的活跃度页。</small>
-        </template>
-        <div v-else-if="selected.taskId === 'inspect-daily' || selected.taskId === 'review-rewards'" class="task-parameters">
-          <label class="control">两次识别间隔（毫秒）
-            <input type="number" :min="minInterval" :max="maxInterval" step="1" required
-              data-testid="field-sampleIntervalMs" :value="selected.params.sampleIntervalMs"
-              :aria-invalid="!validNumber(selected.params.sampleIntervalMs, minInterval, maxInterval)"
-              @input="setParam('sampleIntervalMs', $event)">
-            <small>300–3000 毫秒</small>
-          </label>
-          <label v-if="selected.taskId === 'inspect-daily'" class="control">最低活跃度
-            <input type="number" min="0" :max="maxScore" step="1" required
-              data-testid="field-minimumScore" :value="selected.params.minimumScore"
-              :aria-invalid="!validNumber(selected.params.minimumScore, 0, maxScore)"
-              @input="setParam('minimumScore', $event)">
-            <small>0–999，填 0 时只读取数值</small>
-          </label>
-          <div v-else class="review-option">
-            <label class="check-control switch-control">
-              <input type="checkbox" role="switch" data-testid="field-requireExplicitStatus" :checked="selected.params.requireExplicitStatus === true"
-                @change="setParam('requireExplicitStatus', $event)">
-              仅接受明确的领取状态
-            </label>
-            <small>开启后，只有明确识别出已领取或可领取才确认结果。画面全部为「前往」时无法确认。</small>
-          </div>
-        </div>
+        <p v-if="['claim-all-mail', 'claim-battle-pass', 'claim-monthly-card'].includes(selected.taskId)">{{ goals[selected.taskId].summary }}</p>
         <template v-else>
           <div class="task-parameters" :class="{ 'reward-options': selected.taskId === 'claim-daily' }">
             <template v-for="(initial, key) in selectedType.defaults" :key="key">
@@ -439,6 +404,12 @@ function patchTask(options: Record<string, unknown>) {
                   <input type="checkbox" :checked="selectedStats(selected.params[key]).includes(stat)" @change="toggleStat(stat)">{{ stat }}
                 </label>
               </fieldset>
+              <label v-else-if="key === 'guideIndex' && ['tacet', 'forgery'].includes(selected.taskId)" class="control">
+                {{ selected.taskId === 'tacet' ? '无音区目标' : '凝素领域目标' }}
+                <select data-testid="field-guideIndex" :value="selected.params.guideIndex" @change="assign('guideIndex', Number(($event.target as HTMLSelectElement).value))">
+                  <option v-for="n in 30" :key="n" :value="n">指南第 {{ n }} 项</option>
+                </select>
+              </label>
               <label v-else-if="typeof initial === 'boolean'" class="check-control switch-control">
                 <input type="checkbox" role="switch" :data-testid="'field-' + key" :checked="selected.params[key] === true"
                   @change="setParam(key, $event)">

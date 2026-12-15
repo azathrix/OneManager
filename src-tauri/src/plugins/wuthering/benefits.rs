@@ -169,6 +169,16 @@ const PASS: ClaimPage<'static> = ClaimPage {
 };
 
 impl Benefits {
+    pub(super) fn can_start_from(&self, screens: &Frames) -> bool {
+        match self {
+            Self::ClaimMail { .. } | Self::ClaimAllMail { .. } => {
+                terminal(screens) || claim_title(screens, &MAIL)
+            }
+            Self::ClaimBattlePass { .. } => terminal(screens) || claim_title(screens, &PASS),
+            Self::ClaimMonthlyCard { .. } | Self::UseDailyEchoBox { .. } => false,
+        }
+    }
+
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::ClaimMail { .. } => "领取指定邮件附件",

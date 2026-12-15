@@ -11,7 +11,8 @@ import { moveTo, useSortable } from '../../plugins/sortable'
 import WutheringCombat from './WutheringCombat.vue'
 import WutheringOptions from './WutheringOptions.vue'
 import { assistOptions, bindTeams, equalConfig, initialWorkspace, isFunctionalTask, newParams, residentParams, supportsWorkspace, workspaceIssue, type WutheringWorkspace } from './wutheringWorkspace'
-import { functionalPresets, wutheringPresets } from './wutheringPresets'
+import { functionalPresets as presets } from './wutheringPresets'
+import { goalName } from './goals'
 
 const props = defineProps<DetailProps>()
 const gameId = computed(() => props.plugin.gameId)
@@ -102,7 +103,7 @@ function requestWorkspaceSave() {
     resetWorkspace()
     if (wasDirty && draft.value) {
       draft.value.config = bindTeams(draft.value.config, savedWorkspace.value.library)
-      if (storedProfile.value) original.value = cloneProfile(storedProfile.value)
+      if (storedProfile.value) original.value = editableProfile(storedProfile.value)
     } else if (storedProfile.value) edit(storedProfile.value, true)
     status.value = '插件配置已保存'
     closeDialog()
@@ -134,19 +135,38 @@ function requestResident() {
     }),
   })
 }
-const legacyRows = computed(() => {
-  const config = draft.value?.config
-  if (!enhanced.value || !config || config.flowVersion || !Array.isArray(config.tasks)) return []
-  return config.tasks.filter(row => plugin.value?.tasks.some(task => task.id === row.taskId && isFunctionalTask(task)))
+// Editing is a projection. Keep the saved snapshot (and its existing schedule)
+// intact until the user confirms replacing it or saves a separate copy.
+function needsConversion(profile: Profile) {
+  return profile.config.flowVersion !== 1 || (Array.isArray(profile.config.tasks) &&
+    profile.config.tasks.some(row => row.taskId === 'claim-daily' && row.params.autoNavigate === false))
+}
+const legacy = computed(() => storedProfile.value && needsConversion(storedProfile.value) ? storedProfile.value : undefined)
+function editableProfile(profile: Profile) {
+  const view = cloneProfile(profile)
+  if (!needsConversion(view) || !Array.isArray(view.config.tasks)) return view
+  const allowed = new Set(plugin.value.tasks.filter(isFunctionalTask).map(task => task.id))
+  const tasks = view.config.tasks.filter(row => allowed.has(row.taskId))
+  for (const row of tasks) {
+    if (row.taskId === 'claim-daily') row.params.autoNavigate = true
+  }
+  view.config = { ...view.config, flowVersion: 1, tasks }
+  return view
+}
+const previousSteps = computed(() => {
+  const rows = legacy.value?.config.tasks
+  if (!Array.isArray(rows)) return []
+  return rows.map(row => (plugin.value.tasks.find(task => task.id === row.taskId)?.name ?? row.taskId)
+    + (row.enabled === false ? '（已禁用）' : ''))
 })
 function simplify() {
-  if (!draft.value || dirty.value || !legacyRows.value.length) return
-  const name = availableName(draft.value.name + ' · 精简')
-  const rows = JSON.parse(JSON.stringify(legacyRows.value))
-  const labels = legacyRows.value.map(row => plugin.value?.tasks.find(task => task.id === row.taskId)?.name)
-  void ask({ heading: '从旧表创建功能任务表？',
-    message: '保留 ' + labels.join('、') + '。窗口检查、返回与领奖核对交给插件处理，常驻辅助与账号步骤不复制。原表和定时安排不变。',
-    label: '创建副本', action: () => { closeDialog(); makeDraft(name, rows, false) },
+  if (!draft.value || dirty.value || !legacy.value) return
+  const copy = cloneProfile(draft.value)
+  copy.id = ''
+  copy.name = availableName(copy.name + ' · 精简')
+  void ask({ heading: '创建目标任务表副本？',
+    message: '只复制当前显示的目标。原表和定时安排保持不变。',
+    label: '创建副本', action: () => { closeDialog(); edit(copy) },
   })
 }
 
@@ -188,10 +208,9 @@ const pending = ref<{
   action: () => void | Promise<void>
 }>()
 const presetsOpen = ref(false)
-const presets = computed(() => enhanced.value ? functionalPresets : wutheringPresets)
 const presetId = ref('')
 const presetReviewed = ref(false)
-const preset = computed(() => presets.value.find(entry => entry.id === presetId.value) ?? presets.value[0])
+const preset = computed(() => presets.find(entry => entry.id === presetId.value) ?? presets[0])
 const presetTasks = computed(() => preset.value?.tasks.flatMap(id => plugin.value?.tasks.find(task => task.id === id) ?? []) ?? [])
 
 function getDetectedPath(entry?: Plugin) {
@@ -203,8 +222,8 @@ function cloneProfile(profile: Profile): Profile {
 }
 
 function edit(profile?: Profile, keepSelection = false) {
-  original.value = profile?.id ? cloneProfile(profile) : undefined
-  draft.value = profile && cloneProfile(profile)
+  draft.value = profile && editableProfile(profile)
+  original.value = draft.value?.id ? cloneProfile(draft.value) : undefined
   if (!keepSelection) editorKey.value++
   requestError.value = ''
   status.value = ''
@@ -286,13 +305,13 @@ function selectProfile(profile: Profile) {
   if (profile.id !== draft.value?.id) leaveDraft(() => edit(profile))
 }
 
-function makeDraft(name: string, tasks: { id: string; params: Record<string, unknown> }[], useDefaults = true) {
+function makeDraft(name: string, tasks: { id: string; params: Record<string, unknown> }[]) {
   const entry = plugin.value
   if (!entry) return
   edit({
     id: '', gameId: entry.gameId, name, taskId: entry.taskId,
     config: { gamePath: savedPath.value, tasks, ...(enhanced.value ? { flowVersion: 1,
-      teamBindings: Object.fromEntries(tasks.filter(row => useDefaults && row.params.combat && savedWorkspace.value.defaultTeamId)
+      teamBindings: Object.fromEntries(tasks.filter(row => row.params.combat && savedWorkspace.value.defaultTeamId)
         .map(row => [row.id, { combat: savedWorkspace.value.defaultTeamId }])) } : {}) },
   })
 }
@@ -385,13 +404,16 @@ function requestSave() {
   if (enhanced.value) profile.config = bindTeams(profile.config, savedWorkspace.value.library)
   profile.name = profile.name.trim()
   const groups = scheduledReferences.value
-  if (!groups.length) {
+  if (!groups.length && !legacy.value) {
     void persist(profile, [])
     return
   }
   void ask({
-    heading: '确认修改定时使用的任务表',
-    message: `${formatGroups(groups)}已开启定时。后续运行会使用新任务表设置。`,
+    heading: legacy.value ? '改用目标任务表？' : '确认修改定时使用的任务表',
+    message: [
+      legacy.value ? '保存后只执行下列目标，自动处理导航与收尾。原表的独立检查、限时辅助及账号操作将移除。要保留旧表，请返回后创建副本。原执行顺序为 ' + previousSteps.value.join(' → ') + '。' : '',
+      groups.length ? formatGroups(groups) + '已开启定时。后续运行会使用新任务表设置。' : '',
+    ].join(''),
     label: '确认并保存',
     profile,
     action: () => persist(profile, groups.map(group => group.id)),
@@ -530,9 +552,12 @@ watch(() => dirty.value || pathDirty.value || workspaceDirty.value, value => pro
         </TransitionGroup>
 
         <p v-if="workspaceDirty" class="update-plugin">先保存或取消其他页的插件配置，任务表将使用已保存的方案。</p>
-        <div v-if="legacyRows.length" class="update-plugin">
-          <span>此表保留旧版步骤。可创建一张只包含功能任务的新表，原表不变。</span>
-          <button class="btn outline" data-testid="simplify-profile" :disabled="dirty || busy || disabled" @click="simplify">精简为新表</button>
+        <div v-if="legacy" class="update-plugin">
+          <details data-testid="legacy-execution">
+            <summary>保存前按原表运行 · 查看原执行步骤</summary>
+            <p>{{ previousSteps.join(' → ') }}</p>
+          </details>
+          <button class="btn outline" data-testid="simplify-profile" :disabled="dirty || busy || disabled" @click="simplify">另存为新表</button>
         </div>
         <form v-if="draft" class="profile-form" @submit.prevent="requestSave">
           <fieldset :disabled="busy || disabled">
@@ -544,7 +569,7 @@ watch(() => dirty.value || pathDirty.value || workspaceDirty.value, value => pro
                     <input v-model="draft.name" type="text" data-testid="profile-name" placeholder="任务表名称"
                       :aria-invalid="!!nameError" :aria-describedby="nameError ? 'profile-name-error' : undefined" required>
                   </label>
-                  <button v-if="storedProfile" class="btn text-button" type="button" data-testid="profile-copy"
+                  <button v-if="storedProfile && !legacy" class="btn text-button" type="button" data-testid="profile-copy"
                     :disabled="dirty" @click="copyProfile"><Copy :size="15"/>复制</button>
                   <button v-if="storedProfile" class="btn text-button delete-profile" type="button" data-testid="profile-delete"
                     :disabled="Boolean(references.length)" @click="requestDelete"><Trash2 :size="15"/>删除</button>
@@ -561,11 +586,11 @@ watch(() => dirty.value || pathDirty.value || workspaceDirty.value, value => pro
                     {{ dirty ? '有未保存的更改' : status || '已保存' }}
                   </span>
                   <button v-if="storedProfile && !dirty" class="btn primary" type="button" data-testid="run-profile"
-                    :disabled="!valid || pathDirty || workspaceDirty" :title="pathDirty ? '请先保存或取消启动设置更改' : '只运行本表一次，不改变定时安排'"
-                    @click="api.runProfile(storedProfile)"><Play :size="15"/>运行此表</button>
+                    :disabled="(legacy ? !validWutheringConfig(legacy.config, plugin) : !valid) || pathDirty || workspaceDirty" :title="pathDirty ? '请先保存或取消启动设置更改' : '只运行本表一次，不改变定时安排'"
+                    @click="api.runProfile(storedProfile)"><Play :size="15"/>{{ legacy ? '运行原表' : '运行此表' }}</button>
                   <button v-if="dirty" class="btn outline" type="button" data-testid="profile-cancel" @click="cancelEdit">取消</button>
-                  <button class="btn" :class="dirty ? 'primary' : 'outline'" type="submit" data-testid="profile-save" :disabled="!valid || !dirty || workspaceDirty">
-                    <Check :size="16"/>保存任务表
+                  <button class="btn" :class="dirty ? 'primary' : 'outline'" type="submit" data-testid="profile-save" :disabled="!valid || (!dirty && !legacy) || workspaceDirty">
+                    <Check :size="16"/>{{ legacy ? '转换并保存' : '保存任务表' }}
                   </button>
                 </footer>
               </template>
@@ -676,13 +701,8 @@ watch(() => dirty.value || pathDirty.value || workspaceDirty.value, value => pro
             @click="selectPreset(entry.id)">{{ entry.name }}</button>
         </div>
         <ol class="preset-tasks">
-          <li v-for="(task,index) in presetTasks" :key="index">{{ task.name }}</li>
+          <li v-for="(task,index) in presetTasks" :key="index">{{ goalName(task.id) }}</li>
         </ol>
-        <dl class="preset-notes">
-          <dt>起始页面</dt><dd>{{ preset.page }}</dd>
-          <dt>操作与消耗</dt><dd>{{ preset.effects }}</dd>
-          <dt>注意事项</dt><dd>{{ preset.limits }}</dd>
-        </dl>
         <label v-if="preset.review" class="preset-review">
           <input v-model="presetReviewed" type="checkbox" data-testid="preset-review">{{ preset.review }}
         </label>
@@ -786,9 +806,6 @@ dialog p { overflow-wrap: anywhere; line-height: 1.65; }
 .preset-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .preset-options button[aria-pressed=true] { background: #edf0ff; color: var(--plugin-accent); border-color: #d3d9ff; }
 .preset-tasks { margin-block: 12px; padding-inline-start: 20px; line-height: 1.7; }
-.preset-notes { display: grid; grid-template-columns: max-content 1fr; gap: 7px 12px; font-size: 13px; line-height: 1.6; }
-.preset-notes dt { font-weight: 600; }
-.preset-notes dd { margin: 0; }
 .preset-review { display: flex; align-items: center; gap: 7px; padding: 8px; border-radius: 7px; background: #f1f2ff; font-size: 13px; }
 .preset-review input { accent-color: var(--plugin-accent); }
 @container (max-width: 450px) {

@@ -11,10 +11,10 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.19",
-      "notes": "鸣潮独立提供游戏设置、任务表、常驻辅助和队伍战斗配置。更新插件时保留原有任务和方案。",
-      "sha256": "674e84deea4e4904e9d6ce72eeb0b7ba9092ad7a6bfe5b4e502efd1bba8960ce",
-      "uiSha256": "45831c55cc97eb340d298cf5be5bc520a50050fce9cf118aa4469a0fd18e2315",
+      "version": "0.3.21",
+      "notes": "新旧任务表统一按目标编排。可直接选择邮件领奖、刷无音区和凝素领域等任务。检查、导航与收尾由插件处理，旧表在确认保存前保持原执行方式。",
+      "sha256": "a9d2671648aa6ab4a217c2111dcff17d064f2e7d6942a4e1f4891f152b934239",
+      "uiSha256": "a299cd5fca6dcbfbdb355b2928d81cc84a691d48743fecffaf0f4fdc6c602f90",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

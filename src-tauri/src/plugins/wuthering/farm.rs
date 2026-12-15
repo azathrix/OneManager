@@ -1617,7 +1617,9 @@ impl Plan<'_> {
 mod tests {
     use super::super::{
         fixtures::Screens,
+        flows,
         tests::{line, live_layout},
+        Check,
     };
     use super::*;
 
@@ -1670,6 +1672,64 @@ mod tests {
     fn simulate_paid_exit(io: &Screens) {
         io.twice(paid_receipt(), false);
         io.twice(world_frame(), false);
+    }
+
+    #[test]
+    fn paid_material_handoff_waits_for_receipt_and_exit_before_opening_daily() {
+        let material = Check::Farm(Farm::Simulation {
+            material: "贝币".into(),
+            runs: 1,
+            waveplate_limit: 40,
+            until_daily: false,
+            approach_target: false,
+            combat: FarmCombat::default(),
+        });
+        let daily = Check::ClaimDaily {
+            sample_interval_ms: 700,
+            auto_navigate: true,
+            claim_goals: true,
+            claim_milestones: true,
+        };
+        for receipt in [false, true] {
+            let io = Screens::default();
+            io.twice(vec![line("模拟领域", 0.2, 0.2)], false);
+            setup_simulation(&io, 40);
+            if receipt {
+                simulate_paid_exit(&io);
+                io.twice(world_frame(), false);
+                io.twice(world_frame(), false);
+                io.twice(world_frame(), false);
+                io.twice(live_layout(), true);
+                io.twice(live_layout(), true);
+                io.twice(world_frame(), false);
+            }
+            let (status, report) = flows::execute_step(&io, &material, Some(&daily));
+            if receipt {
+                assert_eq!(status, StepStatus::Success, "{report}");
+                assert!(report.contains("已核实 1 轮，消耗 40/40"));
+                let (status, report) = flows::execute_step(&io, &daily, None);
+                assert_eq!(status, StepStatus::Skipped, "{report}");
+                assert!(io.actions.borrow().ends_with(&[
+                    "click 0.36 0.84".into(),
+                    "key 113".into(),
+                    "key 27".into()
+                ]));
+            } else {
+                assert_eq!(status, StepStatus::Unknown, "{report}");
+                assert_eq!(
+                    io.actions.borrow().last().map(String::as_str),
+                    Some("click 0.64 0.7")
+                );
+            }
+            assert_eq!(
+                io.actions
+                    .borrow()
+                    .iter()
+                    .filter(|a| *a == "click 0.64 0.7")
+                    .count(),
+                1,
+            );
+        }
     }
 
     #[test]

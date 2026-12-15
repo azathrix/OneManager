@@ -170,6 +170,14 @@ pub(super) fn confirmed_ready(a: &[Line], b: &[Line]) -> Option<ReadyPage> {
     }
 }
 
+pub(super) fn can_navigate_guide(a: &[Line], b: &[Line]) -> bool {
+    daily_page(a) && daily_page(b)
+        || matches!(
+            matching_page((a, [false; 5]), (b, [false; 5])),
+            Page::Guide(_)
+        )
+}
+
 fn pair(io: &impl Control, ms: u64) -> Result<Views, String> {
     let first = io.daily()?;
     io.wait(ms)?;

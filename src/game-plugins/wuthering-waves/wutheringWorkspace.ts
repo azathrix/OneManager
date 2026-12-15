@@ -1,14 +1,14 @@
 import type { Plugin, PluginTask, Profile } from '../../model'
 import { initialLibrary, libraryIssue, teamCombat, type CombatLibrary } from './combatLibrary'
 import { validField } from './wutheringFields'
+import { goals } from './goals'
 
 export function supportsWorkspace(plugin?: Plugin) {
   return plugin?.gameId === 'wuthering-waves' && plugin.tasks.some(task => task.id === 'whimpering-wastes')
 }
 
 export function isFunctionalTask(task: PluginTask) {
-  return !['probe-window', 'inspect-daily', 'review-rewards', 'return-world', 'multi-account-daily'].includes(task.id)
-    && task.category !== '持续辅助'
+  return Object.hasOwn(goals, task.id)
 }
 
 export const assistOptions = [
@@ -68,7 +68,7 @@ export function residentParams(plugin: Plugin, data: WutheringWorkspace) {
 export function newParams(task: PluginTask, data: WutheringWorkspace) {
   const params = { ...task.defaults }
   if ('sampleIntervalMs' in params) params.sampleIntervalMs = data.sampleIntervalMs
-  if (task.id === 'claim-daily') Object.assign(params, { claimGoals: data.claimGoals, claimMilestones: data.claimMilestones })
+  if (task.id === 'claim-daily') Object.assign(params, { autoNavigate: true, claimGoals: data.claimGoals, claimMilestones: data.claimMilestones })
   if (params.combat && data.defaultTeamId) params.combat = teamCombat(data.library, data.defaultTeamId)
   return params
 }

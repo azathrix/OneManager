@@ -568,7 +568,61 @@ fn stable_action(previous: &State, current: &State) -> Option<(Route, Option<Poi
     (*old == *new && stable_location).then_some((*new, *after))
 }
 
-fn return_path(lines: &[Line]) -> Result<State, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Menu {
+    Guide,
+    Benefit,
+    Terminal,
+}
+
+fn return_menu(lines: &[Line], flow: bool) -> Option<Menu> {
+    let guide_title = select_label(lines, &["索拉指南", "索拉指引"], 0.02..0.39, 0.02..0.18);
+    let guide_section = has(
+        lines,
+        &[
+            "活跃度",
+            "周期挑战",
+            "残象探寻",
+            "养成指南",
+            "周常乐园",
+            "无音区",
+            "凝素领域",
+            "模拟领域",
+        ],
+    ) || flow
+        && has(
+            lines,
+            &[
+                "素材获取",
+                "资源获取",
+                "强化资源",
+                "周度游历",
+                "培养目标",
+                "梦魇祓除",
+            ],
+        );
+    if (!flow || !play_hud(lines)) && (daily_page(lines) || guide_title.is_some() && guide_section)
+    {
+        return Some(Menu::Guide);
+    }
+    if super::benefits::can_close(lines) {
+        return Some(
+            if select_label(lines, &["终端", "菜单"], 0.02..0.44, 0.02..0.23).is_some() {
+                Menu::Terminal
+            } else {
+                Menu::Benefit
+            },
+        );
+    }
+    None
+}
+
+pub(super) fn flow_menu(first: &[Line], second: &[Line]) -> Option<Menu> {
+    let menu = return_menu(first, true)?;
+    (return_menu(second, true) == Some(menu)).then_some(menu)
+}
+
+fn return_path(lines: &[Line], flow: bool) -> Result<State, String> {
     if modal_buttons(lines)
         || has(
             lines,
@@ -613,35 +667,16 @@ fn return_path(lines: &[Line]) -> Result<State, String> {
             return Ok(State::Action(Route::LeaveChallenge, Some(point(exit))));
         }
     }
-    let known_guide = select_label(lines, &["索拉指南", "索拉指引"], 0.02..0.39, 0.02..0.18)
-        .is_some()
-        && has(
-            lines,
-            &[
-                "活跃度",
-                "周期挑战",
-                "残象探寻",
-                "养成指南",
-                "周常乐园",
-                "无音区",
-                "凝素领域",
-                "模拟领域",
-            ],
-        );
-    if daily_page(lines) || known_guide {
-        return Ok(State::Action(Route::BackFromGuide, None));
-    }
-    if super::benefits::can_close(lines) {
-        let route = if select_label(lines, &["终端", "菜单"], 0.02..0.44, 0.02..0.23).is_some()
-        {
-            Route::BackFromTerminal
-        } else {
-            Route::BackFromBenefit
+    if let Some(menu) = return_menu(lines, flow) {
+        let route = match menu {
+            Menu::Guide => Route::BackFromGuide,
+            Menu::Benefit => Route::BackFromBenefit,
+            Menu::Terminal => Route::BackFromTerminal,
         };
         return Ok(State::Action(route, None));
     }
     if play_hud(lines) {
-        if !no_unknown_center(lines, |_| false) {
+        if !no_unknown_center(lines, |_| false) || flow && flow_challenge_hud(lines) {
             return Ok(State::Restricted);
         }
         if let Some(suffix) = observed_uid(lines)? {
@@ -660,6 +695,36 @@ pub(super) fn restore_world(
     suffix: Option<&str>,
     seconds: u64,
 ) -> Result<(), String> {
+    restore(io, suffix, seconds, false)
+}
+
+pub(super) fn flow_challenge_hud(lines: &[Line]) -> bool {
+    has(
+        lines,
+        &[
+            "副本内",
+            "挑战中",
+            "挑战进度",
+            "继续挑战",
+            "再次挑战",
+            "挑战成功",
+            "退出挑战",
+            "领取挑战奖励",
+            "前往下半海域",
+        ],
+    )
+}
+
+pub(super) fn restore_flow_world(io: &impl Control, seconds: u64) -> Result<(), String> {
+    restore(io, None, seconds, true)
+}
+
+fn restore(
+    io: &impl Control,
+    suffix: Option<&str>,
+    seconds: u64,
+    flow: bool,
+) -> Result<(), String> {
     let started = Instant::now();
     let limit = Duration::from_secs(seconds);
     let interval = Duration::from_millis(INTERVAL_MS);
@@ -676,9 +741,12 @@ pub(super) fn restore_world(
         if restricted(&lines) {
             return Err("返回大世界时遇到登录、更新或交易提示，已停止".into());
         }
-        let current = return_path(&lines)?;
+        let current = return_path(&lines, flow)?;
         if matches!(current, State::Restricted) {
             return Err("返回大世界时遇到未核对的提示，已暂停后续任务".into());
+        }
+        if flow && matches!(current, State::Action(Route::LeaveChallenge, _)) {
+            return Err("当前仍在挑战结算，请在游戏中核对奖励和退出条件".into());
         }
         if started.elapsed() >= limit {
             break;
@@ -697,14 +765,23 @@ pub(super) fn restore_world(
                 left_challenge = true;
             }
             Some((Route::BackFromGuide, None)) if !closed_guide => {
+                if flow {
+                    io.preflight()?;
+                }
                 io.key(0x1b)?;
                 closed_guide = true;
             }
             Some((Route::BackFromBenefit, None)) if !closed_benefit => {
+                if flow {
+                    io.preflight()?;
+                }
                 io.key(0x1b)?;
                 closed_benefit = true;
             }
             Some((Route::BackFromTerminal, None)) if !closed_terminal => {
+                if flow {
+                    io.preflight()?;
+                }
                 io.key(0x1b)?;
                 closed_terminal = true;
             }

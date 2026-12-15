@@ -11,7 +11,12 @@ const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 const manifests = 'src-tauri/src/plugins/'
 const plugins = readdirSync(manifests).filter(file => file.endsWith('.json')).sort().map(file => readJson(manifests + file))
 const { version } = readJson('package.json')
-const previous = process.argv.includes('--reuse-plugins') ? readJson('registry/index.json') : null
+const pluginsOnly = process.argv.includes('--plugins-only')
+const previous = pluginsOnly || process.argv.includes('--reuse-plugins') ? readJson('registry/index.json') : null
+if (pluginsOnly && (previous.app?.id !== 'onemanager' || previous.app.version !== version ||
+    createHash('sha256').update(readFileSync('registry/onemanager-' + version + '.exe')).digest('hex') !== previous.app.sha256)) {
+  throw Error('现有管理器版本或摘要不匹配，无法单独更新插件')
+}
 const ui = new Map()
 mkdirSync('registry', { recursive: true })
 for (const plugin of plugins) {
@@ -38,7 +43,7 @@ for (const plugin of plugins) {
   execFileSync('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--release', '--locked',
     '--example', plugin.gameId], { stdio: 'inherit', env: { ...process.env, TAURI_CONFIG: JSON.stringify(config) } })
 }
-execFileSync(process.execPath, ['node_modules/@tauri-apps/cli/tauri.js', 'build', '--no-bundle', '--', '--locked'], { stdio: 'inherit' })
+if (!pluginsOnly) execFileSync(process.execPath, ['node_modules/@tauri-apps/cli/tauri.js', 'build', '--no-bundle', '--', '--locked'], { stdio: 'inherit' })
 
 function bundle(id, name, version, notes, path) {
   const bytes = readFileSync(release + path)
@@ -67,7 +72,7 @@ function pluginEntry({gameId: id, version, name, releaseNotes: notes}) {
 }
 const index = {
   protocol: 1,
-  app: bundle('onemanager', 'OneManager', version, '启动时先显示本地插件和上次目录，后台检查更新。首次加载显示进度，网络慢时仍可打开已安装的游戏。', 'onemanager.exe'),
+  app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '启动时先显示本地插件和上次目录，后台检查更新。首次加载显示进度，网络慢时仍可打开已安装的游戏。', 'onemanager.exe'),
   plugins: plugins.map(pluginEntry),
 }
 writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

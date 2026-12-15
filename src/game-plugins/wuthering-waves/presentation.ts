@@ -4,7 +4,7 @@ import { rotationActions, type RotationStep } from './combatLibrary'
 
 function parameters(config: Record<string, unknown>, plugin: Plugin) {
   return Object.entries(config).flatMap(([key, value]) => {
-    if (['flowVersion', 'teamBindings'].includes(key)) return []
+    if (['flowVersion', 'teamBindings', 'sampleIntervalMs'].includes(key) || (key === 'autoNavigate' && value === true)) return []
     if (key === 'useLiberation' && config.combat && typeof config.combat === 'object' &&
       ('useLiberation' in config.combat || ('rotation' in config.combat && Array.isArray(config.combat.rotation) && config.combat.rotation.length))) return []
     if (['combat', 'firstCombat', 'secondCombat'].includes(key) && value && typeof value === 'object') {

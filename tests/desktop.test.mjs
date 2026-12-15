@@ -19,6 +19,8 @@ const windowTasks = ['probe-window', 'inspect-daily', 'review-rewards'];
 const legacyWuthering = {
   id: 'wuthering-waves',
   version: '0.3.15',
+  // Use the published 0.3.19 editor that supported 0.3.15 to create genuine legacy tables.
+  uiSha256: '45831c55cc97eb340d298cf5be5bc520a50050fce9cf118aa4469a0fd18e2315',
   notes: '按需启动后，常规操作表自动使用客户端保留的登录状态进入游戏。只读表不发送输入。新增独立插件包。',
   sha256: '45c97a18a66975b5adb85e20105ff1db0dd42fef8447694a38a1d78e313616a3',
 };
@@ -137,7 +139,7 @@ async function launchLegacyDesktop(t, dataDirectory, { withUI = true } = {}) {
     notes: '鸣潮 0.3.18',
   };
   index.plugins = index.plugins.map(plugin => plugin.id === legacyWuthering.id
-    ? { ...plugin, ...legacy, uiSha256: withUI ? plugin.uiSha256 : undefined } : plugin);
+    ? { ...plugin, ...legacy, uiSha256: legacy.uiSha256 } : plugin);
   const files = new Set([index.app, ...index.plugins].filter(Boolean).flatMap(entry => [
     `${entry.id}-${entry.version}.exe`,
     ...(entry.uiSha256 ? [entry.uiSha256 + '.js'] : []),

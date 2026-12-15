@@ -3,8 +3,8 @@
   "gameId": "wuthering-waves",
   "name": "鸣潮",
   "taskId": "daily-checks",
-  "version": "0.3.19",
-  "releaseNotes": "鸣潮独立提供游戏设置、任务表、常驻辅助和队伍战斗配置。更新插件时保留原有任务和方案。",
+  "version": "0.3.21",
+  "releaseNotes": "新旧任务表统一按目标编排。可直接选择邮件领奖、刷无音区和凝素领域等任务。检查、导航与收尾由插件处理，旧表在确认保存前保持原执行方式。",
   "description": "默认自动启动鸣潮，已打开时直接连接。请逐项核对会消耗游戏资源的设置。",
   "tasks": [
     {
@@ -93,112 +93,112 @@
     },
     {
       "id": "tacet",
-      "name": "无音区",
+      "name": "刷无音区",
       "category": "刷取与养成",
-      "description": "按指南列表顺序选择无音区，每次领取消耗 60 波片。",
+      "description": "获取声骸与养成资源，每次领取消耗 60 波片。",
       "defaults": { "guideIndex": 1, "runs": 1, "waveplateLimit": 60, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "forgery",
-      "name": "凝素领域",
+      "name": "刷凝素领域",
       "category": "刷取与养成",
-      "description": "按指南列表顺序选择凝素领域，每次领取消耗 40 波片。",
+      "description": "获取武器突破与技能升级材料，每次领取消耗 40 波片。",
       "defaults": { "guideIndex": 1, "runs": 1, "waveplateLimit": 40, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "simulation",
-      "name": "模拟领域",
+      "name": "刷模拟材料",
       "category": "刷取与养成",
       "description": "选择经验或贝币，每次领取消耗 40 波片。",
       "defaults": { "material": "贝币", "runs": 1, "waveplateLimit": 40, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "cultivation",
-      "name": "培养目标",
+      "name": "刷培养材料",
       "category": "刷取与养成",
-      "description": "按指南缺口选择培养资源，检查周次数和单次消耗，不替换其他目标。",
+      "description": "按培养目标补齐所缺资源，受周次数和波片上限约束。",
       "defaults": { "category": "共鸣者突破材料", "runs": 1, "waveplateLimit": 60, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "nightmare-nest",
-      "name": "梦魇巢穴",
+      "name": "刷梦魇巢穴",
       "category": "刷取与养成",
-      "description": "按列表名称逐处吸收声骸。只吸收一次时在首处核实吸收后结束。",
+      "description": "收集指定巢穴的梦魇声骸。",
       "defaults": { "nestNames": "", "approachTarget": false, "firstEchoOnly": true, "useLiberation": false, "combat": { "useResonanceSkill": true, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "farm-echo",
       "name": "刷取 4C 声骸",
       "category": "刷取与养成",
-      "description": "从当前首领、讨伐强敌、周本或特殊梦魇入口刷取，不领取需消耗波片或周本次数的奖励。",
+      "description": "收集首领声骸，不领取需消耗波片或周本次数的奖励。",
       "defaults": { "boss": "", "travelMode": "当前位置", "approachTarget": false, "guideIndex": 1, "bossLevel": 0, "runs": 1, "respawnSeconds": 15, "pickUpEchoes": true, "useLiberation": false, "combat": { "useResonanceSkill": true, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "weekly-garden",
-      "name": "周常乐园",
+      "name": "挑战周常乐园",
       "category": "刷取与养成",
-      "description": "确认每周积分、选择祝福和挑战，达到 6000 分后停止。",
+      "description": "积累本周乐园挑战积分，达到 6000 分后停止。",
       "defaults": { "maxMinutes": 10, "claimRewards": false, "blessing": "金色" }
     },
     {
       "id": "whimpering-wastes",
-      "name": "冥歌海墟",
+      "name": "挑战冥歌海墟",
       "category": "刷取与养成",
-      "description": "请先配好两队并在游戏内开启冥歌海墟挑战。按上下半场使用对应战斗方案，确认入口后接续下半场，确认结算后停止。若找不到转场入口，请在游戏中前往下半场。",
+      "description": "请先在游戏中配好两队并开启挑战。上下半场使用各自的战斗方案。",
       "defaults": { "maxMinutes": 10, "firstCombat": {}, "secondCombat": {} }
     },
     {
       "id": "claim-mail",
       "name": "领取指定邮件附件",
       "category": "其他奖励",
-      "description": "从大世界、终端或邮件页进入，核对唯一匹配的完整标题，仅领取其附件。",
+      "description": "只领取完整标题唯一匹配的邮件附件。",
       "defaults": { "sampleIntervalMs": 700, "mailSubject": "" }
     },
     {
       "id": "claim-all-mail",
       "name": "领取全部邮件附件",
       "category": "其他奖励",
-      "description": "领取邮箱中所有可领取的附件，不限制标题。只识别邮件列表的批量领取按钮，不删除邮件。",
+      "description": "领取所有可领附件，保留邮件。",
       "defaults": { "sampleIntervalMs": 700 }
     },
     {
       "id": "claim-monthly-card",
       "name": "领取月卡奖励",
       "category": "其他奖励",
-      "description": "仅处理已购月卡的当日领取画面，不会购买。",
+      "description": "领取已购月卡的当日奖励，不会购买。",
       "defaults": { "sampleIntervalMs": 700 }
     },
     {
       "id": "claim-battle-pass",
       "name": "领取先约电台奖励",
       "category": "其他奖励",
-      "description": "从大世界、终端或先约电台进入，仅处理明确可领的免费奖励。",
+      "description": "仅领取免费的先约电台奖励。",
       "defaults": { "sampleIntervalMs": 700 }
     },
     {
       "id": "use-daily-echo-box",
       "name": "使用日常声骸箱",
       "category": "其他奖励",
-      "description": "从活跃度页核实声骸任务后，使用一个指定的库存箱子。会消耗道具。",
+      "description": "完成声骸日常目标，消耗一个指定的声骸箱。",
       "defaults": { "sampleIntervalMs": 700, "boxName": "" }
     },
     {
       "id": "merge-discarded-echoes",
-      "name": "合并已弃置声骸",
+      "name": "融合弃置声骸",
       "category": "声骸处理",
       "description": "从标准融合页开始。会消耗已弃置声骸，仅提交核实为 100/100 的批次。",
       "defaults": { "sampleIntervalMs": 800, "minimumDiscarded": 1000, "maxBatches": 1 }
     },
     {
       "id": "enhance-echoes",
-      "name": "声骸强化筛选",
+      "name": "强化并筛选声骸",
       "category": "声骸处理",
       "description": "按词条规则逐件强化，会消耗材料。锁定、标记弃置需单独开启，请先核对筛选范围。",
       "defaults": { "sampleIntervalMs": 800, "maxStages": 1, "minimumEffectiveStats": 3, "effectiveStats": "暴击、暴击伤害、攻击百分比", "requireDoubleCrit": true, "minimumCombinedCritTenths": 138, "minimumFirstCritTenths": 69, "maxEchoes": 1, "lockPassing": false, "discardRejected": false, "requireFirstEffective": false, "requireEffectiveBeforeCrit": false }
     },
     {
       "id": "reconstruct-echo-primary",
-      "name": "声骸主属性重构",
+      "name": "重构声骸主属性",
       "category": "声骸处理",
       "description": "提前在主音重构页选好未锁定的声骸及目标主属性。每个消耗 1 个调频仪。",
       "defaults": { "sampleIntervalMs": 800, "targetPrimaryStat": "攻击", "maxAttempts": 1 }

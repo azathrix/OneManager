@@ -1,0 +1,14 @@
+{
+  "id": "morning",
+  "name": "晨间日常",
+  "time": "06:00",
+  "enabled": true,
+  "retries": 2,
+  "items": [
+    { "gameId": "wuthering-waves", "outcome": "success" },
+    { "gameId": "zenless-zone-zero", "outcome": "success" },
+    { "gameId": "azur-promilia", "outcome": "success" },
+    { "gameId": "neverness-to-everness", "outcome": "success" },
+    { "gameId": "endfield", "outcome": "success" }
+  ]
+}

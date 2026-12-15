@@ -1,0 +1,129 @@
+#![windows_subsystem = "windows"]
+
+mod scheduler;
+
+use chrono::Utc;
+use scheduler::{Group, Scheduler, Snapshot};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
+use tauri::{Emitter, Manager, State};
+
+struct Engine(Arc<Mutex<Scheduler>>);
+
+impl Engine {
+    fn lock(&self) -> Result<MutexGuard<'_, Scheduler>, String> {
+        self.0
+            .lock()
+            .map_err(|_| "调度器异常，请重新启动应用".into())
+    }
+}
+
+fn now() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+#[tauri::command]
+fn snapshot(engine: State<Engine>) -> Result<Snapshot, String> {
+    engine.lock()?.snapshot()
+}
+
+#[tauri::command]
+fn save_group(engine: State<Engine>, group: Group) -> Result<Group, String> {
+    engine.lock()?.save_group(group)
+}
+
+#[tauri::command]
+fn delete_group(engine: State<Engine>, id: String) -> Result<(), String> {
+    engine.lock()?.delete_group(&id)
+}
+
+#[tauri::command]
+fn run_group(engine: State<Engine>, id: String) -> Result<(), String> {
+    engine.lock()?.run_group(&id, now())
+}
+
+#[tauri::command]
+fn cancel_run(engine: State<Engine>, id: String) -> Result<(), String> {
+    engine.lock()?.cancel_run(&id, now())
+}
+
+fn main() {
+    let mut builder = tauri::Builder::default();
+    let mut context = tauri::generate_context!();
+    // 桌面测试使用单独的数据库与 WebView，不能把测试请求转发给正常运行的实例。
+    let test_dir = if cfg!(debug_assertions) {
+        std::env::var_os("ONEMANAGER_DEV_DATA_DIR").map(PathBuf::from)
+    } else {
+        None
+    };
+    let testing = test_dir.is_some();
+    if testing {
+        // 建窗前就隐藏并禁用焦点，避免原生窗口短暂出现、抢占桌面。
+        for window in &mut context.config_mut().app.windows {
+            window.visible = false;
+            window.focus = false;
+            window.focusable = false;
+            window.skip_taskbar = true;
+        }
+    } else {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+    builder
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            save_group,
+            delete_group,
+            run_group,
+            cancel_run
+        ])
+        .setup(move |app| {
+            if testing {
+                let window = app.get_webview_window("main").ok_or("找不到桌面测试窗口")?;
+                if window.is_visible()? || window.is_focused()? {
+                    return Err("测试窗口不应可见或取得焦点".into());
+                }
+            }
+            let dir = test_dir.unwrap_or(app.path().app_local_data_dir()?);
+            std::fs::create_dir_all(&dir)?;
+            let scheduler = Scheduler::open(&dir.join("groups.sqlite3"), now())
+                .map_err(std::io::Error::other)?;
+            let engine = Arc::new(Mutex::new(scheduler));
+            app.manage(Engine(engine.clone()));
+            let handle = app.handle().clone();
+            // 由桌面进程驱动时钟，WebView 在后台降频也不影响定时与串行演练。
+            std::thread::Builder::new()
+                .name("group-clock".into())
+                .spawn(move || {
+                    let engine = Engine(engine);
+                    let mut problem = None;
+                    loop {
+                        match engine.lock().and_then(|mut s| s.tick(now())) {
+                            Ok(changed) => {
+                                let recovered = problem.take().is_some();
+                                if changed || recovered {
+                                    let _ = handle.emit("scheduler-changed", ());
+                                }
+                            }
+                            Err(message) => {
+                                if problem.as_ref() != Some(&message) {
+                                    let _ = handle.emit("scheduler-error", message.clone());
+                                    problem = Some(message);
+                                }
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(300));
+                    }
+                })?;
+            Ok(())
+        })
+        .run(context)
+        .expect("OneManager 启动失败");
+}

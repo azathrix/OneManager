@@ -30,9 +30,9 @@ defineProps<{ id: string }>()
 <style scoped>
 .game-icon {
   flex: none; width: 40px; aspect-ratio: 1; display: grid; place-items: center; border-radius: 11px;
-  color: var(--accent);
-  background: linear-gradient(145deg, color-mix(in srgb, currentColor 24%, #10111c), #161722);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 15%, transparent);
+  color: color-mix(in srgb, var(--accent) 66%, #001c47);
+  background: color-mix(in srgb, var(--accent) 20%, #fff);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 10%, transparent);
 }
 svg { width: 68%; }
 </style>

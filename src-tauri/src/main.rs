@@ -1,9 +1,12 @@
 #![windows_subsystem = "windows"]
 
+mod game_window;
+mod plugins;
 mod scheduler;
+mod vision;
 
 use chrono::Utc;
-use scheduler::{Group, Scheduler, Snapshot};
+use scheduler::{Group, Profile, RunMode, Scheduler, Snapshot};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
@@ -31,8 +34,30 @@ fn snapshot(engine: State<Engine>) -> Result<Snapshot, String> {
 }
 
 #[tauri::command]
-fn save_group(engine: State<Engine>, group: Group) -> Result<Group, String> {
+fn save_group(
+    engine: State<Engine>,
+    group: Group,
+    confirmed_week: Option<Vec<Group>>,
+) -> Result<Group, String> {
+    if group.mode == RunMode::Live && group.enabled {
+        let week = confirmed_week.ok_or("请确认各日任务表后再启用定时")?;
+        return engine.lock()?.save_scheduled(group, &week);
+    }
     engine.lock()?.save_group(group)
+}
+
+#[tauri::command]
+fn save_profile(
+    engine: State<Engine>,
+    profile: Profile,
+    confirmed_groups: Vec<String>,
+) -> Result<Profile, String> {
+    engine.lock()?.save_profile(profile, &confirmed_groups)
+}
+
+#[tauri::command]
+fn delete_profile(engine: State<Engine>, id: String) -> Result<(), String> {
+    engine.lock()?.delete_profile(&id)
 }
 
 #[tauri::command]
@@ -41,8 +66,25 @@ fn delete_group(engine: State<Engine>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn run_group(engine: State<Engine>, id: String) -> Result<(), String> {
-    engine.lock()?.run_group(&id, now())
+fn run_group(
+    engine: State<Engine>,
+    id: String,
+    confirmed_group: Option<Group>,
+    confirmed_selection: Option<Group>,
+) -> Result<(), String> {
+    engine.lock()?.enqueue_for_day(
+        &id,
+        now(),
+        confirmed_group.as_ref(),
+        confirmed_selection.as_ref(),
+    )
+}
+
+#[tauri::command]
+async fn plugin_catalog() -> Result<Vec<plugins::Manifest>, String> {
+    tauri::async_runtime::spawn_blocking(plugins::catalog)
+        .await
+        .map_err(|_| "读取插件清单失败".to_string())?
 }
 
 #[tauri::command]
@@ -51,6 +93,13 @@ fn cancel_run(engine: State<Engine>, id: String) -> Result<(), String> {
 }
 
 fn main() {
+    // 已停用的子会话启动参数也不能落入正常的桌面调度器。
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("--session-worker" | "--join-pending")
+    ) {
+        std::process::exit(2);
+    }
     let mut builder = tauri::Builder::default();
     let mut context = tauri::generate_context!();
     // 桌面测试使用单独的数据库与 WebView，不能把测试请求转发给正常运行的实例。
@@ -79,6 +128,9 @@ fn main() {
     builder
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            plugin_catalog,
+            save_profile,
+            delete_profile,
             save_group,
             delete_group,
             run_group,
@@ -124,6 +176,13 @@ fn main() {
                 })?;
             Ok(())
         })
-        .run(context)
-        .expect("OneManager 启动失败");
+        .build(context)
+        .expect("OneManager 启动失败")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Ok(engine) = app.state::<Engine>().lock() {
+                    engine.shutdown();
+                }
+            }
+        });
 }

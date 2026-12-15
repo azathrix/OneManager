@@ -1,0 +1,28 @@
+{
+  "protocol": 1,
+  "gameId": "wuthering-waves",
+  "name": "鸣潮",
+  "taskId": "daily-checks",
+  "version": "0.3.0",
+  "description": "在已打开的鸣潮窗口中检查画面、活跃度与奖励提示。仅识别画面，不会操作游戏。",
+  "tasks": [
+    {
+      "id": "probe-window",
+      "defaults": { "requireDailyPage": false },
+      "name": "检查后台画面",
+      "description": "确认窗口和画面持续更新，检查文字能否识别。"
+    },
+    {
+      "id": "inspect-daily",
+      "defaults": { "sampleIntervalMs": 700, "minimumScore": 0 },
+      "name": "检查日常活跃度",
+      "description": "请先打开索拉指南的活跃度页。连续两次读取今日活跃度，不发送输入。"
+    },
+    {
+      "id": "review-rewards",
+      "defaults": { "sampleIntervalMs": 700, "requireExplicitStatus": false },
+      "name": "检查领奖状态",
+      "description": "核对活跃度页上的可领取按钮和已领取状态，结果显示在运行记录中。仅提示，不代领。"
+    }
+  ]
+}

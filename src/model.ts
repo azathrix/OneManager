@@ -2,7 +2,16 @@ import { Moon, Sun, Sunrise, Sunset } from '@lucide/vue'
 
 export type Outcome = 'success' | 'failOnce' | 'fail'
 export type ResultState = 'success' | 'failed' | 'running' | 'cancelled' | 'interrupted'
-export interface Item { gameId: string; outcome: Outcome }
+export type Mode = 'rehearsal' | 'live'
+export interface Item {
+  gameId: string
+  outcome: Outcome
+  taskId?: string
+  profileId?: string
+  profileName?: string
+  overrides?: Record<string, string>
+  config?: Record<string, unknown>
+}
 export interface Group {
   id: string
   name: string
@@ -10,6 +19,7 @@ export interface Group {
   time: string
   retries: number
   items: Item[]
+  mode?: Mode
 }
 export interface Attempt {
   gameId: string
@@ -17,18 +27,65 @@ export interface Attempt {
   status: ResultState
   startedAt: number
   finishedAt: number | null
+  message?: string
 }
 export interface Run {
   id: string
   group: Group
-  mode: 'rehearsal'
+  mode?: Mode
   trigger: 'manual' | 'scheduled'
   status: ResultState | 'queued'
   createdAt: number
   finishedAt: number | null
   attempts: Attempt[]
 }
-export interface Snapshot { groups: Group[]; runs: Run[] }
+export interface Profile {
+  id: string
+  gameId: string
+  name: string
+  taskId: string
+  config: Record<string, unknown>
+}
+export interface Snapshot { groups: Group[]; runs: Run[]; profiles: Profile[] }
+export interface PluginTask { id: string; name: string; description: string; defaults: Record<string, unknown> }
+export interface Plugin {
+  protocol: 1
+  gameId: string
+  name: string
+  version: string
+  description: string
+  taskId: string
+  defaultConfig: Record<string, unknown>
+  tasks: PluginTask[]
+}
+
+export function profileItem(profile: Profile): Item {
+  return {
+    gameId: profile.gameId, profileId: profile.id, profileName: profile.name,
+    taskId: profile.taskId, config: profile.config, outcome: 'success',
+  }
+}
+
+export function taskSummary(plugins: Plugin[], item?: Item) {
+  if (!item) return ''
+  const plugin = plugins.find(p => p.gameId === item.gameId)
+  const tasks = item.config?.tasks
+  const ids = Array.isArray(tasks) ? tasks.map(t => t?.taskId) : [item.taskId]
+  return ids.map(id => plugin?.tasks.find(t => t.id === id)?.name ?? id).join(' → ')
+}
+
+export const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+
+export function resolveGroup(group: Group, profiles: Profile[], day: number): Group | undefined {
+  const items: Item[] = []
+  for (const item of group.items) {
+    const id = item.overrides?.[day] || item.profileId
+    const profile = profiles.find(p => p.id === id && p.gameId === item.gameId)
+    if (!profile) return
+    items.push(profileItem(profile))
+  }
+  return { ...group, items }
+}
 
 export function isActive(run?: Run) {
   return run?.status === 'running' || run?.status === 'queued'
@@ -42,14 +99,18 @@ export function period(time: string) {
   return { icon: Moon, name: 'night' }
 }
 
-export const labels = {
+const labels = {
   queued: '排队中', success: '已成功', failed: '失败', running: '演练中',
   cancelled: '已取消', interrupted: '已中断',
 }
 
+export function statusLabel(status: keyof typeof labels, mode?: Mode) {
+  return status === 'running' && mode === 'live' ? '执行中' : labels[status]
+}
+
 export function runLabel(run: Run) {
   if (run.status === 'failed' && run.attempts.some(a => a.status === 'success')) return '部分失败'
-  return labels[run.status]
+  return statusLabel(run.status, run.mode)
 }
 
 export const games = [

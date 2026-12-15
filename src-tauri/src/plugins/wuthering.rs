@@ -1,0 +1,588 @@
+use super::{fail, Plugin, Task};
+use crate::{
+    game_window::{find, GameWindow},
+    scheduler::TaskResult,
+    vision::{read_window, Line, TextRegion},
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
+
+pub(super) const PLUGIN: Plugin = Plugin {
+    game_id: "wuthering-waves",
+    entry: "daily-checks",
+    manifest: include_str!("wuthering.json"),
+    defaults: || {
+        json!({
+            "gamePath": crate::game_window::discover(),
+            "tasks": [{"id":"start","taskId":"probe-window","params":{"requireDailyPage":false}}]
+        })
+    },
+    validate_manifest,
+    validate: |value| parse(value).map(|_| ()),
+    run,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Settings {
+    game_path: String,
+    tasks: Vec<Step>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Step {
+    id: String,
+    task_id: String,
+    params: Value,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(
+    tag = "taskId",
+    content = "params",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Check {
+    ProbeWindow {
+        require_daily_page: bool,
+    },
+    InspectDaily {
+        sample_interval_ms: u64,
+        minimum_score: u32,
+    },
+    ReviewRewards {
+        sample_interval_ms: u64,
+        require_explicit_status: bool,
+    },
+}
+
+impl Check {
+    fn parse(id: &str, params: &Value) -> Result<Self, String> {
+        let check: Self = serde_json::from_value(json!({"taskId": id, "params": params}))
+            .map_err(|_| "任务类型或参数不受支持，请重新配置".to_owned())?;
+        match check {
+            Self::InspectDaily { minimum_score, .. } if minimum_score > 999 => {
+                Err("最低活跃度须为 0 至 999".into())
+            }
+            Self::InspectDaily {
+                sample_interval_ms, ..
+            }
+            | Self::ReviewRewards {
+                sample_interval_ms, ..
+            } if !(300..=3000).contains(&sample_interval_ms) => {
+                Err("两次识别间隔须为 300 至 3000 毫秒".into())
+            }
+            _ => Ok(check),
+        }
+    }
+    fn name(&self) -> &'static str {
+        match self {
+            Self::ProbeWindow { .. } => "检查后台画面",
+            Self::InspectDaily { .. } => "检查日常活跃度",
+            Self::ReviewRewards { .. } => "检查领奖状态",
+        }
+    }
+}
+
+fn validate_manifest(tasks: &[Task]) -> Result<(), String> {
+    if tasks.len() != 3 {
+        return Err("鸣潮插件缺少任务类型".into());
+    }
+    for task in tasks {
+        Check::parse(&task.id, &task.defaults)?;
+    }
+    Ok(())
+}
+
+fn parse(value: &Value) -> Result<(String, Vec<Check>), String> {
+    let settings: Settings = serde_json::from_value(value.clone())
+        .map_err(|_| "鸣潮任务表参数无效，请在插件页重新保存".to_owned())?;
+    if settings.game_path.chars().any(char::is_control) || settings.game_path.len() > 1024 {
+        return Err("客户端路径格式无效".into());
+    }
+    if !(1..=32).contains(&settings.tasks.len()) {
+        return Err("每张鸣潮任务表须包含 1 至 32 项任务".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut checks = Vec::with_capacity(settings.tasks.len());
+    for (index, step) in settings.tasks.into_iter().enumerate() {
+        if step.id.trim().is_empty()
+            || step.id.len() > 128
+            || step.id.chars().any(char::is_control)
+            || !ids.insert(step.id)
+        {
+            return Err("任务行标识无效或重复".into());
+        }
+        checks.push(
+            Check::parse(&step.task_id, &step.params)
+                .map_err(|e| format!("第 {} 项任务，{e}", index + 1))?,
+        );
+    }
+    Ok((settings.game_path, checks))
+}
+
+type Point = (f32, f32);
+
+fn compact(line: &Line) -> String {
+    line.text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn has(lines: &[Line], terms: &[&str]) -> bool {
+    lines
+        .iter()
+        .any(|line| terms.iter().any(|term| compact(line).contains(term)))
+}
+
+fn daily_page(lines: &[Line]) -> bool {
+    let daily = lines.iter().any(|line| {
+        line.x < 0.5
+            && (line.y < 0.22 || line.y > 0.72)
+            && ["活跃度", "活跃任务", "日常活跃"]
+                .iter()
+                .any(|w| compact(line).contains(w))
+    });
+    let goals = lines
+        .iter()
+        .filter(|line| {
+            line.x < 0.79
+                && (0.15..0.8).contains(&line.y)
+                && [
+                    "完成",
+                    "登录",
+                    "消耗",
+                    "累计",
+                    "声骸",
+                    "进行",
+                    "任意",
+                    "击败",
+                    "次",
+                    "共鸣者",
+                    "委托",
+                ]
+                .iter()
+                .any(|w| compact(line).contains(w))
+        })
+        .count();
+    daily && (goals >= 2 || has(lines, &["索拉指南", "索拉指引", "每日任务", "结晶波片"]))
+}
+
+// 客户区左下角的黄色总分。避开下方的文字、右侧档位和进度条图标。
+fn score_region() -> TextRegion {
+    TextRegion {
+        left: 0.188,
+        top: 0.825,
+        right: 0.30,
+        bottom: 0.887,
+        foreground_rgb: |r, g, b| r > 210 && g > 185 && r.saturating_sub(b) > 70,
+    }
+}
+
+fn points(lines: &[Line]) -> Option<u32> {
+    let mut values = lines
+        .iter()
+        .filter(|l| (0.188..0.30).contains(&l.x) && (0.825..0.887).contains(&l.y))
+        .filter_map(|l| {
+            let clean = compact(l);
+            let number = clean
+                .trim_start_matches("今日活跃度")
+                .trim_start_matches("活跃度")
+                .trim_start_matches([':', '：']);
+            // 活跃度可以超过 100。只读取页面上的分数，不推定上限或已领奖。
+            let digits = number.strip_suffix("/100").unwrap_or(number);
+            if !(1..=3).contains(&digits.len()) || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            digits.parse::<u32>().ok()
+        });
+    let value = values.next()?;
+    values.all(|v| v == value).then_some(value)
+}
+
+fn claim_button(lines: &[Line]) -> Option<(Point, String)> {
+    if !daily_page(lines)
+        || !(points(lines).is_some_and(|n| n >= 20) || has(lines, &["可领取", "已达成", "已完成"]))
+        || has(
+            lines,
+            &["购买", "是否消耗", "补充结晶", "前往商城", "消耗星声"],
+        )
+    {
+        return None;
+    }
+    // 仅接受活跃度页右侧独立的领取文字，不猜测图标、任务跳转或确认按钮。
+    let mut buttons = lines.iter().filter(|l| {
+        let text = compact(l);
+        l.width < 0.19
+            && l.height < 0.075
+            && (((0.835..0.988).contains(&l.x)
+                && (0.81..0.945).contains(&l.y)
+                && matches!(
+                    text.as_str(),
+                    "一键领取" | "领取全部" | "领取奖励" | "全部领取" | "领取"
+                ))
+                || ((0.81..0.958).contains(&l.x)
+                    && (0.185..0.32).contains(&l.y)
+                    && matches!(text.as_str(), "领取" | "领取奖励")))
+    });
+    let first = buttons.next()?;
+    if buttons.next().is_some() {
+        return None;
+    }
+    Some(((first.x, first.y), compact(first)))
+}
+
+fn same(a: Point, b: Point) -> bool {
+    (a.0 - b.0).abs() < 0.012 && (a.1 - b.1).abs() < 0.012
+}
+
+struct Job {
+    cancelled: Arc<AtomicBool>,
+    messages: Sender<String>,
+}
+impl Job {
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("任务已取消".into());
+        }
+        Ok(())
+    }
+    fn wait(&self, ms: u64) -> Result<(), String> {
+        let mut left = ms;
+        while left > 0 {
+            self.check()?;
+            let step = left.min(100);
+            thread::sleep(Duration::from_millis(step));
+            left -= step;
+        }
+        self.check()
+    }
+    fn read(&self, w: &GameWindow, score: bool) -> Result<Vec<Line>, String> {
+        self.check()?;
+        w.check()?;
+        let lines = read_window(w.hwnd(), score.then(score_region))?;
+        self.check()?;
+        w.check()?;
+        Ok(lines)
+    }
+    fn probe(&self, w: &GameWindow, require_daily: bool) -> Result<String, String> {
+        let lines = self.read(w, false)?;
+        if lines.is_empty() {
+            return Err("已捕获游戏窗口，尚未识别到文字。未发送输入。".into());
+        }
+        if require_daily && !daily_page(&lines) {
+            return Err("没有识别到活跃度页，请在游戏里打开后重试。".into());
+        }
+        let scene = if daily_page(&lines) {
+            "活跃度页"
+        } else if world(&lines) {
+            "大世界"
+        } else if has(
+            &lines,
+            &["登录", "正在连接", "点击进入", "开始游戏", "点击连接"],
+        ) {
+            "登录或连接页面"
+        } else if has(&lines, &["更新", "版本过低", "下载资源"]) {
+            "更新提示"
+        } else {
+            "游戏页面待确认"
+        };
+        Ok(format!(
+            "后台窗口 · 连续画面采集成功，识别到 {} 行文字 · {scene} · 未发送输入",
+            lines.len()
+        ))
+    }
+    fn inspect(&self, w: &GameWindow, interval: u64) -> Result<(Vec<Line>, Vec<Line>), String> {
+        let first = self.read(w, true)?;
+        if !daily_page(&first) {
+            return Err(
+                "未识别活跃度页。请在鸣潮内打开索拉指南的活跃度页，再切回其他应用。".into(),
+            );
+        }
+        self.wait(interval)?;
+        let second = self.read(w, true)?;
+        Ok((first, second))
+    }
+
+    fn step(&self, w: &GameWindow, check: &Check) -> Result<String, String> {
+        match *check {
+            Check::ProbeWindow { require_daily_page } => self.probe(w, require_daily_page),
+            Check::InspectDaily {
+                sample_interval_ms,
+                minimum_score,
+            } => {
+                let (a, b) = self.inspect(w, sample_interval_ms)?;
+                check_score(&a, &b, minimum_score)
+            }
+            Check::ReviewRewards {
+                sample_interval_ms,
+                require_explicit_status,
+            } => {
+                let (a, b) = self.inspect(w, sample_interval_ms)?;
+                review_daily(&a, &b, require_explicit_status)
+            }
+        }
+    }
+}
+
+fn all_visible_goals_pending(lines: &[Line]) -> bool {
+    // 只报告这五行的可见文字，不能由此推断里程碑是否已领取。
+    if has(
+        lines,
+        &["领取", "购买", "确认", "补充结晶", "已达成", "已完成"],
+    ) {
+        return false;
+    }
+    [0.247, 0.377, 0.508, 0.638, 0.769].iter().all(|y| {
+        let mut row = lines
+            .iter()
+            .filter(|l| (0.81..0.96).contains(&l.x) && (l.y - y).abs() < 0.035);
+        row.next().is_some_and(|l| compact(l) == "前往") && row.next().is_none()
+    })
+}
+
+fn check_score(first: &[Line], second: &[Line], minimum: u32) -> Result<String, String> {
+    if !daily_page(first) || !daily_page(second) {
+        return Err("未连续确认日常活跃度页。".into());
+    }
+    let score = points(first)
+        .filter(|n| Some(*n) == points(second))
+        .ok_or("无法连续确认活跃度数值。")?;
+    if score < minimum {
+        return Err(format!("日常活跃度 {score}，低于设定的 {minimum}。"));
+    }
+    Ok(format!("日常活跃度 {score}"))
+}
+
+fn review_daily(first: &[Line], second: &[Line], strict: bool) -> Result<String, String> {
+    if !daily_page(first) || !daily_page(second) {
+        return Err("页面发生变化，未确认日常状态。".into());
+    }
+    let score = points(first).filter(|n| Some(*n) == points(second));
+    let status = score.map(|n| format!("日常活跃度 {n}"));
+    let status = status.unwrap_or_else(|| "已识别活跃度页".into());
+    let taken = |lines: &[Line]| {
+        has(lines, &["全部已领取", "已全部领取"])
+            || lines
+                .iter()
+                .any(|l| l.x > 0.8 && l.y > 0.8 && compact(l) == "已领取")
+    };
+    match (claim_button(first), claim_button(second)) {
+        (Some((a, label)), Some((b, next)))
+            if same(a, b) && label == next && !taken(first) && !taken(second) =>
+        {
+            Ok(format!(
+                "{status} · 检测到「{label}」，请在游戏中手动领取。本次未点击。"
+            ))
+        }
+        (None, None) if taken(first) && taken(second) => {
+            Ok(format!("{status} · 页面显示已领取，本次未操作。"))
+        }
+        (None, None) if !strict && all_visible_goals_pending(first) && all_visible_goals_pending(second) => {
+            Ok(format!("{status} · 可见的 5 项任务均显示「前往」，未识别到领取文字。里程碑奖励请手动核对，本次未操作。"))
+        }
+        _ => Err(format!(
+            "{status} · 无法确认奖励状态，请手动核对。本次未操作。"
+        )),
+    }
+}
+
+fn world(lines: &[Line]) -> bool {
+    lines
+        .iter()
+        .any(|l| l.y > 0.84 && compact(l).to_ascii_uppercase().contains("UID"))
+        && lines.iter().any(|l| {
+            l.y > 0.7
+                && (compact(l).to_ascii_lowercase().starts_with("lv") || compact(l).contains('/'))
+        })
+}
+
+fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<String>) -> TaskResult {
+    let job = Job {
+        cancelled: cancel,
+        messages: progress,
+    };
+    let execute = || -> Result<String, String> {
+        let (path, checks) = parse(value)?;
+        job.check()?;
+        let _ = job
+            .messages
+            .send("正在核对游戏安装、签名和后台窗口…".into());
+        let w = find(&path)?;
+        let mut results = Vec::new();
+        for (index, check) in checks.iter().enumerate() {
+            job.check()?;
+            let title = format!("{}/{} {}", index + 1, checks.len(), check.name());
+            let _ = job.messages.send(title.clone());
+            let result = job.step(&w, check);
+            let failed = result.is_err();
+            let text = result.unwrap_or_else(|error| format!("失败，{error}"));
+            results.push(format!("{title} · {text}"));
+            if failed {
+                return Err(results.join("\n"));
+            }
+        }
+        Ok(results.join("\n"))
+    };
+    match execute() {
+        Ok(message) => TaskResult {
+            success: true,
+            retryable: false,
+            message,
+        },
+        Err(message) => fail(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordered_instances_keep_their_individual_parameters() {
+        let mut v = json!({"gamePath":"","tasks":[
+            {"id":"a","taskId":"inspect-daily","params":{"sampleIntervalMs":400,"minimumScore":0}},
+            {"id":"b","taskId":"inspect-daily","params":{"sampleIntervalMs":1500,"minimumScore":120}}
+        ]});
+        let (_, tasks) = parse(&v).unwrap();
+        assert_eq!(
+            tasks,
+            [
+                Check::InspectDaily {
+                    sample_interval_ms: 400,
+                    minimum_score: 0
+                },
+                Check::InspectDaily {
+                    sample_interval_ms: 1500,
+                    minimum_score: 120
+                }
+            ]
+        );
+        v["tasks"][1]["id"] = json!("a");
+        assert!(parse(&v).is_err());
+        let params = json!({"sampleIntervalMs":400,"minimumScore":0,"unknown":true});
+        assert!(Check::parse("inspect-daily", &params).is_err());
+        for ms in [0, 299, 3001] {
+            assert!(Check::parse(
+                "review-rewards",
+                &json!({"sampleIntervalMs":ms,"requireExplicitStatus":false})
+            )
+            .is_err());
+        }
+        assert!(parse(&json!({"gamePath":"","tasks":[]})).is_err());
+        let lines = live_layout();
+        assert!(check_score(&lines, &lines, 110).is_ok());
+        assert!(check_score(&lines, &lines, 111).is_err());
+        assert!(review_daily(&lines, &lines, true).is_err());
+    }
+
+    fn line(s: &str, x: f32, y: f32) -> Line {
+        Line {
+            text: s.into(),
+            x,
+            y,
+            width: 0.06,
+            height: 0.02,
+        }
+    }
+    #[test]
+    fn recognizes_daily_target_from_real_ocr_without_clicking() {
+        let lines = crate::vision::daily_sample();
+        assert!(daily_page(&lines));
+        assert_eq!(points(&lines), Some(80));
+        let (position, label) = claim_button(&lines).unwrap();
+        assert!(same(position, (0.924, 0.88)));
+        assert_eq!(label, "一键领取");
+    }
+    #[test]
+    fn reward_requires_daily_page_and_safe_target() {
+        let mut scene = vec![line("一 键 领 取", 0.928, 0.883)];
+        assert_eq!(claim_button(&scene), None);
+        scene.extend([
+            line("活 跃 度", 0.17, 0.11),
+            line("索拉指南", 0.1, 0.05),
+            line("80/100", 0.235, 0.881),
+        ]);
+        assert!(daily_page(&scene));
+        assert_eq!(points(&scene), Some(80));
+        assert_eq!(
+            claim_button(&scene),
+            Some(((0.928, 0.883), "一键领取".into()))
+        );
+        assert_eq!(claim_button(&scene[..2]), None);
+        assert_eq!(claim_button(&scene[..3]), None);
+        scene.push(line("领取", 0.865, 0.25));
+        assert_eq!(claim_button(&scene), None);
+        scene.pop();
+        scene.push(line("是否消耗", 0.2, 0.2));
+        assert_eq!(claim_button(&scene), None);
+        scene.pop();
+        scene[0].text = "前往".into();
+        assert_eq!(claim_button(&scene), None);
+    }
+    #[test]
+    fn invalid_scores_and_unstable_buttons_are_not_confirmations() {
+        assert_eq!(points(&[line("120/180", 0.23, 0.86)]), None);
+        assert_eq!(
+            points(&[line("20", 0.22, 0.86), line("30", 0.25, 0.86)]),
+            None
+        );
+        assert!(!same((0.92, 0.88), (0.93, 0.63)));
+    }
+
+    fn live_layout() -> Vec<Line> {
+        let mut lines = vec![
+            line("活跃度", 0.173, 0.130),
+            line("完成一次日常任务", 0.43, 0.247),
+            line("击败敌人", 0.43, 0.377),
+            line("活稣度一", 0.237, 0.911),
+            line("20", 0.363, 0.911),
+            line("0", 0.39, 0.888),
+            line("110", 0.218, 0.861),
+        ];
+        for y in [0.247, 0.377, 0.508, 0.638, 0.769] {
+            lines.push(line("前 往", 0.881, y));
+        }
+        lines
+    }
+
+    #[test]
+    fn score_can_exceed_100_and_milestones_are_not_scores() {
+        let a = live_layout();
+        let mut b = live_layout();
+        assert_eq!(check_score(&a, &b, 0).unwrap(), "日常活跃度 110");
+        b[6].text = "10".into();
+        assert!(check_score(&a, &b, 0).is_err());
+        b.remove(6);
+        assert_eq!(points(&b), None);
+        assert!(check_score(&a, &b, 0).is_err());
+    }
+
+    #[test]
+    fn five_visible_goals_do_not_confirm_milestone_rewards() {
+        let a = live_layout();
+        let mut b = live_layout();
+        let message = review_daily(&a, &b, false).unwrap();
+        assert!(message.contains("5 项任务") && message.contains("手动核对"));
+        assert!(!message.contains("已领取"));
+        b.push(line("领取", 0.881, 0.377));
+        assert!(review_daily(&a, &b, false).is_err());
+        b.pop();
+        b.pop();
+        assert!(review_daily(&a, &b, false).is_err());
+        b.push(line("前往", 0.881, 0.247));
+        assert!(review_daily(&a, &b, false).is_err());
+        b.push(line("确认购买", 0.52, 0.54));
+        assert!(review_daily(&b, &b, false).is_err());
+    }
+}

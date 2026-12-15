@@ -5,18 +5,17 @@ use rusqlite::{
 };
 use serde::de::DeserializeOwned;
 
-use super::{error_message, Group, Result, Run};
+use super::{error_message, Group, Profile, Result, Run};
 
 const STARTER: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/starter.json"));
+const PROFILE_DATA_VERSION: u32 = 3;
 
 pub(super) fn open(path: &Path) -> Result<Connection> {
     let mut db = Connection::open(path).map_err(error_message)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(error_message)?;
-    let version: u32 = tx
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(error_message)?;
+    let version = data_version(&tx)?;
 
     match version {
         0 => {
@@ -50,11 +49,28 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
             tx.pragma_update(None, "user_version", 1)
                 .map_err(error_message)?;
         }
-        1 => {}
+        1 | 2 | PROFILE_DATA_VERSION => {}
         _ => return Err(format!("数据版本 {version} 不受此应用版本支持。")),
+    }
+    if version < PROFILE_DATA_VERSION {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS profiles (
+                id TEXT NOT NULL UNIQUE,
+                game_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                data TEXT NOT NULL,
+                UNIQUE (game_id, name)
+            );",
+        )
+        .map_err(error_message)?;
     }
     tx.commit().map_err(error_message)?;
     Ok(db)
+}
+
+fn data_version(db: &Connection) -> Result<u32> {
+    db.pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(error_message)
 }
 
 pub(super) fn groups(db: &Connection) -> Result<Vec<Group>> {
@@ -88,6 +104,11 @@ pub(super) fn mark_scheduled(db: &Connection, id: &str, day: &str) -> Result<()>
 
 pub(super) fn save_group(db: &Connection, group: &Group) -> Result<()> {
     let data = serde_json::to_string(group).map_err(error_message)?;
+    // 只有保存真实组时才升级，防止仅支持演练的旧程序重写真实组并丢失插件配置。
+    if group.mode == super::RunMode::Live && data_version(db)? < 2 {
+        db.pragma_update(None, "user_version", 2)
+            .map_err(error_message)?;
+    }
     db.execute(
         "INSERT INTO groups (id, enabled, start_time, data) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(id) DO UPDATE SET
@@ -100,6 +121,42 @@ pub(super) fn save_group(db: &Connection, group: &Group) -> Result<()> {
 
 pub(super) fn delete_group(db: &Connection, id: &str) -> Result<bool> {
     db.execute("DELETE FROM groups WHERE id = ?1", [id])
+        .map(|changes| changes == 1)
+        .map_err(error_message)
+}
+
+pub(super) fn profiles(db: &Connection) -> Result<Vec<Profile>> {
+    records(db, "SELECT data FROM profiles ORDER BY rowid", [])
+}
+
+pub(super) fn profile(db: &Connection, id: &str) -> Result<Option<Profile>> {
+    optional_record(db, "SELECT data FROM profiles WHERE id = ?1", [id])
+}
+
+pub(super) fn profile_name_taken(db: &Connection, profile: &Profile) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM profiles WHERE game_id = ?1 AND name = ?2 AND id != ?3)",
+        params![profile.game_id, profile.name, profile.id],
+        |row| row.get(0),
+    )
+    .map_err(error_message)
+}
+
+pub(super) fn save_profile(db: &Connection, profile: &Profile) -> Result<()> {
+    let data = serde_json::to_string(profile).map_err(error_message)?;
+    db.execute(
+        "INSERT INTO profiles (id, game_id, name, data) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, data = excluded.data",
+        params![profile.id, profile.game_id, profile.name, data],
+    )
+    .map_err(error_message)?;
+    // 只有对象存在时才需要阻止旧版覆盖含方案引用的任务组。
+    db.pragma_update(None, "user_version", PROFILE_DATA_VERSION)
+        .map_err(error_message)
+}
+
+pub(super) fn delete_profile(db: &Connection, id: &str) -> Result<bool> {
+    db.execute("DELETE FROM profiles WHERE id = ?1", [id])
         .map(|changes| changes == 1)
         .map_err(error_message)
 }

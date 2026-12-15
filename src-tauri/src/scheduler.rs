@@ -1,15 +1,23 @@
+mod live;
+mod profiles;
 mod store;
 
 use std::{
-    collections::HashSet,
+    cell::Cell,
+    collections::{BTreeMap, HashSet},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
-use chrono::{Local, TimeZone};
+use chrono::{Datelike, Local, TimeZone, Weekday};
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
+
+use live::{LiveLaunch, LiveWorker, TaskExecutor};
+pub use profiles::Profile;
 
 const ATTEMPT_DURATION: Duration = Duration::from_millis(2_200);
 const MAX_RETRIES: u8 = 5;
@@ -24,6 +32,8 @@ pub struct Group {
     pub time: String,
     pub enabled: bool,
     pub retries: u8,
+    #[serde(default)]
+    pub mode: RunMode,
     pub items: Vec<Item>,
 }
 
@@ -52,8 +62,21 @@ impl Group {
             if !game_ids.insert(&item.game_id) {
                 return Err("同一任务组不能重复添加同一款游戏。".into());
             }
+            if !item.config.is_object() {
+                return Err("游戏任务配置须为 JSON 对象。".into());
+            }
         }
         Ok(())
+    }
+
+    fn invalid_live_item(&self, validate: fn(&Item) -> Result<()>) -> Option<(usize, String)> {
+        if self.mode == RunMode::Rehearsal {
+            return None;
+        }
+        self.items
+            .iter()
+            .enumerate()
+            .find_map(|(index, item)| validate(item).err().map(|message| (index, message)))
     }
 }
 
@@ -78,6 +101,20 @@ fn valid_time(time: &str) -> bool {
 pub struct Item {
     pub game_id: String,
     pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default = "empty_config")]
+    pub config: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_name: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, String>,
+}
+
+fn empty_config() -> Value {
+    Value::Object(Default::default())
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -88,10 +125,18 @@ pub enum Outcome {
     Fail,
 }
 
+#[derive(Deserialize, Serialize)]
+pub struct TaskResult {
+    pub success: bool,
+    pub retryable: bool,
+    pub message: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
     pub groups: Vec<Group>,
     pub runs: Vec<Run>,
+    pub profiles: Vec<Profile>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -112,9 +157,9 @@ impl Run {
     fn new(group: Group, trigger: Trigger, now: i64) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
+            mode: group.mode,
             group,
             trigger,
-            mode: RunMode::Rehearsal,
             status: RunStatus::Queued,
             created_at: now,
             finished_at: None,
@@ -122,50 +167,100 @@ impl Run {
         }
     }
 
-    fn advance(&mut self, now: i64) -> Result<()> {
+    fn advance_rehearsal(&mut self, now: i64) -> Result<()> {
         let now = self.event_time(now);
-        let (item_index, number) = if let Some(attempt) = self.attempts.last_mut() {
-            let item_index = self
-                .group
-                .items
-                .iter()
-                .position(|item| item.game_id == attempt.game_id)
-                .ok_or_else(|| "演练记录中的游戏缺少对应的任务组配置。".to_owned())?;
-            let failed = match self.group.items[item_index].outcome {
-                Outcome::Success => false,
-                Outcome::FailOnce => attempt.number == 1,
-                Outcome::Fail => true,
-            };
-            attempt.status = if failed {
-                AttemptStatus::Failed
-            } else {
-                AttemptStatus::Success
-            };
-            attempt.finished_at = Some(now);
-
-            if failed && attempt.number <= self.group.retries {
-                (item_index, attempt.number + 1)
-            } else {
-                (item_index + 1, 1)
-            }
-        } else {
-            (0, 1)
+        let Some(attempt) = self.attempts.last() else {
+            return self.start_attempt(0, 1, now).map(|_| ());
         };
+        let failed = match self.group.items[self.current_item_index()?].outcome {
+            Outcome::Success => false,
+            Outcome::FailOnce => attempt.number == 1,
+            Outcome::Fail => true,
+        };
+        self.advance_after_result(
+            &TaskResult {
+                success: !failed,
+                retryable: failed,
+                message: String::new(),
+            },
+            now,
+        )
+    }
 
-        if let Some(item) = self.group.items.get(item_index) {
-            self.status = RunStatus::Running;
-            self.attempts.push(Attempt {
-                game_id: item.game_id.clone(),
-                number,
-                status: AttemptStatus::Running,
-                started_at: now,
-                finished_at: None,
-            });
+    fn start_live(&mut self, validate: fn(&Item) -> Result<()>, now: i64) -> Result<()> {
+        if self.status != RunStatus::Queued {
+            return Err("真实任务缺少对应的后台执行记录。".into());
+        }
+        let now = self.event_time(now);
+        if let Some((index, message)) = self.group.invalid_live_item(validate) {
+            let attempt = self.start_attempt(index, 1, now)?;
+            attempt.complete(
+                &TaskResult {
+                    success: false,
+                    retryable: false,
+                    message,
+                },
+                RunMode::Live,
+                now,
+            );
+            self.status = RunStatus::Failed;
+            self.finished_at = Some(now);
         } else {
-            let exhausted = self.attempts.iter().any(|attempt| {
-                attempt.status == AttemptStatus::Failed && attempt.number > self.group.retries
+            self.start_attempt(0, 1, now)?;
+        }
+        Ok(())
+    }
+
+    fn start_attempt(&mut self, item_index: usize, number: u8, now: i64) -> Result<&mut Attempt> {
+        let item = self
+            .group
+            .items
+            .get(item_index)
+            .ok_or_else(|| "运行记录中的游戏缺少对应的任务组配置。".to_owned())?;
+        self.status = RunStatus::Running;
+        self.attempts.push(Attempt {
+            game_id: item.game_id.clone(),
+            number,
+            status: AttemptStatus::Running,
+            started_at: now,
+            finished_at: None,
+            message: String::new(),
+            retryable: None,
+        });
+        Ok(self.attempts.last_mut().unwrap())
+    }
+
+    fn current_item_index(&self) -> Result<usize> {
+        let attempt = self
+            .attempts
+            .last()
+            .ok_or_else(|| "运行记录缺少正在执行的游戏。".to_owned())?;
+        self.group
+            .items
+            .iter()
+            .position(|item| item.game_id == attempt.game_id)
+            .ok_or_else(|| "运行记录中的游戏缺少对应的任务组配置。".to_owned())
+    }
+
+    fn advance_after_result(&mut self, result: &TaskResult, now: i64) -> Result<()> {
+        let now = self.event_time(now);
+        let item_index = self.current_item_index()?;
+        let attempt = self.attempts.last_mut().unwrap();
+        attempt.complete(result, self.mode, now);
+        if !result.success && result.retryable && attempt.number <= self.group.retries {
+            let number = attempt.number + 1;
+            self.start_attempt(item_index, number, now)?;
+        } else if item_index + 1 < self.group.items.len() {
+            self.start_attempt(item_index + 1, 1, now)?;
+        } else {
+            let failed = self.attempts.iter().enumerate().any(|(index, attempt)| {
+                attempt.status == AttemptStatus::Failed
+                    && self
+                        .attempts
+                        .get(index + 1)
+                        .is_none_or(|next| next.game_id != attempt.game_id)
             });
-            self.status = if exhausted {
+            self.status = if failed {
                 RunStatus::Failed
             } else {
                 RunStatus::Success
@@ -185,6 +280,13 @@ impl Run {
             if attempt.status == AttemptStatus::Running {
                 attempt.status = attempt_status;
                 attempt.finished_at = Some(now);
+                if self.mode == RunMode::Live {
+                    attempt.message = match reason {
+                        StopReason::Cancelled => "真实任务已取消。",
+                        StopReason::Interrupted => "真实任务因应用退出而中断。",
+                    }
+                    .into();
+                }
             }
         }
         self.status = run_status;
@@ -214,9 +316,10 @@ enum Trigger {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum RunMode {
+pub enum RunMode {
     #[default]
     Rehearsal,
+    Live,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -255,6 +358,23 @@ struct Attempt {
     status: AttemptStatus,
     started_at: i64,
     finished_at: Option<i64>,
+    #[serde(default)]
+    message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retryable: Option<bool>,
+}
+
+impl Attempt {
+    fn complete(&mut self, result: &TaskResult, mode: RunMode, now: i64) {
+        self.status = if result.success {
+            AttemptStatus::Success
+        } else {
+            AttemptStatus::Failed
+        };
+        self.finished_at = Some(now);
+        self.message.clone_from(&result.message);
+        self.retryable = (mode == RunMode::Live && !result.success).then_some(result.retryable);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -270,11 +390,29 @@ enum AttemptStatus {
 pub struct Scheduler {
     db: Connection,
     clock_origin: Instant,
-    attempt_started: Option<Duration>,
+    rehearsal_started: Option<Duration>,
+    live_worker: Option<LiveWorker>,
+    validate_task: fn(&Item) -> Result<()>,
+    execute_task: Arc<TaskExecutor>,
+    shutting_down: Cell<bool>,
 }
 
 impl Scheduler {
     pub fn open(path: &Path, now: i64) -> Result<Self> {
+        Self::open_with_plugins(
+            path,
+            now,
+            crate::plugins::validate,
+            Arc::new(crate::plugins::execute),
+        )
+    }
+
+    fn open_with_plugins(
+        path: &Path,
+        now: i64,
+        validate_task: fn(&Item) -> Result<()>,
+        execute_task: Arc<TaskExecutor>,
+    ) -> Result<Self> {
         let mut db = store::open(path)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -287,7 +425,11 @@ impl Scheduler {
         Ok(Self {
             db,
             clock_origin: Instant::now(),
-            attempt_started: None,
+            rehearsal_started: None,
+            live_worker: None,
+            validate_task,
+            execute_task,
+            shutting_down: Cell::new(false),
         })
     }
 
@@ -296,6 +438,12 @@ impl Scheduler {
     }
 
     fn tick_at(&mut self, now: i64, elapsed: Duration) -> Result<bool> {
+        if self.shutting_down.get() {
+            return Ok(false);
+        }
+        if let Some(worker) = &mut self.live_worker {
+            worker.poll();
+        }
         let local = Local
             .timestamp_millis_opt(now)
             .single()
@@ -305,32 +453,75 @@ impl Scheduler {
         let tx = self.db.transaction().map_err(error_message)?;
         let mut changed = false;
         for group in store::groups_due(&tx, &time, &day)? {
-            // 已有活跃演练时仍记下当天触发，避免组结束后在同一分钟内重复入队。
+            // 已有活跃运行时仍记下当天触发，避免组结束后在同一分钟内重复入队。
             store::mark_scheduled(&tx, &group.id, &day)?;
             if !store::has_active_run(&tx, &group.id)? {
-                store::insert_run(&tx, &Run::new(group, Trigger::Scheduled, now))?;
+                let selection = profiles::select_for_day(&tx, group, local.weekday())?;
+                store::insert_run(&tx, &Run::new(selection, Trigger::Scheduled, now))?;
                 changed = true;
             }
         }
 
-        let mut attempt_started = self.attempt_started;
-        let waiting = attempt_started
+        let mut event_time = now;
+        let mut launch = None;
+        let mut rehearsal_started = self.rehearsal_started;
+        let mut waiting = rehearsal_started
             .is_some_and(|started| elapsed.saturating_sub(started) < ATTEMPT_DURATION);
-        if !waiting {
-            let mut event_time = now;
+        if let Some(worker) = &self.live_worker {
+            waiting = worker.result.is_none();
+            if let Some(mut run) =
+                store::run(&tx, &worker.run_id)?.filter(|run| worker.matches(run))
+            {
+                if let Some(result) = &worker.result {
+                    run.advance_after_result(result, now)?;
+                    if run.status == RunStatus::Running {
+                        launch = Some(LiveLaunch::for_run(&run)?);
+                    }
+                    event_time = run.finished_at.unwrap_or(event_time);
+                    store::update_run(&tx, &run)?;
+                    changed = true;
+                } else {
+                    let attempt = run.attempts.last_mut().unwrap();
+                    if attempt.message != worker.message {
+                        attempt.message.clone_from(&worker.message);
+                        store::update_run(&tx, &run)?;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !waiting && launch.is_none() {
             while let Some(mut run) = store::next_run(&tx)? {
-                run.advance(event_time)?;
+                match run.mode {
+                    RunMode::Rehearsal => run.advance_rehearsal(event_time)?,
+                    RunMode::Live => run.start_live(self.validate_task, event_time)?,
+                }
                 store::update_run(&tx, &run)?;
                 changed = true;
-                attempt_started = run.status.is_active().then_some(elapsed);
-                if attempt_started.is_some() {
+                rehearsal_started = None;
+                if run.status == RunStatus::Running {
+                    match run.mode {
+                        RunMode::Rehearsal => rehearsal_started = Some(elapsed),
+                        RunMode::Live => launch = Some(LiveLaunch::for_run(&run)?),
+                    }
                     break;
                 }
                 event_time = run.finished_at.unwrap_or(event_time);
             }
         }
         tx.commit().map_err(error_message)?;
-        self.attempt_started = attempt_started;
+        self.rehearsal_started = rehearsal_started;
+        if self
+            .live_worker
+            .as_ref()
+            .is_some_and(|worker| worker.result.is_some())
+        {
+            self.live_worker = None;
+        }
+        // 先持久化尝试，再执行插件。事务失败时保留后台结果供下次轮询重试写入。
+        if let Some(launch) = launch {
+            self.live_worker = Some(LiveWorker::spawn(launch, Arc::clone(&self.execute_task)));
+        }
         Ok(changed)
     }
 
@@ -338,18 +529,93 @@ impl Scheduler {
         let tx = self.db.unchecked_transaction().map_err(error_message)?;
         let groups = store::groups(&tx)?;
         let runs = store::recent_runs(&tx)?;
+        let profiles = store::profiles(&tx)?;
         tx.commit().map_err(error_message)?;
-        Ok(Snapshot { groups, runs })
+        Ok(Snapshot {
+            groups,
+            runs,
+            profiles,
+        })
     }
 
-    pub fn save_group(&mut self, mut group: Group) -> Result<Group> {
-        if group.id.is_empty() {
+    pub fn save_group(&mut self, group: Group) -> Result<Group> {
+        self.save_group_with_confirmation(group, &[])
+    }
+
+    pub fn save_scheduled(&mut self, group: Group, confirmed_week: &[Group]) -> Result<Group> {
+        self.save_group_with_confirmation(group, confirmed_week)
+    }
+
+    fn save_group_with_confirmation(
+        &mut self,
+        mut group: Group,
+        confirmed_week: &[Group],
+    ) -> Result<Group> {
+        let confirm_new_group = group.id.is_empty();
+        let submitted_name = group.name.clone();
+        if confirm_new_group {
             group.id = Uuid::new_v4().to_string();
         }
         group.name = group.name.trim().to_owned();
         group.validate()?;
-        store::save_group(&self.db, &group)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error_message)?;
+        let saved = store::group(&tx, &group.id)?;
+        if saved.as_ref().is_some_and(|saved| saved.mode != group.mode) {
+            return Err("已有任务组的运行模式不可修改，请新建任务组。".into());
+        }
+        profiles::validate_group(&tx, &group, saved.as_ref())?;
+        if let Some((_, message)) = group.invalid_live_item(self.validate_task) {
+            // 插件下架或执行模式停用后，旧的定时仍应允许原样关闭。
+            let disabling_only = saved.is_some_and(|mut original| {
+                if !original.enabled || group.enabled {
+                    return false;
+                }
+                original.enabled = false;
+                original == group
+            });
+            if !disabling_only {
+                return Err(message);
+            }
+        }
+        if group.mode == RunMode::Live && group.enabled {
+            let weekdays = [
+                Weekday::Mon,
+                Weekday::Tue,
+                Weekday::Wed,
+                Weekday::Thu,
+                Weekday::Fri,
+                Weekday::Sat,
+                Weekday::Sun,
+            ];
+            let stale_week = "真实任务的定时安排和每日任务表需要重新确认。";
+            if confirmed_week.len() != weekdays.len() {
+                return Err(stale_week.into());
+            }
+            for (weekday, confirmed) in weekdays.into_iter().zip(confirmed_week) {
+                let mut selection = profiles::select_for_day(&tx, group.clone(), weekday)?;
+                if let Some((_, message)) = selection.invalid_live_item(self.validate_task) {
+                    return Err(message);
+                }
+                if confirm_new_group {
+                    selection.id.clear();
+                }
+                selection.name.clone_from(&submitted_name);
+                if &selection != confirmed {
+                    return Err(stale_week.into());
+                }
+            }
+        }
+        store::save_group(&tx, &group)?;
+        tx.commit().map_err(error_message)?;
         Ok(group)
+    }
+
+    #[cfg(test)]
+    fn group(&self, id: &str) -> Result<Group> {
+        store::group(&self.db, id)?.ok_or_else(|| "任务组不存在。".to_owned())
     }
 
     pub fn delete_group(&mut self, id: &str) -> Result<()> {
@@ -358,7 +624,7 @@ impl Scheduler {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error_message)?;
         if store::has_active_run(&tx, id)? {
-            return Err("任务组正在排队或演练，取消后才能删除。".into());
+            return Err("任务组正在排队或运行，取消后才能删除。".into());
         }
         if !store::delete_group(&tx, id)? {
             return Err("任务组不存在。".into());
@@ -366,16 +632,54 @@ impl Scheduler {
         tx.commit().map_err(error_message)
     }
 
-    pub fn run_group(&mut self, id: &str, now: i64) -> Result<()> {
+    #[cfg(test)]
+    fn run_group(&mut self, id: &str, now: i64) -> Result<()> {
+        let current = self.group(id)?;
+        let weekday = Local.timestamp_millis_opt(now).single().unwrap().weekday();
+        let selection = profiles::select_for_day(&self.db, current.clone(), weekday)?;
+        self.enqueue_for_day(id, now, Some(&current), Some(&selection))
+    }
+
+    pub fn enqueue_for_day(
+        &mut self,
+        id: &str,
+        now: i64,
+        confirmed: Option<&Group>,
+        confirmed_selection: Option<&Group>,
+    ) -> Result<()> {
+        if self.shutting_down.get() {
+            return Err("调度器正在退出。".into());
+        }
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error_message)?;
         let group = store::group(&tx, id)?.ok_or_else(|| "任务组不存在。".to_owned())?;
-        if store::has_active_run(&tx, id)? {
-            return Err("此任务组已排队或正在演练。".into());
+        // 分组和当天的实际配置分别校验，覆盖项内容修改后分组本身可能完全相同。
+        if group.mode == RunMode::Live && confirmed != Some(&group) {
+            return Err("真实任务未确认或分组设置已变化，请刷新后重新确认。".into());
         }
-        store::insert_run(&tx, &Run::new(group, Trigger::Manual, now))?;
+        if store::has_active_run(&tx, id)? {
+            return Err("此任务组已排队或正在运行。".into());
+        }
+        let selection = if group.mode == RunMode::Live {
+            let weekday = Local
+                .timestamp_millis_opt(now)
+                .single()
+                .ok_or_else(|| "当前时间超出可用范围。".to_owned())?
+                .weekday();
+            let selection = profiles::select_for_day(&tx, group, weekday)?;
+            if confirmed_selection != Some(&selection) {
+                return Err("当天的实际任务表已变化或尚未确认，请刷新后重新确认。".into());
+            }
+            selection
+        } else {
+            group
+        };
+        if let Some((_, message)) = selection.invalid_live_item(self.validate_task) {
+            return Err(message);
+        }
+        store::insert_run(&tx, &Run::new(selection, Trigger::Manual, now))?;
         tx.commit().map_err(error_message)
     }
 
@@ -384,18 +688,38 @@ impl Scheduler {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error_message)?;
-        let mut run = store::run(&tx, id)?.ok_or_else(|| "演练记录不存在。".to_owned())?;
+        let mut run = store::run(&tx, id)?.ok_or_else(|| "运行记录不存在。".to_owned())?;
         if !run.status.is_active() {
-            return Err("此演练已经结束。".into());
+            return Err("此运行已经结束。".into());
         }
         let was_running = run.status == RunStatus::Running;
         run.stop(StopReason::Cancelled, now);
         store::update_run(&tx, &run)?;
         tx.commit().map_err(error_message)?;
         if was_running {
-            self.attempt_started = None;
+            self.rehearsal_started = None;
+        }
+        if let Some(worker) = self
+            .live_worker
+            .as_ref()
+            .filter(|worker| worker.run_id == id)
+        {
+            worker.cancel();
         }
         Ok(())
+    }
+
+    pub fn shutdown(&self) {
+        self.shutting_down.set(true);
+        if let Some(worker) = &self.live_worker {
+            worker.cancel();
+        }
+    }
+}
+
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 

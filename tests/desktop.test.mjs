@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { access, mkdir, mkdtemp, readFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -114,8 +115,15 @@ async function expectGameOrder(page, ids) {
 async function openGame(page) {
   await page.getByTestId('plugins-nav').click();
   const card = page.getByTestId('plugin-wuthering-waves');
-  await expect(card).toHaveAccessibleName('进入 鸣潮');
+  await expect(card).toHaveAccessibleName('进入 鸣潮', { timeout: 15_000 });
   await card.click();
+}
+
+async function saveGamePath(page, path) {
+  await page.getByTestId('field-gamePath').fill(path);
+  await page.getByTestId('game-settings-save').click();
+  await expect(page.getByTestId('game-settings').getByText('游戏设置已保存')).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 }
 
 async function createTable(page, name, path) {
@@ -125,8 +133,12 @@ async function createTable(page, name, path) {
   await card.click();
   await openGame(page);
   await page.getByTestId('game-settings-tab').click();
+  await expect(page.getByTestId('launch-on-demand')).toBeChecked();
   if (path) {
-    await page.getByTestId('field-gamePath').fill(path);
+    await saveGamePath(page, path);
+  } else {
+    // 显式开启的实机只读验收只连接已经打开的窗口。
+    await page.getByTestId('connect-only').check();
     await page.getByTestId('game-settings-save').click();
     await expect(page.getByTestId('game-settings').getByText('游戏设置已保存')).toBeVisible();
   }
@@ -518,8 +530,15 @@ test('旧版定时组关闭草稿跨页保存时保留最新任务表名称与�
   } finally {
     db.close();
   }
-  const {page} = await launchDesktop(t,data);
+  // Simulate the first upgrade from the bundled manager with only its SQLite database.
+  const upgraded = await mkdtemp(join(local, 'desktop-upgrade-'));
+  await copyFile(join(data, 'groups.sqlite3'), join(upgraded, 'groups.sqlite3'));
+  const {page} = await launchDesktop(t,upgraded);
   const id = key => page.getByTestId(key);
+  await expect(page.getByRole('alert').filter({hasText:'相关定时任务在安装前无法执行'})).toContainText('鸣潮');
+  await page.getByRole('alert').getByRole('button', {name:'去游戏中心'}).click();
+  await page.getByRole('button', {name:'安装插件 鸣潮'}).click();
+  await expect(id('plugin-wuthering-waves')).toHaveAccessibleName('进入 鸣潮');
   await id('groups-nav').click();
   await expect(id('schedule-enabled')).toBeChecked();
   await id('schedule-enabled').uncheck();
@@ -680,10 +699,10 @@ test('多游戏任务组可按键盘和拖拽排序，并可取消运行和定�
           value = snapshot;
           break;
         case 'game_settings':
-          value = catalog.map(({gameId}) => ({gameId, gamePath: '', paths: [], profileOrder: []}));
+          value = catalog.map(({gameId}) => ({gameId, gamePath: '', launchOnDemand: false, paths: [], profileOrder: []}));
           break;
         case 'plugin_catalog':
-          value = catalog;
+          value = { manifests: catalog, status: { warnings: [], app: null, plugins: [] }, planned: [] };
           break;
         case 'save_group':
           value = args.group;
@@ -853,13 +872,21 @@ test('任务面板可复制和禁用任务，单表运行只执行确认内容�
   await id('task-toggle').first().click();
   await saveTable(page, '临时检查');
   await id('game-settings-tab').click();
+  await expect(id('launch-on-demand')).toBeChecked();
+  await id('connect-only').check();
+  await id('game-settings-save').click();
+  await expect(id('game-settings').getByText('游戏设置已保存')).toBeVisible();
+  await expect(id('game-settings-save')).toBeDisabled();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(id('connect-only')).toBeChecked();
   await id('launch-on-demand').check();
   await id('game-settings').getByRole('button', {name:'取消', exact:true}).click();
   await expect(id('connect-only')).toBeChecked();
   await id('launch-on-demand').check();
   await id('game-settings-save').click();
-  await expect(page.getByRole('dialog')).toContainText('升级本地数据库');
+  const launchConfirmation = page.getByRole('dialog', { name: '确认保存游戏启动设置' });
+  await expect(launchConfirmation).toContainText('若未打开，将尝试启动一次');
+  await expect(launchConfirmation).not.toContainText('升级本地数据库');
   await id('profile-confirm').click();
   await expect(id('game-settings').getByText('游戏设置已保存')).toBeVisible();
   await capture('launch');
@@ -898,7 +925,7 @@ test('任务面板可复制和禁用任务，单表运行只执行确认内容�
   await expect(id('run-status')).toHaveCount(1);
 });
 
-test('内置鸣潮和绝区零分开配置，第一款路径错误时继续第二款', {
+test('鸣潮和绝区零分开配置，第一款路径错误时继续第二款', {
   skip: process.platform !== 'win32' && '需要 Windows WebView2',
   timeout: 60_000,
 }, async t => {
@@ -911,15 +938,14 @@ test('内置鸣潮和绝区零分开配置，第一款路径错误时继续第�
   await saveTable(page, '鸣潮巡检');
   await id('game-center-back').click();
   const card = id('plugin-zenless-zone-zero');
+  await expect(card).toHaveAccessibleName('安装插件 绝区零');
   await card.click();
-  await expect(card).toHaveAccessibleName('进入 绝区零');
+  await expect(card).toHaveAccessibleName('进入 绝区零', { timeout: 15_000 });
   await card.click();
   await id('game-settings-tab').click();
   await expect(id('plugin-version')).toHaveText('v' + zenless.version);
-  await expect(id('launch-on-demand')).toHaveCount(0);
-  await id('field-gamePath').fill(join(data, 'invalid-zzz.exe'));
-  await id('game-settings-save').click();
-  await expect(id('game-settings').getByText('游戏设置已保存')).toBeVisible();
+  await expect(id('launch-on-demand')).toBeChecked();
+  await saveGamePath(page, join(data, 'invalid-zzz.exe'));
   await id('diagnose-game').click();
   await expect(id('diagnostic-result')).toContainText('ZenlessZoneZero.exe');
   await id('game-tasks-tab').click();
@@ -957,6 +983,232 @@ test('内置鸣潮和绝区零分开配置，第一款路径错误时继续第�
   await id('run-status').click();
   await expect(id('attempt-row')).toHaveText([/鸣潮.*失败/s,/绝区零.*失败/s]);
   await expect(id('attempt-message')).toHaveText([/Wuthering Waves\.exe/, /ZenlessZoneZero\.exe/]);
+});
+
+test('仓库设置校验应用内代理和来源，保存后按顺序刷新索引', {
+  skip: process.platform !== 'win32' && '需要 Windows WebView2',
+  timeout: 45_000,
+}, async t => {
+  const local = join(root, '.local');
+  await mkdir(local, { recursive: true });
+  const data = await mkdtemp(join(local, 'desktop-repository-'));
+  const { page } = await launchDesktop(t, data);
+  const id = name => page.getByTestId(name);
+  const proxy = id('repository-proxy');
+  const sources = id('repository-source');
+  const save = id('repository-settings-save');
+  const warnings = id('repository-warning');
+  const localVersion = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
+  const { app: officialRelease } = JSON.parse(await readFile(join(root, 'registry', 'index.json'), 'utf8'));
+  const first = 'test-owner/FirstRepo';
+  const second = 'test-owner/SecondRepo';
+  const official = 'azathrix/OneManager';
+  const sourceValues = () => sources.evaluateAll(inputs => inputs.map(input => input.value));
+
+  await id('settings-nav').click();
+  await expect(id('repository-settings')).toBeVisible();
+  await expect(id('repository-app-local')).toHaveText(localVersion);
+  await expect(proxy).toBeEnabled();
+  await expect(proxy).toHaveValue('');
+  await expect(sources).toHaveCount(1);
+  await expect(sources.first()).toHaveValue(official);
+  await expect(sources.first()).not.toBeEditable();
+  if (process.env.ONEMANAGER_SCREENSHOTS) await page.screenshot({path:join(data,'repository.png'),animations:'disabled'});
+  await expect(id('repository-plugin-row').filter({ hasText: '鸣潮' })).toContainText(official);
+  await expect(id('repository-plugin-row').filter({ hasText: '绝区零' })).toContainText(official);
+  await expect(id('repository-app-version')).toHaveText(officialRelease.version);
+  await expect(id('repository-app-notes')).toHaveText(officialRelease.notes);
+  await expect(id('repository-download-manager')).toBeDisabled();
+
+  await proxy.fill('http://user:password@127.0.0.1:7890');
+  await expect(id('repository-settings')).toContainText('代理地址不能包含账号或密码');
+  await expect(save).toBeDisabled();
+  await proxy.fill('http://127.0.0.1:7890');
+  await expect(save).toBeEnabled();
+  const socks = 'socks5h://127.0.0.1:7890';
+  await proxy.fill(socks);
+  await expect(save).toBeEnabled();
+  await id('repository-source-add').click();
+  await sources.last().fill('https://example.test/repository');
+  await expect(save).toBeDisabled();
+  await sources.last().fill(first);
+  await id('repository-source-add').click();
+  await sources.last().fill(first.toLowerCase());
+  await expect(id('repository-settings')).toContainText('请移除重复的仓库');
+  await expect(save).toBeDisabled();
+  await sources.last().fill(second);
+  await save.click();
+  await expect(warnings.filter({ hasText: first })).toBeVisible();
+  await expect(warnings.filter({ hasText: second })).toBeVisible();
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await id('settings-nav').click();
+  await expect(proxy).toHaveValue(socks);
+  await expect.poll(sourceValues).toEqual([official, first, second]);
+  await id('repository-source-remove').first().click();
+  await proxy.fill('direct');
+  await save.click();
+  await expect(warnings.filter({ hasText: first })).toHaveCount(0);
+  await expect(warnings.filter({ hasText: second })).toBeVisible();
+  await id('repository-refresh').click();
+  await expect(id('repository-refresh')).toBeEnabled();
+  expect(JSON.parse(await readFile(join(data, 'repository', 'settings.json'), 'utf8')))
+    .toEqual({ sources: [official, second], proxy: 'direct' });
+
+  // Exercise the offline cache and the third-party trust prompt without a runnable package.
+  const key = createHash('sha256').update(second).digest('hex');
+  await writeFile(join(data, 'repository', 'catalogs', key + '.json'), JSON.stringify({
+    protocol: 1,
+    plugins: [{id: 'other-game', name: '离线测试插件', version: '2.0.0', notes: '本地样本', sha256: 'a'.repeat(64)}],
+  }), { flag: 'wx' });
+  await id('repository-refresh').click();
+  await expect(warnings.filter({hasText: second})).toContainText('已使用上次索引');
+  await id('plugins-nav').click();
+  await id('plugin-other-game').click();
+  const trust = page.getByRole('dialog', {name:'确认第三方插件来源'});
+  await expect(trust).toContainText(second);
+  await expect(trust).toContainText('离线测试插件 v2.0.0');
+  await trust.getByRole('button', {name:'取消'}).click();
+  await expect(trust).toBeHidden();
+  await expect(id('plugin-other-game')).toHaveAccessibleName('安装插件 离线测试插件');
+  await expect(id('plugin-catalog')).not.toContainText('安装插件失败');
+});
+
+test('缺表游戏可加入定时草稿，手动队列独立保存顺序并生成报告', {
+  skip: process.platform !== 'win32' && '需要 Windows WebView2',
+  timeout: 90_000,
+}, async t => {
+  const local = join(root, '.local');
+  await mkdir(local, { recursive: true });
+  const data = await mkdtemp(join(local, 'desktop-manual-queue-'));
+  const { page } = await launchDesktop(t, data);
+  const id = name => page.getByTestId(name);
+  const standard = '鸣潮巡检一';
+  const later = '鸣潮巡检二';
+  const removed = '鸣潮临时表';
+  const zen = '绝区零巡检';
+  const scheduled = '固定定时安排';
+  const wwPath = join(data, 'invalid-manual-ww.exe');
+  const zenPath = join(data, 'invalid-manual-zzz.exe');
+  const time = new Date(Date.now() + 2 * 3_600_000).toTimeString().slice(0, 5);
+
+  await createTable(page, standard, wwPath);
+  await saveTable(page, standard);
+  for (const name of [later, removed]) {
+    await id('profile-copy').click();
+    await id('profile-name').fill(name);
+    await saveTable(page, name);
+  }
+  await id('game-center-back').click();
+  const zenCard = id('plugin-zenless-zone-zero');
+  await expect(zenCard).toHaveAccessibleName('安装插件 绝区零');
+  await zenCard.click();
+  await expect(zenCard).toHaveAccessibleName('进入 绝区零', { timeout: 15_000 });
+  await zenCard.click();
+  await id('game-settings-tab').click();
+  await expect(id('launch-on-demand')).toBeChecked();
+  await saveGamePath(page, zenPath);
+  await expect(id('profile-option')).toHaveCount(0);
+
+  await id('groups-nav').click();
+  await id('new-schedule').click();
+  await id('group-name').fill(scheduled);
+  await id('group-time').fill(time);
+  await id('add-schedule-game').click();
+  const emptyGame = id('pick-zenless-zone-zero');
+  await expect(emptyGame).toContainText('暂无任务表');
+  await expect(emptyGame).toBeEnabled();
+  await emptyGame.click();
+  await expectGameOrder(page, ['zenless-zone-zero']);
+  await expect(id('schedule-no-tables')).toBeVisible();
+  await expect(id('save-group')).toBeDisabled();
+  await id('schedule-create-table').click();
+  await expect(id('plugins-nav')).toHaveAttribute('aria-current', 'page');
+  await expect(id('game-tasks')).toBeVisible();
+  await expect(id('game-tasks-tab')).toHaveAttribute('aria-current', 'page');
+  await id('profile-name').fill(zen);
+  await addTask(page, 'check-window');
+  await saveTable(page, zen);
+
+  await id('groups-nav').click();
+  await expect(id('group-name')).toHaveValue(scheduled);
+  await expect(id('group-time')).toHaveValue(time);
+  await expectGameOrder(page, ['zenless-zone-zero']);
+  await expect(id('schedule-no-tables')).toHaveCount(0);
+  await id('add-schedule-rule').click();
+  await id('group-profile').selectOption({ label: zen });
+  await id('schedule-every-day').click();
+  await id('schedule-enabled').check();
+  await id('save-group').click();
+  await id('confirm-schedule').click();
+  await saved(page, scheduled);
+
+  await dashboard(page, scheduled);
+  const choice = name => id('manual-profile').and(page.getByRole('checkbox', { name, exact: true }));
+  const rows = id('manual-queue-row');
+  const queueGame = gameId => id('manual-queue-game').and(page.locator(`[data-game-id="${gameId}"]`));
+  const row = name => rows.filter({ hasText: name });
+  await expect(id('run-manual')).toBeDisabled();
+  for (const name of [standard, zen, later, removed]) await choice(name).check();
+  await expect(rows).toHaveText([standard, later, removed, zen]);
+  await row(later).getByTestId('manual-row-up').click();
+  await queueGame('zenless-zone-zero').getByTestId('manual-game-up').click();
+  await expect(rows).toHaveText([zen, later, standard, removed]);
+  await row(removed).getByTestId('manual-row-remove').click();
+  await expect(choice(removed)).not.toBeChecked();
+  await expect(rows).toHaveText([zen, later, standard]);
+
+  await choice(removed).check();
+  await id('plugins-nav').click();
+  await id('game-center-back').click();
+  await openGame(page);
+  const retiredTable = id('profile-option').filter({ hasText: removed });
+  await retiredTable.click();
+  await id('profile-delete').click();
+  await id('profile-confirm').click();
+  await expect(retiredTable).toHaveCount(0);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await dashboard(page, scheduled);
+  await expect(rows).toHaveCount(4);
+  await expect(id('manual-queue-stale')).toBeVisible();
+  await expect(id('run-manual')).toBeDisabled();
+  await row('任务表已删除').getByTestId('manual-row-remove').click();
+  await expect(rows).toHaveText([zen, later, standard]);
+  await expect(id('manual-queue-stale')).toHaveCount(0);
+
+  if (process.env.ONEMANAGER_SCREENSHOTS) await page.screenshot({path:join(data,'manual.png'),animations:'disabled'});
+  await id('run-manual').click();
+  const confirmation = page.getByRole('dialog', { name: '确认手动调度' });
+  const planOrder = ['绝区零 · ' + zen, '鸣潮 · ' + later, '鸣潮 · ' + standard];
+  await expect(confirmation.locator('.games > li > b')).toHaveText(planOrder);
+  await expect(confirmation.getByTestId('confirmed-launch')).toHaveCount(2);
+  await expect(confirmation).toContainText(zenPath);
+  await expect(confirmation).toContainText(wwPath);
+  await expect(id('run-status')).toHaveCount(0);
+  await confirmation.getByRole('button', { name: '返回' }).click();
+  await expect(id('run-status')).toHaveCount(0);
+  await id('run-manual').click();
+  await confirmation.getByTestId('confirm-live').click();
+  await expect(id('run-status')).toContainText('失败', { timeout: 25_000 });
+  await id('run-status').click();
+  const report = page.locator('.details');
+  await expect(report).toContainText('手动真实运行');
+  await expect(report).toContainText('3 张任务表');
+  // Invalid paths are non-retryable. The next game still runs, but further tables
+  // of the same failed game must be reported separately without being started.
+  await expect(id('attempt-row').locator('.task-name')).toHaveText([/绝区零巡检/, /鸣潮巡检二/]);
+  await expect(id('queue-result')).toHaveText(['鸣潮 · 鸣潮巡检一 · 未执行']);
+  await report.getByText('查看当次任务表和参数').click();
+  await expect(report.locator('.games > li > b')).toHaveText(planOrder);
+
+  await id('groups-nav').click();
+  await expect(id('group-link')).toHaveCount(1);
+  await saved(page, scheduled);
+  await expect(id('schedule-enabled')).toBeChecked();
+  await expect(id('group-time')).toHaveValue(time);
+  await expectGameOrder(page, ['zenless-zone-zero']);
+  await expect(id('group-profile').locator('option:checked')).toHaveText(zen);
+  for (let day = 1; day <= 7; day++) await expect(id('schedule-day-' + day)).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对', {

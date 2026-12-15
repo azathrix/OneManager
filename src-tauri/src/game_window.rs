@@ -48,7 +48,7 @@ use windows::{
 };
 use winreg::{enums::*, RegKey};
 
-pub use launch::connect_wuthering;
+pub use launch::{connect_wuthering, connect_zenless};
 
 const GAME_DIRECTORY: &str = "Wuthering Waves Game";
 const LAUNCHER: &str = "Wuthering Waves.exe";

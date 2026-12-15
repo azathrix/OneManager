@@ -1,10 +1,12 @@
-//! 国服快捷手册。用户先打开手册，后续仅操作连续两帧可确认的文字目标。
+//! 国服快捷手册。后台输入以连续两帧确认的界面和目标为前提。
+mod startup;
+
 use super::{
     desktop::{Job, Session},
     fail, input_access, Diagnosis, Plugin, Task,
 };
 use crate::{
-    game_window::{discover_zenless, find_zenless},
+    game_window::{connect_zenless, discover_zenless, find_zenless},
     scheduler::{Progress, StepStatus, TaskResult},
     vision::Line,
 };
@@ -17,10 +19,11 @@ use std::{
 
 pub(super) const PLUGIN: Plugin = Plugin {
     game_id: "zenless-zone-zero",
-    can_launch: false,
+    can_launch: true,
     entry: "handbook",
     manifest: include_str!("zenless.json"),
     defaults: || json!({"gamePath":discover_zenless(),"tasks":[{"id":"start","taskId":"check-window","params":{"sampleIntervalMs":700,"requireHandbook":false}}]}),
+    diagnose,
     validate_manifest: |tasks: &[Task]| {
         if tasks.len() != 3 {
             return Err("绝区零任务定义不完整".into());
@@ -31,7 +34,7 @@ pub(super) const PLUGIN: Plugin = Plugin {
         Ok(())
     },
     validate: |v| parse(v).map(|_| ()),
-    run: |v, cancel, tx, _| run(v, cancel, tx),
+    run,
 };
 
 #[derive(Deserialize)]
@@ -130,6 +133,7 @@ trait Screen {
     fn read(&self) -> Result<Vec<Line>, String>;
     fn wait(&self, ms: u64) -> Result<(), String>;
     fn click(&self, point: Point) -> Result<(), String>;
+    fn open_handbook(&self) -> Result<(), String>;
     fn preflight(&self) -> Result<(), String> {
         Ok(())
     }
@@ -143,6 +147,10 @@ impl Screen for Session<'_> {
     }
     fn click(&self, point: Point) -> Result<(), String> {
         self.mouse(point, true)
+    }
+    fn open_handbook(&self) -> Result<(), String> {
+        use windows::Win32::UI::Input::KeyboardAndMouse::VK_F2;
+        self.send_key(VK_F2.0)
     }
     fn preflight(&self) -> Result<(), String> {
         self.target().map(|_| ())
@@ -346,7 +354,12 @@ fn execute(io: &impl Screen, action: &Action) -> Outcome {
         .unwrap_or_else(|error| (Unknown, format!("领取结果不明，已停止，不会重试。{error}"))))
 }
 
-fn run(value: &Value, cancelled: Arc<AtomicBool>, messages: Sender<Progress>) -> TaskResult {
+fn run(
+    value: &Value,
+    cancelled: Arc<AtomicBool>,
+    messages: Sender<Progress>,
+    allow_start: bool,
+) -> TaskResult {
     let job = Job {
         cancelled,
         messages,
@@ -355,13 +368,23 @@ fn run(value: &Value, cancelled: Arc<AtomicBool>, messages: Sender<Progress>) ->
         let (path, steps) = parse(value)?;
         job.check()?;
         job.progress("正在核对绝区零客户端和后台窗口…");
-        let window = find_zenless(&path)?;
+        let (window, starting) = connect_zenless(
+            &path,
+            allow_start,
+            || job.check(),
+            |ms| job.wait(ms),
+            |note| job.progress(note),
+        )?;
+        let io = Session(&job, &window);
+        if needs_handbook(&steps) {
+            startup::prepare(&io, allow_start, starting, |note| job.progress(note))?;
+        }
         let mut results = Vec::new();
         for (id, action) in steps {
             job.check()?;
             job.step_progress(&id, StepStatus::Running, action.name());
-            let (mut status, note) = execute(&Session(&job, &window), &action)
-                .unwrap_or_else(|e| (StepStatus::Failed, e));
+            let (mut status, note) =
+                execute(&io, &action).unwrap_or_else(|e| (StepStatus::Failed, e));
             if job.check().is_err() {
                 status = StepStatus::Cancelled
             }
@@ -381,6 +404,12 @@ fn run(value: &Value, cancelled: Arc<AtomicBool>, messages: Sender<Progress>) ->
         },
         Err(e) => fail(e),
     }
+}
+
+fn needs_handbook(steps: &[(String, Action)]) -> bool {
+    steps
+        .iter()
+        .any(|(_, action)| !matches!(action, Action::CheckWindow { .. }))
 }
 
 #[cfg(test)]

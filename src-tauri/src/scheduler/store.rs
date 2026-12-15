@@ -210,6 +210,17 @@ pub(super) fn has_active_run(db: &Connection, id: &str) -> Result<bool> {
 }
 
 pub(super) fn insert_run(db: &Connection, run: &Run) -> Result<()> {
+    // 手动调度可在没有多表定时组的旧库中创建同一游戏的多表快照。
+    if run
+        .group
+        .items
+        .windows(2)
+        .any(|rows| rows[0].game_id == rows[1].game_id)
+        && data_version(db)? < MULTI_PROFILE_DATA_VERSION
+    {
+        db.pragma_update(None, "user_version", MULTI_PROFILE_DATA_VERSION)
+            .map_err(error_message)?;
+    }
     let mut data = serde_json::to_value(run).map_err(error_message)?;
     retain_legacy_item_field(&mut data["group"]);
     db.execute(

@@ -30,6 +30,7 @@ pub(super) const PLUGIN: Plugin = Plugin {
             "tasks": [{"id":"start","taskId":"probe-window","params":{"requireDailyPage":false}}]
         })
     },
+    diagnose,
     validate_manifest,
     validate: |value| parse(value).map(|_| ()),
     run,
@@ -163,6 +164,30 @@ impl Check {
             Self::ReviewRewards { .. } => "检查领奖状态",
         }
     }
+
+    fn read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::ProbeWindow { .. } | Self::InspectDaily { .. } | Self::ReviewRewards { .. }
+        )
+    }
+}
+
+fn automatic_launch_login(checks: &[(String, Check)]) -> bool {
+    let mut needs_login = false;
+    for (_, check) in checks {
+        match check {
+            Check::Accounts(_)
+            | Check::Assist(
+                assist::Assist::AutoLogin { .. }
+                | assist::Assist::Combined {
+                    auto_login: true, ..
+                },
+            ) => return false,
+            _ => needs_login |= !check.read_only(),
+        }
+    }
+    needs_login
 }
 
 fn validate_manifest(tasks: &[Task]) -> Result<(), String> {
@@ -364,7 +389,7 @@ fn probe(io: &impl Control, require_daily: bool) -> Result<String, String> {
         "游戏页面待确认"
     };
     Ok(format!(
-        "后台窗口 · 连续画面采集成功，识别到 {} 行文字 · {scene} · 未发送输入",
+        "后台窗口 · 连续画面采集成功，识别到 {} 行文字 · {scene} · 本步骤未发送输入",
         lines.len()
     ))
 }
@@ -529,13 +554,22 @@ fn run(
         let (path, checks) = parse(value)?;
         job.check()?;
         job.progress("正在核对游戏安装、签名和后台窗口…");
-        let w = crate::game_window::connect_wuthering(
+        let (w, starting) = crate::game_window::connect_wuthering(
             &path,
             allow_start,
             || job.check(),
             |ms| job.wait(ms),
             |note| job.progress(note),
         )?;
+        let io = Session(&job, &w);
+        let prepare_login = allow_start && automatic_launch_login(&checks);
+        if prepare_login {
+            assist::prepare_login(&io, starting)?;
+        } else if starting && checks.iter().all(|(_, check)| check.read_only()) {
+            job.progress(
+                "只读检查将读取当前画面。如需检查日常，请先登录，或将检查加入可操作任务表。",
+            );
+        }
         let mut results = Vec::new();
         for (index, (id, check)) in checks.iter().enumerate() {
             job.check()?;
@@ -543,14 +577,15 @@ fn run(
             job.step_progress(id, StepStatus::Running, &title);
             // The scheduler retries the entire table. Only a failed initial screen
             // probe can be repeated without repeating an earlier side effect.
-            retryable = index == 0
+            retryable = !starting
+                && !prepare_login
+                && index == 0
                 && matches!(
                     check,
                     Check::ProbeWindow {
                         require_daily_page: false
                     }
                 );
-            let io = Session(&job, &w);
             let (mut status, mut text) = execute_step(&io, check);
             if matches!(check, Check::ProbeWindow { .. }) && status == StepStatus::Success {
                 let access = input_access(w.check_input_access())
@@ -585,6 +620,30 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn implicit_login_only_prepares_tables_that_send_input_without_own_login() {
+        let probe =
+            json!({"id":"probe","taskId":"probe-window","params":{"requireDailyPage":false}});
+        let inspect = json!({"id":"inspect","taskId":"inspect-daily","params":{
+            "sampleIntervalMs":700,"minimumScore":0
+        }});
+        let claim = json!({"id":"claim","taskId":"claim-daily","params":{
+            "sampleIntervalMs":700,"autoNavigate":true,"claimGoals":true,"claimMilestones":true
+        }});
+        let mut login = json!({"id":"login","taskId":"auto-login","params":{
+            "durationSeconds":10,"sampleIntervalMs":500
+        }});
+        let prepares = |tasks: Vec<Value>| {
+            let (_, checks) = parse(&json!({"gamePath":"","tasks":tasks})).unwrap();
+            automatic_launch_login(&checks)
+        };
+        assert!(!prepares(vec![probe.clone(), inspect]));
+        assert!(prepares(vec![probe.clone(), claim.clone()]));
+        assert!(!prepares(vec![probe.clone(), login.clone(), claim.clone()]));
+        login["enabled"] = json!(false);
+        assert!(prepares(vec![probe, login, claim]));
+    }
 
     #[test]
     fn disabled_steps_are_validated_but_excluded_from_execution() {

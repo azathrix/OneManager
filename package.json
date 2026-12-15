@@ -1,7 +1,7 @@
 {
   "name": "onemanager",
   "private": true,
-  "version": "0.3.14",
+  "version": "0.3.15",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,6 +9,7 @@
     "tauri": "tauri",
     "desktop": "tauri dev",
     "build:desktop": "tauri build --debug --no-bundle",
+    "build:registry": "node scripts/build-registry.mjs",
     "test:desktop": "node --test tests/desktop.test.mjs"
   },
   "dependencies": {

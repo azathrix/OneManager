@@ -5,7 +5,7 @@ import { attemptIndex, game, isActive, stepRows, taskSummary, runLabel, statusLa
 import RunPlan from './RunPlan.vue'
 import GameIcon from './GameIcon.vue'
 
-const props = defineProps<{ runs: Run[]; plugins: Plugin[]; busy: boolean }>()
+const props = defineProps<{ runs: Run[]; plugins: Plugin[]; busy: boolean; cancelling: boolean }>()
 const emit = defineEmits<{ cancel: [id: string]; locate: [gameId: string, profileId?: string] }>()
 const opened = ref<string>()
 const filters = ['全部', '异常', '已取消']
@@ -72,7 +72,7 @@ function format(ms: number) {
       <p v-if="needsReview(r)" class="review-warning">部分操作已发出，结果尚未确认。请先在游戏内核对奖励或消耗，再决定是否重跑。</p>
       <div class="flex meta">
         {{ r.trigger === 'manual' ? '手动真实运行' : '定时真实运行' }} · {{ gameIds(r).length }} 款游戏 · {{ r.group.items.length }} 张任务表 · 每款最多重试 {{ r.group.retries }} 次
-        <button v-if="isActive(r)" class="push failed" :disabled="busy" @click="emit('cancel',r.id)">
+        <button v-if="isActive(r)" class="push failed" :disabled="cancelling" @click="emit('cancel',r.id)">
           取消运行
         </button>
       </div>

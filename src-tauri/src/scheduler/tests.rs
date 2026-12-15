@@ -744,6 +744,19 @@ fn select_profile(item: &mut Item, profile: &Profile) {
     item.config = profile.config.clone();
 }
 
+fn manual_item(profile: &Profile, launch_on_demand: bool) -> Item {
+    Item {
+        game_id: profile.game_id.clone(),
+        launch_on_demand,
+        profile_id: Some(profile.id.clone()),
+        profile_name: Some(profile.name.clone()),
+        task_id: Some(profile.task_id.clone()),
+        config: profile.config.clone(),
+        overrides: Default::default(),
+        rules: None,
+    }
+}
+
 fn profiled_group(scheduler: &mut Scheduler, id: &str, game_count: usize) -> Group {
     let mut group = live_group(id, game_count);
     for item in &mut group.items {
@@ -778,6 +791,139 @@ fn resolve_week(scheduler: &Scheduler, group: &Group) -> Vec<Group> {
         .map(|day| profiles::select_for_day(&scheduler.db, group.clone(), day).unwrap())
         .into_iter()
         .collect()
+}
+
+#[test]
+fn manual_run_keeps_selected_order_and_leaves_the_scheduled_slot_available() {
+    let (_directory, mut scheduler, calls) = mock_live_scheduler();
+    let mut daily = save_profile(&mut scheduler, "game-2", "日常", 1);
+    let weekly = save_profile(&mut scheduler, "game-2", "周常", 2);
+    let other_game = save_profile(&mut scheduler, "game-1", "日常", 3);
+    scheduler.initialize_games().unwrap();
+    scheduler
+        .db
+        .execute("UPDATE game_installations SET launch_on_demand = 1", [])
+        .unwrap();
+
+    let now = local_time(12, 6, 0);
+    let mut scheduled = live_group("morning", 0);
+    scheduled.enabled = true;
+    scheduled.time = "06:00".into();
+    scheduled.items = vec![manual_item(&weekly, false)];
+    let week = resolve_week(&scheduler, &scheduled);
+    scheduler.save_scheduled(scheduled.clone(), &week).unwrap();
+    let schema_version = |db: &Connection| {
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+            .unwrap()
+    };
+    assert_eq!(schema_version(&scheduler.db), 3);
+
+    let confirmed = [
+        manual_item(&weekly, true),
+        manual_item(&daily, false),
+        manual_item(&other_game, true),
+    ];
+    scheduler.enqueue_manual(&confirmed, now).unwrap();
+    assert_eq!(schema_version(&scheduler.db), 4);
+    let snapshot = scheduler.snapshot().unwrap();
+    assert_eq!(snapshot.groups, vec![scheduled.clone()]);
+    assert_eq!(snapshot.runs.len(), 1);
+    let manual = &snapshot.runs[0];
+    assert_eq!(manual.trigger, Trigger::Manual);
+    assert_eq!(manual.status, RunStatus::Queued);
+    assert_eq!(manual.group.name, "手动调度");
+    assert_eq!(manual.group.items.as_slice(), &confirmed);
+    assert_eq!(
+        scheduler
+            .db
+            .query_row("SELECT count(*) FROM scheduled_days", [], |row| row
+                .get::<_, u32>(0))
+            .unwrap(),
+        0
+    );
+    assert!(scheduler
+        .enqueue_manual(&confirmed[2..], now)
+        .unwrap_err()
+        .contains("排队"));
+    assert!(scheduler
+        .enqueue_profile(&confirmed[0], now)
+        .unwrap_err()
+        .contains("排队"));
+
+    daily.config["value"] = json!(9);
+    scheduler.save_profile(daily, &[]).unwrap();
+    assert!(tick(&mut scheduler, now).unwrap());
+    let snapshot = scheduler.snapshot().unwrap();
+    let automatic = snapshot
+        .runs
+        .iter()
+        .find(|run| run.trigger == Trigger::Scheduled)
+        .unwrap();
+    assert_eq!(automatic.group.id, scheduled.id);
+    assert_eq!(automatic.status, RunStatus::Queued);
+    for (index, item) in confirmed.iter().enumerate() {
+        let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+        assert_eq!(&call.item, item);
+        assert!(calls.try_recv().is_err());
+        call.finish(&mut scheduler, true, false, "完成");
+        assert!(tick(&mut scheduler, now + index as i64 + 1).unwrap());
+    }
+    let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert_eq!(call.item, confirmed[0]);
+    call.finish(&mut scheduler, true, false, "完成");
+    assert!(tick(&mut scheduler, now + 4).unwrap());
+    let history = scheduler.snapshot().unwrap();
+    assert_eq!(history.runs.len(), 2);
+    let finished = history.runs.iter().find(|run| run.id == manual.id).unwrap();
+    assert_eq!(finished.status, RunStatus::Success);
+    assert_eq!(finished.attempts.len(), confirmed.len());
+    assert_eq!(finished.group.items.as_slice(), &confirmed);
+}
+
+#[test]
+fn manual_run_rejects_invalid_rows_and_stale_confirmation_atomically() {
+    let (_directory, mut scheduler, _calls) = mock_live_scheduler();
+    let daily = save_profile(&mut scheduler, "game-1", "日常", 1);
+    let weekly = save_profile(&mut scheduler, "game-1", "周常", 2);
+    let other_game = save_profile(&mut scheduler, "game-2", "日常", 3);
+    scheduler.initialize_games().unwrap();
+    let first = manual_item(&daily, false);
+    let second = manual_item(&weekly, false);
+    let other = manual_item(&other_game, false);
+    let mut stale = second.clone();
+    stale.config["value"] = json!(42);
+    let mut wrong_game = second.clone();
+    wrong_game.game_id.clone_from(&other.game_id);
+    let mut missing = second.clone();
+    missing.profile_id = Some("deleted-profile".into());
+    let mut forged_launch = second.clone();
+    forged_launch.launch_on_demand = true;
+    let now = local_time(12, 6, 0);
+    for (rows, error) in [
+        (vec![], "至少选择"),
+        (vec![first.clone(), first.clone()], "不能重复"),
+        (
+            vec![first.clone(), other.clone(), second.clone()],
+            "连续排列",
+        ),
+        (vec![first.clone(), stale], "已变化"),
+        (vec![first.clone(), wrong_game], "所选游戏一致"),
+        (vec![first.clone(), missing], "任务表不存在"),
+        (vec![first.clone(), forged_launch], "启动方式已变化"),
+    ] {
+        assert!(scheduler
+            .enqueue_manual(&rows, now)
+            .unwrap_err()
+            .contains(error));
+    }
+    scheduler.disable_game(&other.game_id).unwrap();
+    assert!(scheduler
+        .enqueue_manual(&[first, other], now)
+        .unwrap_err()
+        .contains("先在游戏中心安装"));
+    let snapshot = scheduler.snapshot().unwrap();
+    assert!(snapshot.runs.is_empty());
+    assert!(snapshot.groups.is_empty());
 }
 
 #[test]

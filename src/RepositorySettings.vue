@@ -1,0 +1,318 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { Download, GitFork, Package, Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import packageInfo from '../package.json'
+
+interface Release {
+  version: string
+  notes: string
+  sha256: string
+}
+
+interface PluginRelease extends Release {
+  id: string
+  name: string
+  repo: string
+  installedVersion?: string | null
+}
+
+interface Preferences {
+  sources: string[]
+  proxy: string
+}
+
+const props = defineProps<{
+  status?: { warnings: string[]; app?: Release | null; plugins: PluginRelease[] } | null
+  loading: boolean
+  busy: boolean
+}>()
+const emit = defineEmits<{ refresh: []; update: [id: string] }>()
+
+const official = 'azathrix/OneManager'
+const maxExtraSources = 7
+const localVersion = packageInfo.version
+const sources = ref<{ key: number; value: string }[]>([])
+const proxy = ref('')
+const original = ref<Preferences>()
+const sourceList = ref<HTMLElement>()
+const reading = ref(false)
+const saving = ref(false)
+const settingsError = ref('')
+const settingsMessage = ref('')
+const downloading = ref(false)
+const downloadError = ref('')
+const downloadPath = ref('')
+let sourceKey = 0
+
+const preferences = computed(() => ({ sources: [official, ...sources.value.map(row => row.value.trim())], proxy: proxy.value.trim() }))
+const changed = computed(() => Boolean(original.value) && JSON.stringify(preferences.value) !== JSON.stringify(original.value))
+const sourceError = computed(() => {
+  const repos = preferences.value.sources
+  if (repos.some(repo => repo.length > 160 || !/^[a-z\d._-]+\/[a-z\d._-]+$/i.test(repo) || repo.split('/').some(part => part === '.' || part === '..'))) {
+    return '请按 owner/repo 格式填写每个仓库。'
+  }
+  if (new Set(repos.map(repo => repo.toLowerCase())).size !== repos.length) return '请移除重复的仓库。'
+  return ''
+})
+const proxyError = computed(() => {
+  const address = preferences.value.proxy
+  if (!address || address === 'direct') return ''
+  const formatError = '请输入有效的 HTTP、HTTPS、SOCKS5 或 SOCKS5H 代理地址。'
+  if (!/^(https?|socks5h?):\/\//i.test(address) || /\s/.test(address)) return formatError
+  if (address.includes('@')) return '代理地址不能包含账号或密码。'
+  try {
+    const url = new URL(address)
+    if (!url.hostname || (url.pathname !== '' && url.pathname !== '/') || url.search || url.hash) return formatError
+    return ''
+  } catch {
+    return formatError
+  }
+})
+const canSave = computed(() => changed.value && !sourceError.value && !proxyError.value && !saving.value && !props.loading)
+const managerRelease = computed(() => props.status?.app)
+const managerUpdate = computed(() => Boolean(managerRelease.value && isNewer(managerRelease.value.version, localVersion)))
+
+function isNewer(candidate: string, installed: string) {
+  const version = /^(\d+)\.(\d+)\.(\d+)(?:-([\w.-]+))?(?:\+[\w.-]+)?$/
+  const from = installed.match(version)
+  const to = candidate.match(version)
+  if (!from || !to) return false
+  for (let i = 1; i <= 3; i++) {
+    const diff = BigInt(to[i]) - BigInt(from[i])
+    if (diff) return diff > 0n
+  }
+  if (!from[4] || !to[4]) return Boolean(from[4] && !to[4])
+  const oldParts = from[4].split('.')
+  const newParts = to[4].split('.')
+  for (let i = 0; i < Math.min(oldParts.length, newParts.length); i++) {
+    const previous = oldParts[i]
+    const next = newParts[i]
+    if (previous === next) continue
+    const prevNumber = /^\d+$/.test(previous)
+    const nextNumber = /^\d+$/.test(next)
+    if (prevNumber && nextNumber) return BigInt(next) > BigInt(previous)
+    if (prevNumber !== nextNumber) return prevNumber
+    return next > previous
+  }
+  return newParts.length > oldParts.length
+}
+
+function setPreferences(settings: Preferences) {
+  const extras = settings.sources.filter(repo => repo.toLowerCase() !== official.toLowerCase())
+  sources.value = extras.map(value => ({ key: ++sourceKey, value }))
+  proxy.value = settings.proxy
+  original.value = { sources: [official, ...extras], proxy: settings.proxy }
+}
+
+async function load() {
+  reading.value = true
+  settingsError.value = ''
+  try {
+    setPreferences(await invoke<Preferences>('repository_settings'))
+  } catch (error) {
+    settingsError.value = String(error)
+  } finally {
+    reading.value = false
+  }
+}
+
+async function addSource() {
+  sources.value.push({ key: ++sourceKey, value: '' })
+  await nextTick()
+  sourceList.value?.querySelector<HTMLInputElement>('li:last-child input')?.focus()
+}
+
+async function save() {
+  if (!canSave.value) return
+  saving.value = true
+  settingsError.value = ''
+  settingsMessage.value = ''
+  try {
+    const settings = preferences.value
+    await invoke('save_repository_settings', { settings })
+    setPreferences(settings)
+    settingsMessage.value = '仓库设置已保存。'
+    emit('refresh')
+  } catch (error) {
+    settingsError.value = String(error)
+  } finally {
+    saving.value = false
+  }
+}
+
+async function downloadManager() {
+  const release = managerRelease.value
+  if (!release || !managerUpdate.value || downloading.value || props.loading || props.busy) return
+  downloadError.value = ''
+  downloadPath.value = ''
+  downloading.value = true
+  try {
+    downloadPath.value = await invoke<string>('download_manager', { sha256: release.sha256 })
+  } catch (error) {
+    downloadError.value = String(error)
+  } finally {
+    downloading.value = false
+  }
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <section class="repository-settings" data-testid="repository-settings" aria-labelledby="repository-settings-title">
+    <header class="top">
+      <h1 id="repository-settings-title">设置</h1>
+      <button type="button" class="btn secondary" data-testid="repository-refresh" :disabled="loading || saving" @click="emit('refresh')">
+        <RefreshCw :class="{ spin: loading }" :size="15"/>{{ loading ? '正在刷新' : '刷新索引' }}
+      </button>
+    </header>
+
+    <div class="settings-grid">
+      <section class="card" aria-labelledby="repository-sources-title">
+        <header class="card-title"><span class="card-icon"><GitFork :size="18"/></span><h2 id="repository-sources-title">仓库与代理</h2></header>
+        <form class="config" @submit.prevent="save">
+          <fieldset :disabled="!original || saving">
+            <label class="field-label" for="repository-proxy">应用内代理</label>
+            <input id="repository-proxy" v-model="proxy" data-testid="repository-proxy" type="text" maxlength="256"
+              placeholder="http://127.0.0.1:7890" spellcheck="false" autocomplete="off" :aria-invalid="Boolean(proxyError)"
+              aria-describedby="proxy-help">
+            <p id="proxy-help" class="muted help">留空使用系统代理。填 direct 使用直连，也支持 socks5h:// 代理地址。</p>
+            <p v-if="proxyError" class="form-error">{{ proxyError }}</p>
+
+            <div class="source-heading">
+              <h3>仓库顺序</h3>
+              <button type="button" class="text-action" data-testid="repository-source-add" :disabled="sources.length >= maxExtraSources" @click="addSource">
+                <Plus :size="15"/>添加仓库
+              </button>
+            </div>
+            <ul ref="sourceList" class="source-list">
+              <li class="source-row">
+                <input data-testid="repository-source" aria-label="官方仓库" :value="official" type="text" readonly>
+                <span class="official">官方</span>
+              </li>
+              <li v-for="(source, index) in sources" :key="source.key" class="source-row">
+                <input v-model="source.value" data-testid="repository-source" :aria-label="`自定义仓库 ${index + 1}`" type="text"
+                  placeholder="owner/repo" spellcheck="false" autocomplete="off" maxlength="160">
+                <button type="button" class="icon-btn remove" data-testid="repository-source-remove"
+                  :aria-label="`移除自定义仓库 ${index + 1}`" @click="sources.splice(index, 1)"><Trash2 :size="15"/></button>
+              </li>
+            </ul>
+            <p class="muted help">首次安装按列表顺序查找插件。已安装插件从原仓库更新。</p>
+            <p v-if="sourceError" class="form-error">{{ sourceError }}</p>
+          </fieldset>
+          <p v-if="settingsError" class="form-error" role="alert">{{ settingsError }}</p>
+          <footer class="form-footer">
+            <span v-if="reading" class="muted" role="status">正在读取仓库设置…</span>
+            <span v-else-if="changed" class="muted">有未保存的更改</span>
+            <span v-else-if="settingsMessage" class="muted" role="status">{{ settingsMessage }}</span>
+            <button v-if="!original && !reading" type="button" class="btn secondary push" @click="load">重新读取</button>
+            <button v-else type="submit" class="btn primary push" data-testid="repository-settings-save" :disabled="!canSave">
+              {{ saving ? '正在保存' : '保存设置' }}
+            </button>
+          </footer>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="repository-manager-title">
+        <header class="card-title"><span class="card-icon"><Download :size="18"/></span><h2 id="repository-manager-title">管理器更新</h2></header>
+        <div class="manager-update">
+          <div class="versions">
+            <div><small>当前版本</small><strong data-testid="repository-app-local">{{ localVersion }}</strong></div>
+            <div><small>远程版本</small><strong data-testid="repository-app-version">{{ managerRelease?.version || '—' }}</strong></div>
+          </div>
+          <p class="muted">更新包来自官方仓库 {{ official }}。下载完成后可手动安装。</p>
+          <div v-if="managerRelease?.notes" class="manager-notes">
+            <h3>更新说明</h3><p data-testid="repository-app-notes" class="release-notes">{{ managerRelease.notes }}</p>
+          </div>
+          <p v-else class="muted">{{ loading ? '正在读取更新索引…' : managerRelease ? '暂无更新说明。' : '暂无远程版本信息。' }}</p>
+          <button type="button" class="btn secondary download" data-testid="repository-download-manager"
+            :disabled="!managerUpdate || downloading || loading || busy" @click="downloadManager">
+            <Download :size="15"/>{{ downloading ? '正在下载' : '下载更新包' }}
+          </button>
+          <p v-if="downloadError" class="form-error" role="alert">{{ downloadError }}</p>
+          <div v-if="downloadPath" class="download-result" role="status">
+            <strong>更新包已保存</strong>
+            <span data-testid="repository-download-path">{{ downloadPath }}</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="card index" aria-labelledby="repository-plugins-title">
+      <header class="card-title"><span class="card-icon"><Package :size="18"/></span><h2 id="repository-plugins-title">插件索引</h2></header>
+      <p class="trust-note">请仅添加信任的仓库。插件会在本机运行，更新前请核对发布仓库和版本。</p>
+      <ul v-if="status?.warnings.length" class="warnings" role="status">
+        <li v-for="(warning, index) in status.warnings" :key="index" data-testid="repository-warning">{{ warning }}</li>
+      </ul>
+      <ul v-if="status?.plugins.length" class="plugin-list">
+        <li v-for="plugin in status.plugins" :key="plugin.id" class="plugin-row" data-testid="repository-plugin-row" :data-plugin-id="plugin.id">
+          <div class="plugin-info">
+            <h3>{{ plugin.name }} <small>{{ plugin.version }}</small></h3>
+            <p class="muted">{{ plugin.repo }}</p>
+            <details v-if="plugin.notes">
+              <summary>更新说明</summary><p class="release-notes">{{ plugin.notes }}</p>
+            </details>
+          </div>
+          <div class="plugin-actions">
+            <span class="muted">{{ plugin.installedVersion ? `已安装 ${plugin.installedVersion}` : '未安装' }}</span>
+            <button v-if="plugin.installedVersion && isNewer(plugin.version, plugin.installedVersion)" type="button"
+              class="btn secondary" data-testid="repository-plugin-update" :disabled="busy || loading" @click="emit('update', plugin.id)">更新</button>
+          </div>
+        </li>
+      </ul>
+      <p v-else class="muted no-plugins" role="status">{{ loading ? '正在读取插件索引…' : '暂无远程插件。' }}</p>
+    </section>
+  </section>
+</template>
+
+<style scoped>
+.settings-grid { display: grid; grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.card { min-width: 0; background: #fff; border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--shadow); }
+.card-title { display: flex; gap: 9px; align-items: center; padding: 13px 15px; border-bottom: 1px solid var(--line); }
+.card-title h2 { font-size: 16px; }
+.card-icon { display: grid; place-items: center; width: 32px; height: 32px; color: var(--accent); background: #eff1fd; border-radius: 8px; }
+.config, .manager-update { padding: 13px 15px; }
+fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
+.field-label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
+input { width: 100%; min-width: 0; height: 34px; padding-inline: 9px; border: 1px solid #dbe0ed; border-radius: 7px; background: #fff; }
+input[readonly] { background: #f7f8fc; color: #4f5d76; }
+input[aria-invalid=true] { border-color: #d75463; }
+p { margin: 0; overflow-wrap: anywhere; }
+.help, .form-error, .manager-update > .muted { margin-top: 6px; line-height: 1.5; }
+.form-error { color: #a92e45; font-size: 12px; }
+.source-heading, .form-footer { display: flex; align-items: center; justify-content: space-between; gap: 9px; margin-top: 14px; }
+h3 { margin: 0; font-size: 13px; }
+.source-list, .plugin-list { margin: 0; padding: 0; list-style: none; }
+.source-list { display: grid; gap: 6px; margin-top: 6px; }
+.source-row { display: grid; grid-template-columns: minmax(0, 1fr) 32px; gap: 7px; align-items: center; }
+.official { color: var(--muted); font-size: 12px; text-align: center; }
+.text-action { gap: 5px; min-height: 27px; color: var(--accent); font-size: 12px; }
+.text-action:hover:not(:disabled) { text-decoration: underline; }
+.remove:hover:not(:disabled) { color: #a92e45; background: #fff0f2; }
+.versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 9px 10px; border: 1px solid #ebedf7; border-radius: 9px; background: #f8f9fe; }
+.versions > div { display: grid; gap: 4px; min-width: 0; }
+.versions > div + div { padding-left: 10px; border-left: 1px solid #e0e5f2; }
+.versions strong { font-size: 17px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.manager-notes { margin-top: 14px; }
+.release-notes { margin-top: 4px; white-space: pre-wrap; font-size: 13px; line-height: 1.55; color: #4c5a77; user-select: text; }
+.download { margin-top: 12px; }
+.download-result { display: grid; gap: 4px; margin-top: 10px; padding: 8px 10px; border-radius: 7px; background: #eef8f3; color: #276146; font-size: 12px; }
+.download-result span { overflow-wrap: anywhere; user-select: text; }
+.index { margin-top: 14px; }
+.trust-note { padding: 10px 15px; color: #4c5a77; font-size: 13px; }
+.warnings { margin: 0 15px 9px; padding: 8px 12px 8px 27px; border-radius: 7px; background: #fff6eb; color: #89511c; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.plugin-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 11px 15px; border-top: 1px solid var(--line); }
+.plugin-info { min-width: 0; }
+.plugin-info h3 { overflow-wrap: anywhere; }
+.plugin-info h3 small { margin-left: 4px; font-weight: 500; }
+.plugin-info > p { margin-top: 4px; user-select: text; }
+.plugin-actions { display: flex; align-items: center; flex: none; min-height: 32px; gap: 8px; }
+.plugin-actions .btn { height: 30px; }
+details { margin-top: 5px; }
+summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+.no-plugins { padding: 14px 15px; border-top: 1px solid var(--line); }
+@media (max-width: 730px) {
+  .settings-grid { grid-template-columns: minmax(0, 1fr); }
+}
+</style>

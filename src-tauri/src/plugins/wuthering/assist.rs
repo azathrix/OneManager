@@ -6,6 +6,10 @@ use std::time::{Duration, Instant};
 pub(super) mod combat;
 mod single_login;
 
+pub(super) fn prepare_login(io: &impl Control, starting: bool) -> Result<(), String> {
+    single_login::prepare(io, starting)
+}
+
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(
     tag = "taskId",
@@ -583,15 +587,20 @@ pub(super) fn clear_center(lines: &[Line], allowed: &[&Line]) -> bool {
     })
 }
 
+fn login_screen(lines: &[Line]) -> bool {
+    !world(lines)
+        && lines.iter().any(|line| {
+            let text = compact(line);
+            (text == "鸣潮" && line.y < 0.40)
+                || (line.y > 0.70
+                    && matches!(text.as_str(), "切换账号" | "切换账户" | "选择服务器"))
+        })
+}
+
 fn login(lines: &[Line]) -> Option<Action> {
     const LABELS: &[&str] = &["点击连接", "点击进入", "进入游戏", "开始游戏", "登录"];
     let target = find_button(lines, LABELS, 0.34..0.95, 0.42..0.98)?;
-    let screen = lines.iter().any(|line| {
-        let text = compact(line);
-        (text == "鸣潮" && line.y < 0.40)
-            || (line.y > 0.70 && matches!(text.as_str(), "切换账号" | "切换账户" | "选择服务器"))
-    });
-    (screen && !world(lines) && clear_center(lines, &[target]))
+    (login_screen(lines) && clear_center(lines, &[target]))
         .then(|| button(Kind::Login, target, compact(target)))
 }
 
@@ -900,6 +909,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         frames: RefCell<VecDeque<Vec<Line>>>,
+        initial_capture_error: std::cell::Cell<bool>,
         sent: RefCell<Vec<Input>>,
         messages: RefCell<Vec<String>>,
         cancel_on_wait: bool,
@@ -910,6 +920,9 @@ mod tests {
 
     impl Control for Fake {
         fn read(&self, _: bool) -> Result<Vec<Line>, String> {
+            if self.initial_capture_error.replace(false) {
+                return Err("目标窗口返回黑屏或受保护画面".into());
+            }
             Ok(self.frames.borrow_mut().pop_front().unwrap_or_default())
         }
 
@@ -1172,6 +1185,54 @@ mod tests {
     }
 
     #[test]
+    fn launch_preparation_reaches_world_before_the_first_probe() {
+        let login = vec![line("鸣潮", 0.5, 0.15), line("点击进入", 0.5, 0.62)];
+        let loading = vec![line("正在加载", 0.5, 0.53)];
+        for starting in [true, false] {
+            let io = Fake {
+                initial_capture_error: std::cell::Cell::new(starting),
+                frames: RefCell::new(VecDeque::from([
+                    vec![],
+                    login.clone(),
+                    login.clone(),
+                    loading.clone(),
+                    hud(),
+                    hud(),
+                    hud(),
+                ])),
+                ..Default::default()
+            };
+            prepare_login(&io, starting).unwrap();
+            assert!(
+                matches!(io.sent.borrow().as_slice(), [Input::Click(p)] if same(*p, (0.5, 0.62)))
+            );
+            assert_eq!(io.frames.borrow().len(), 1);
+            assert!(super::super::probe(&io, false).unwrap().contains("大世界"));
+            assert!(io
+                .messages
+                .borrow()
+                .iter()
+                .any(|msg| msg.contains("登录或加载")));
+        }
+    }
+
+    #[test]
+    fn launch_preparation_preserves_existing_task_pages() {
+        let mail = vec![line("邮件", 0.11, 0.12), line("公告", 0.53, 0.48)];
+        let mut battle = hud();
+        battle.push(line("无冠者", 0.5, 0.45));
+        for page in [mail, battle] {
+            let io = Fake {
+                frames: RefCell::new(VecDeque::from([page.clone(), page, vec![]])),
+                ..Default::default()
+            };
+            prepare_login(&io, false).unwrap();
+            assert!(io.sent.borrow().is_empty());
+            assert_eq!(io.frames.borrow().len(), 1);
+        }
+    }
+
+    #[test]
     fn standalone_login_reports_obstacles_and_never_replays_unverified_input() {
         let task = Assist::AutoLogin {
             duration_seconds: 3,
@@ -1180,6 +1241,9 @@ mod tests {
         let login = vec![line("鸣潮", 0.5, 0.15), line("点击进入", 0.5, 0.62)];
         for (reason, detail, stop) in [
             ("请输入验证码", "验证", true),
+            ("请输入手机号", "凭据", true),
+            ("用户协议", "授权", true),
+            ("确认支付", "付费", true),
             ("正在更新资源", "更新", true),
             ("服务器维护中", "服务器", true),
             ("正在排队", "排队", false),

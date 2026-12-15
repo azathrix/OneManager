@@ -28,7 +28,7 @@ impl SimulatedDesktop {
         active: &mut Option<ActiveStart>,
         check: impl Fn() -> Result<(), String>,
         on_wait: impl Fn() -> Result<(), String>,
-    ) -> Result<u8, String> {
+    ) -> Result<(u8, bool), String> {
         wait_ready(
             StartRequest {
                 active,
@@ -68,7 +68,7 @@ fn reuses_a_ready_window_with_no_launch_or_wait() {
     let desktop = SimulatedDesktop::new([Observation::Ready(7)]);
     assert_eq!(
         desktop.run(&mut None, || Ok(()), || panic!("already ready")),
-        Ok(7)
+        Ok((7, false))
     );
     assert_eq!(desktop.launches.get(), 0);
 }
@@ -80,12 +80,12 @@ fn waits_for_an_existing_client_even_if_its_window_disappears() {
         Observation::Absent,
         Observation::Ready(7),
     ]);
-    assert_eq!(desktop.run(&mut None, || Ok(()), || Ok(())), Ok(7));
+    assert_eq!(desktop.run(&mut None, || Ok(()), || Ok(())), Ok((7, true)));
     assert_eq!(desktop.launches.get(), 0);
 }
 
 #[test]
-fn starts_once_then_waits_for_the_launcher_and_user_to_switch_back() {
+fn starts_once_and_waits_for_the_launcher_and_background_handoff() {
     let desktop = SimulatedDesktop::new([
         Observation::Absent,
         Observation::Pending(Waiting::Launcher),
@@ -93,14 +93,17 @@ fn starts_once_then_waits_for_the_launcher_and_user_to_switch_back() {
         Observation::Ready(7),
     ]);
     let mut active = None;
-    assert_eq!(desktop.run(&mut active, || Ok(()), || Ok(())), Ok(7));
+    assert_eq!(
+        desktop.run(&mut active, || Ok(()), || Ok(())),
+        Ok((7, true))
+    );
     assert_eq!(desktop.launches.get(), 1);
     assert!(active.is_none());
     let messages = desktop.messages.borrow();
-    assert!(messages.iter().any(|message| message.contains("更新")));
     assert!(messages
         .iter()
-        .any(|message| message.contains("切回管理器")));
+        .any(|message| message.contains("启动程序正在运行")));
+    assert!(messages.iter().any(|message| message.contains("后台就绪")));
 }
 
 #[test]
@@ -126,7 +129,10 @@ fn repeated_request_after_cancellation_does_not_relaunch_during_handoff() {
         Err("任务已取消".into())
     );
     assert!(active.is_some());
-    assert_eq!(desktop.run(&mut active, || Ok(()), || Ok(())), Ok(7));
+    assert_eq!(
+        desktop.run(&mut active, || Ok(()), || Ok(())),
+        Ok((7, true))
+    );
     assert_eq!(desktop.launches.get(), 1);
 }
 
@@ -154,7 +160,7 @@ fn a_different_installation_cannot_start_during_the_original_handoff() {
     // Existing windows can still be connected without clearing another target's handoff.
     assert_eq!(
         changed.run(&mut active, || Ok(()), || panic!("already ready")),
-        Ok(8)
+        Ok((8, false))
     );
     assert!(active
         .as_ref()
@@ -263,7 +269,7 @@ fn rejects_a_probe_that_finishes_ready_after_the_deadline() {
     )
     .unwrap_err();
     assert!(error.contains("等待超时"));
-    assert!(error.contains("检测到鸣潮客户端进程"));
+    assert!(error.contains("检测到游戏客户端进程"));
 }
 
 #[test]
@@ -280,7 +286,7 @@ fn reuses_a_window_that_appears_during_signature_verification() {
         |_| panic!("already ready"),
         |_| {},
     );
-    assert_eq!(result, Ok(7));
+    assert_eq!(result, Ok((7, false)));
 }
 
 #[test]

@@ -55,8 +55,8 @@ const notes: Record<string, TaskNotes> = {
   'enhance-echoes': { page: '已选中的声骸强化页，或已核对筛选范围的未强化声骸列表', effects: '消耗强化材料，可按配置锁定或标记弃置' },
   'reconstruct-echo-primary': { page: '主音重构页，提前选好未锁定声骸及目标主属性', effects: '每个消耗 1 个调频仪' },
   'check-window': { page: '已打开的绝区零国服窗口，可要求停在快捷手册', effects: readOnly },
-  'open-errands': { page: '已打开的快捷手册，标签栏须可见', effects: '只切换到日常页，无资源消耗' },
-  'claim-engagement': { page: '快捷手册的日常页，显示今日最大活跃度入口', effects: '尝试领取活跃度奖励，无资源消耗' },
+  'open-errands': { page: '从保留登录状态的客户端进入街区，自动打开快捷手册', effects: '只切换到日常页，无资源消耗' },
+  'claim-engagement': { page: '自动前往快捷手册日常页，识别今日最大活跃度入口', effects: '尝试领取活跃度奖励，无资源消耗' },
 }
 
 const props = defineProps<{ gameName: string; tasks: PluginTask[]; full: boolean }>()

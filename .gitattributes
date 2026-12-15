@@ -1,0 +1,2 @@
+registry/*.exe binary
+registry/index.json text eol=lf

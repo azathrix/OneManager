@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::Weekday;
 use rusqlite::{Connection, TransactionBehavior};
@@ -19,7 +19,7 @@ pub struct Profile {
 }
 
 impl Profile {
-    fn to_item(&self) -> Item {
+    pub(super) fn to_item(&self) -> Item {
         Item {
             launch_on_demand: false,
             game_id: self.game_id.clone(),
@@ -60,43 +60,60 @@ impl Scheduler {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error_message)?;
         let profile = profile_for_item(&tx, id, confirmed)?;
-        super::game_settings::validate_installation(&tx, &profile)?;
-        let mut item = profile.to_item();
-        item.launch_on_demand = super::game_settings::launch_setting(&tx, &item.game_id)?;
-        if &item != confirmed {
-            return Err("任务表或启动方式已变化，请重新核对后再运行。".into());
-        }
+        let item = confirmed_profile_item(&tx, &profile, confirmed, true)?;
         (self.validate_task)(&item)?;
-        // 独立命名空间，避免与任何合法调度表 ID 冲突。
-        let run_key = format!("profile:{id}");
-        if store::active_runs(&tx)?.iter().any(|run| {
-            run.group
-                .items
-                .iter()
-                .any(|row| row.profile_id.as_deref() == Some(id))
-        }) {
-            return Err("该任务表已在排队或运行中，请等待本轮结束后再试。".into());
-        }
-        let local = chrono::DateTime::from_timestamp_millis(now)
-            .ok_or("当前时间超出可用范围。")?
-            .with_timezone(&chrono::Local);
-        let group = Group {
-            id: run_key,
-            name: format!("单表运行 · {}", profile.name),
-            enabled: false,
-            time: local.format("%H:%M").to_string(),
-            mode: super::RunMode::Live,
-            retries: 0,
-            items: vec![item],
-        };
-        store::insert_run(
+        insert_temporary_run(
             &tx,
-            &super::Run::new(
-                group,
-                super::Trigger::Manual,
-                now,
-                local.date_naive().to_string(),
-            ),
+            format!("profile:{id}"),
+            format!("单表运行 · {}", profile.name),
+            vec![item],
+            &HashSet::from([id]),
+            now,
+        )?;
+        tx.commit().map_err(error_message)
+    }
+
+    pub fn enqueue_manual(&mut self, confirmed_items: &[Item], now: i64) -> Result<()> {
+        if self.shutting_down.get() {
+            return Err("调度器正在退出。".into());
+        }
+        if confirmed_items.is_empty() {
+            return Err("请至少选择一张已保存的任务表。".into());
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error_message)?;
+        let mut game_ids = HashSet::new();
+        let mut profile_ids = HashSet::new();
+        let mut previous_game = None;
+        let mut items = Vec::with_capacity(confirmed_items.len());
+        for confirmed in confirmed_items {
+            let game_id = confirmed.game_id.as_str();
+            let first_for_game = previous_game != Some(game_id);
+            if first_for_game && !game_ids.insert(game_id) {
+                return Err("同一款游戏的任务表须连续排列。".into());
+            }
+            previous_game = Some(game_id);
+            let id = confirmed
+                .profile_id
+                .as_deref()
+                .ok_or("请选择已保存的任务表。")?;
+            if !profile_ids.insert(id) {
+                return Err("同一任务表不能重复执行。".into());
+            }
+            let profile = profile_for_item(&tx, id, confirmed)?;
+            let item = confirmed_profile_item(&tx, &profile, confirmed, first_for_game)?;
+            (self.validate_task)(&item)?;
+            items.push(item);
+        }
+        insert_temporary_run(
+            &tx,
+            format!("manual:{}", Uuid::new_v4()),
+            "手动调度".into(),
+            items,
+            &profile_ids,
+            now,
         )?;
         tx.commit().map_err(error_message)
     }
@@ -197,6 +214,63 @@ impl Scheduler {
         }
         tx.commit().map_err(error_message)
     }
+}
+
+fn confirmed_profile_item(
+    db: &Connection,
+    profile: &Profile,
+    confirmed: &Item,
+    first_for_game: bool,
+) -> Result<Item> {
+    super::game_settings::validate_installation(db, profile)?;
+    let mut item = profile.to_item();
+    item.launch_on_demand =
+        first_for_game && super::game_settings::launch_setting(db, &item.game_id)?;
+    if &item != confirmed {
+        return Err("任务表或启动方式已变化，请重新核对后再运行。".into());
+    }
+    Ok(item)
+}
+
+fn insert_temporary_run(
+    db: &Connection,
+    id: String,
+    name: String,
+    items: Vec<Item>,
+    profile_ids: &HashSet<&str>,
+    now: i64,
+) -> Result<()> {
+    if store::active_runs(db)?.iter().any(|run| {
+        run.group.items.iter().any(|item| {
+            item.profile_id
+                .as_deref()
+                .is_some_and(|id| profile_ids.contains(id))
+        })
+    }) {
+        return Err("该任务表已在排队或运行中，请等待本轮结束后再试。".into());
+    }
+    let local = chrono::DateTime::from_timestamp_millis(now)
+        .ok_or("当前时间超出可用范围。")?
+        .with_timezone(&chrono::Local);
+    // 临时运行使用独立 ID，只写快照，不占定时调度的当天触发记录。
+    let group = Group {
+        id,
+        name,
+        enabled: false,
+        time: local.format("%H:%M").to_string(),
+        mode: super::RunMode::Live,
+        retries: 0,
+        items,
+    };
+    store::insert_run(
+        db,
+        &super::Run::new(
+            group,
+            super::Trigger::Manual,
+            now,
+            local.date_naive().to_string(),
+        ),
+    )
 }
 
 pub(super) fn validate_group(db: &Connection, group: &Group, saved: Option<&Group>) -> Result<()> {

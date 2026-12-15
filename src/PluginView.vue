@@ -3,6 +3,7 @@ import { computed, nextTick, ref, watch, type Component } from 'vue'
 import { BookOpen, Check, ChevronLeft, Copy, GripVertical, LayoutTemplate, Monitor, Play, Plus, RotateCw, Trash2 } from '@lucide/vue'
 import { coverFor, game, profileItem, type GameSettings, type Group, type Plugin, type Profile } from './model'
 import RunPlan from './RunPlan.vue'
+import GenericSettings, { validGenericConfig } from './plugins/GenericSettings.vue'
 import GameCatalog from './plugins/GameCatalog.vue'
 import WindowDiagnosis from './plugins/WindowDiagnosis.vue'
 import WutheringSettings, { validWutheringConfig } from './plugins/WutheringSettings.vue'
@@ -13,6 +14,8 @@ import { wutheringPresets, type TablePreset } from './plugins/wutheringPresets'
 
 const props = defineProps<{
   plugins: Plugin[]
+  planned: string[]
+  warnings: string[]
   profiles: Profile[]
   groups: Group[]
   settings: GameSettings[]
@@ -20,7 +23,7 @@ const props = defineProps<{
   error: string
   disabled: boolean
   activeRun?: boolean
-  installGame: (id: string, path: string) => Promise<boolean>
+  installGame: (id: string) => Promise<boolean | undefined>
   disableGame: (id: string) => Promise<boolean>
   savePath: (id: string, path: string, confirmedGroups: string[], launchOnDemand: boolean) => Promise<boolean>
   orderProfiles: (id: string, ids: string[]) => Promise<boolean>
@@ -39,16 +42,16 @@ const editors = new Map<string, {
 ])
 
 const gameId = ref('')
-const selectedGame = computed(() => game(gameId.value))
+const selectedGame = computed(() => game(gameId.value, plugin.value?.name))
 const cover = computed(() => coverFor(gameId.value))
-const installed = computed(() => props.settings.map(entry => entry.gameId))
-const available = computed(() => props.plugins.filter(entry => editors.has(entry.gameId)).map(entry => entry.gameId))
+const installed = computed(() => props.plugins.filter(p => p.tasks.length && props.settings.some(s => s.gameId === p.gameId)).map(p => p.gameId))
+const available = computed(() => props.plugins.map(entry => entry.gameId))
 const plugin = computed(() => props.plugins.find(entry => entry.gameId === gameId.value))
 const gameSettings = computed(() => props.settings.find(entry => entry.gameId === gameId.value))
 const gameGroups = computed(() => props.groups.filter(group => group.items.some(item => item.gameId === gameId.value)))
 const scheduledGameGroups = computed(() => gameGroups.value.filter(group => group.enabled))
 const detectedPath = computed(() => getDetectedPath(plugin.value))
-const editor = computed(() => editors.get(gameId.value))
+const editor = computed(() => editors.get(gameId.value) ?? { component: GenericSettings, validate: validGenericConfig, presets: [] })
 const profiles = computed(() => {
   const entries = props.profiles.filter(profile => profile.gameId === gameId.value)
   const positions = new Map(gameSettings.value?.profileOrder.map((id, index) => [id, index]))
@@ -202,7 +205,11 @@ function locate(game: string, profileId?: string) {
   if (gameId.value !== game) leaveDraft(show, true)
   else show()
 }
-defineExpose({ locate })
+function createTable(id: string) {
+  if (busy.value || !installed.value.includes(id)) return
+  leaveDraft(() => { openGame(id); makeDraft('', []) }, true)
+}
+defineExpose({ locate, createTable })
 
 async function perform(failure: string, action: () => Promise<boolean>) {
   if (busy.value || props.disabled) return
@@ -221,8 +228,11 @@ async function perform(failure: string, action: () => Promise<boolean>) {
 function installGame(id: string) {
   void perform('安装插件失败，请重试。', async () => {
     const entry = props.plugins.find(candidate => candidate.gameId === id)
-    if (!entry || !await props.installGame(id, getDetectedPath(entry))) return false
-    status.value = game(id).title + '插件已安装'
+    if (!entry) return false
+    const installed = await props.installGame(id)
+    if (installed === undefined) return true
+    if (!installed) return false
+    status.value = entry.name + '插件已安装'
     return true
   })
 }
@@ -375,7 +385,7 @@ function requestPathSave() {
   const value = path.value.trim()
   const groups = scheduledGameGroups.value
   const conflict = Boolean(gameSettings.value?.paths.length)
-  if (!groups.length && !conflict && !launch.value) {
+  if (!groups.length && !conflict && (!launch.value || savedLaunch.value)) {
     void persistPath(value, [])
     return
   }
@@ -385,7 +395,6 @@ function requestPathSave() {
       conflict ? '保存后会为此游戏的全部任务表统一客户端路径。' : '',
       groups.length ? `${formatGroups(groups)}已开启定时。后续运行会使用新的启动设置。` : '',
       launch.value ? '运行到此游戏时，若未打开，将尝试启动一次。可能出现前台窗口、系统授权或登录提示。' : '只连接已打开的游戏，不主动启动。',
-      launch.value && !savedLaunch.value ? '开启后将升级本地数据库，旧版管理器将无法再打开此库。' : '',
     ].filter(Boolean).join(''),
     label: '确认并保存',
     action: () => persistPath(value, groups.map(group => group.id)),
@@ -420,10 +429,12 @@ function requestDisable() {
   <section class="plugin-page" data-testid="plugin-catalog">
     <p v-if="(requestError || error) && !pending && !presetsOpen" class="failed operation-error" role="alert">{{ requestError || error }}</p>
     <template v-if="!gameId">
-      <GameCatalog :installed="installed" :available="available" :busy="busy || disabled" :loading="loading"
+      <GameCatalog :plugins="plugins" :planned="planned" :installed="installed" :available="available" :busy="busy || disabled" :active-run="activeRun" :loading="loading"
         v-model:only-installed="onlyInstalled" v-model:icons="icons" @open="openGame" @install="installGame"/>
+      <p v-if="busy" class="feedback" role="status">正在下载并校验插件…</p>
+      <p v-for="warning in warnings" :key="warning" class="failed">{{ warning }}</p>
       <p v-if="status" class="feedback success" role="status">{{ status }}</p>
-      <button v-if="error && !requestError" class="btn outline" type="button" :disabled="loading"
+      <button v-if="(error || warnings.length) && !requestError" class="btn outline" type="button" :disabled="loading"
         @click="emit('refresh')"><RotateCw :class="{ spin: loading }"/>重新检测插件</button>
     </template>
 
@@ -540,16 +551,16 @@ function requestDisable() {
             <fieldset v-if="plugin?.canLaunch" class="launch-mode">
               <legend>启动方式</legend>
               <div class="launch-options">
+                <label :class="{ chosen: launch }">
+                  <input type="radio" name="launch" v-model="launch" :value="true" data-testid="launch-on-demand">
+                  <span>自动启动<small>轮到此游戏时自动启动，已打开就直接连接。</small></span>
+                </label>
                 <label :class="{ chosen: !launch }">
                   <input type="radio" name="launch" v-model="launch" :value="false" data-testid="connect-only">
                   <span>仅连接已打开的游戏<small>游戏未开时记录失败，继续下一款。</small></span>
                 </label>
-                <label :class="{ chosen: launch }">
-                  <input type="radio" name="launch" v-model="launch" :value="true" data-testid="launch-on-demand">
-                  <span>按需启动<small>轮到此游戏时才启动，已打开就直接连接。</small></span>
-                </label>
               </div>
-              <p v-if="launch" class="launch-tip">{{ path.trim() ? '启动时可能需要手动处理授权、登录或更新。建议搭配「登录与日常」预设。' : '请先填写客户端路径。' }}</p>
+              <p v-if="launch" class="launch-tip">{{ path.trim() ? '使用客户端已登录的账号。遇到系统授权、更新或验证时会等待或停止。' : '请先填写客户端路径。' }}</p>
             </fieldset>
             <dl v-else class="connection"><dt>启动方式</dt><dd>仅连接已打开的游戏</dd></dl>
             <p class="window-hint muted">{{ selectedGame.title }}使用简体中文、16:9 窗口。窗口可以被其他应用遮挡，请保持游戏窗口未最小化。</p>
@@ -711,7 +722,7 @@ fieldset.launch-mode { margin: 18px 0 10px; font-size: 13px; }
 .launch-options label.chosen { background: #f3f5ff; border-color: #acb5fa; color: var(--plugin-accent); }
 .launch-options input { margin: 0; accent-color: var(--plugin-accent); }
 .launch-options small { display: block; color: var(--muted); margin-top: 4px; font-size: 12px; font-weight: 400; }
-.launch-tip { color: #88560e; }
+.launch-tip { color: var(--muted); }
 .window-hint { margin: 6px 0; }
 .plugin-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .plugin-controls .btn { white-space: nowrap; }

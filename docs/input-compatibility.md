@@ -1,10 +1,15 @@
 # 游戏后台输入兼容性
 
-0.3.0 移除了输入实验和虚拟桌面管理接口。0.3.5 的正式插件通过后台窗口采集、OCR 及图标核对执行任务。操作使用已核验窗口的定向按键和限时鼠标消息，不移动系统鼠标、不切换窗口，不使用子会话。对 Windows Shell 隐藏的窗口，需同时确认帧时间前进、客户区像素发生变化，且窗口未最小化。
+OneManager 0.3.15 由独立 Rust 插件进程采集后台窗口、识别文字和图标，并向已核验的游戏窗口发送定向按键和限时鼠标消息。插件继承当前 Windows 用户权限，窗口仍受进程完整性和渲染状态约束。对 Windows Shell 隐藏的窗口，需同时确认帧时间前进、客户区像素发生变化，且窗口未最小化。
+
+## 本版待实机验证
+
+- 鸣潮 0.3.15 与绝区零 0.1.2 首次安装默认启用按需启动，保留已有游戏设置。每轮每款游戏仅首张表可尝试启动，优先使用已打开的窗口。游戏启动抢占前台时，插件只在游戏仍占据前台且原窗口仍可用时尝试恢复原窗口一次。授权、更新或凭据提示由用户处理。
+- 需分别验证两款游戏从冷启动、已有窗口和登录入口开始的自动进入流程。绝区零还需验证街区 F2、快捷手册标签、活跃度奖励回执和取消时的结果记录。下方历史记录仅覆盖当时的鸣潮窗口、客户端和权限组合。
 
 ## 鸣潮实机记录
 
-- 0.3.5 在已打开的活跃度页连续核对活跃度 110 和五个勾选图标，判断已达成档位均已领取，未发送游戏输入。当前没有待领样本，未验证本版本实际领取、自动导航、其他操作类任务或提权启动。
+- 0.3.5 在已打开的活跃度页连续核对活跃度 110 和五个勾选图标，判断已达成档位均已领取。这次检查只读取画面，缺少真实待领样本。
 
 - 在本机 Windows 登录会话中，游戏位于另一个 `Win+Tab` 虚拟桌面，Windows Graphics Capture（WGC）能取得窗口画面。虚拟桌面是同一会话内的窗口分组。 [Microsoft：窗口捕获](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) · [Microsoft：虚拟桌面](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ivirtualdesktopmanager)
 - 普通权限的 OneManager 为中完整性（`8192`），游戏为高完整性（`12288`）。首次通过 `PostMessage` 向游戏发送 `F2` 时返回 `0x80070005`（拒绝访问），与 Windows 的用户界面特权隔离（UIPI）规则一致。在这台电脑上普通权限可读画面，但向高权限游戏发送输入可能被拒绝。 [Microsoft：PostMessageW 与 UIPI](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew)

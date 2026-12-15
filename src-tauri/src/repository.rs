@@ -1,0 +1,678 @@
+//! Static GitHub repositories. Only an explicit install request may execute a downloaded package.
+use crate::plugins::{self, Manifest};
+use reqwest::{blocking::Client, redirect::Policy, Proxy, Url};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
+
+const PRIMARY: &str = "azathrix/OneManager";
+const INDEX_LIMIT: u64 = 512 * 1024;
+const FILE_LIMIT: u64 = 96 * 1024 * 1024;
+static ROOT: OnceLock<PathBuf> = OnceLock::new();
+static TEST_REPO: OnceLock<PathBuf> = OnceLock::new();
+static STATUS: Mutex<Option<Status>> = Mutex::new(None);
+static EDIT: Mutex<()> = Mutex::new(());
+
+pub fn initialize(dir: &Path, testing: bool) -> io::Result<()> {
+    let root = dir.join("repository");
+    fs::create_dir_all(&root)?;
+    let _ = ROOT.set(root);
+    if cfg!(debug_assertions) && testing {
+        let _ = TEST_REPO.set(Path::new(env!("CARGO_MANIFEST_DIR")).join("../registry"));
+    }
+    Ok(())
+}
+
+fn root() -> &'static Path {
+    ROOT.get().expect("repository initialized before scheduler")
+}
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    sources: Vec<String>,
+    proxy: String,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            sources: vec![PRIMARY.into()],
+            proxy: String::new(),
+        }
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.as_bytes()[0].is_ascii_lowercase()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn client(settings: &Settings) -> Result<Client, String> {
+    let mut seen = HashSet::new();
+    if settings.sources.first().map(String::as_str) != Some(PRIMARY)
+        || settings.sources.len() > 8
+        || settings.sources.iter().any(|source| {
+            source.len() > 160
+                || !seen.insert(source.to_ascii_lowercase())
+                || source.split('/').count() != 2
+                || source.split('/').any(|part| {
+                    part.is_empty()
+                        || part == "."
+                        || part == ".."
+                        || !part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                })
+        })
+    {
+        return Err("请使用不重复的 owner/repo，保留首个官方仓库，最多 8 个仓库。".into());
+    }
+    let mut builder = Client::builder()
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(90))
+        .user_agent(concat!("OneManager/", env!("CARGO_PKG_VERSION")));
+    match settings.proxy.as_str() {
+        "" => {}
+        "direct" => builder = builder.no_proxy(),
+        value => {
+            let u = Url::parse(value).map_err(|_| "代理地址格式无效。")?;
+            if !matches!(u.scheme(), "http" | "https" | "socks5" | "socks5h")
+                || u.host().is_none()
+                || !u.username().is_empty()
+                || u.password().is_some()
+                || u.query().is_some()
+                || u.fragment().is_some()
+                || !matches!(u.path(), "" | "/")
+                || value.contains('@')
+            {
+                return Err(
+                    "代理仅支持 HTTP、HTTPS、SOCKS5、SOCKS5H 地址，不接受账号口令和路径。".into(),
+                );
+            }
+            builder = builder.proxy(Proxy::all(value).map_err(|_| "无效的代理服务器。")?);
+        }
+    }
+    builder.build().map_err(err)
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    serde_json::from_slice(&fs::read(path).map_err(err)?).map_err(err)
+}
+
+fn atomic_save(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path.parent().ok_or("无效的缓存路径。")?;
+    fs::create_dir_all(dir).map_err(err)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+    file.write_all(bytes).map_err(err)?;
+    file.as_file().sync_all().map_err(err)?;
+    file.persist(path).map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn repository_settings() -> Result<Settings, String> {
+    let path = root().join("settings.json");
+    if !path.try_exists().map_err(err)? {
+        return Ok(Settings::default());
+    }
+    read_json(&path)
+}
+
+#[tauri::command]
+pub async fn save_repository_settings(settings: Settings) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_settings(settings))
+        .await
+        .map_err(err)?
+}
+fn save_settings(settings: Settings) -> Result<(), String> {
+    client(&settings)?;
+    let _guard = EDIT.lock().map_err(err)?;
+    atomic_save(
+        &root().join("settings.json"),
+        &serde_json::to_vec_pretty(&settings).map_err(err)?,
+    )?;
+    *STATUS.lock().map_err(err)? = None;
+    Ok(())
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Entry {
+    id: String,
+    name: String,
+    version: String,
+    notes: String,
+    sha256: String,
+    #[serde(default)]
+    repo: String,
+    #[serde(default)]
+    installed_version: Option<String>,
+}
+impl Entry {
+    fn validate(&self) -> Result<(), String> {
+        if !valid_id(&self.id)
+            || self.name.trim().is_empty()
+            || self.name.len() > 150
+            || self.version.len() > 40
+            || Version::parse(&self.version).is_err()
+            || self.sha256.len() != 64
+            || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("仓库条目的标识、版本或 SHA-256 无效。".into());
+        }
+        Ok(())
+    }
+    fn stub(&self) -> Manifest {
+        Manifest {
+            protocol: 1,
+            game_id: self.id.clone(),
+            name: self.name.clone(),
+            version: self.version.clone(),
+            can_launch: false,
+            release_notes: self.notes.clone(),
+            description: String::new(),
+            task_id: String::new(),
+            tasks: Vec::new(),
+            default_config: serde_json::json!({}),
+        }
+    }
+    fn filename(&self) -> String {
+        format!("{}-{}.exe", self.id, self.version)
+    }
+    fn local(&self) -> PathBuf {
+        root()
+            .join("packages")
+            .join(&self.id)
+            .join(&self.sha256)
+            .join("plugin.exe")
+    }
+}
+#[derive(Deserialize)]
+struct Index {
+    protocol: u32,
+    app: Option<Entry>,
+    plugins: Vec<Entry>,
+    #[serde(default)]
+    planned: Vec<String>,
+}
+#[derive(Serialize, Default, Clone)]
+pub struct Status {
+    warnings: Vec<String>,
+    app: Option<Entry>,
+    plugins: Vec<Entry>,
+}
+#[derive(Serialize)]
+pub struct Catalog {
+    manifests: Vec<Manifest>,
+    status: Status,
+    planned: Vec<String>,
+}
+
+fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
+    let mut index: Index = serde_json::from_slice(bytes).map_err(err)?;
+    if index.protocol != 1
+        || index.plugins.len() > 128
+        || index.planned.len() > 128
+        || !index.planned.iter().all(|id| valid_id(id))
+    {
+        return Err("索引协议或游戏列表无效。".into());
+    }
+    if repo != PRIMARY {
+        index.app = None;
+        index.planned.clear();
+    }
+    if let Some(app) = &mut index.app {
+        app.validate()?;
+        app.sha256.make_ascii_lowercase();
+        if app.id != "onemanager" {
+            return Err("管理器更新标识无效。".into());
+        }
+        app.repo = repo.into();
+    }
+    let mut ids = HashSet::new();
+    for entry in &mut index.plugins {
+        entry.validate()?;
+        entry.sha256.make_ascii_lowercase();
+        if entry.id == "onemanager" || !ids.insert(&entry.id) {
+            return Err("索引游戏标识重复或保留。".into());
+        }
+        entry.repo = repo.into();
+        entry.installed_version = None;
+    }
+    Ok(index)
+}
+
+fn read_limited(input: impl Read, limit: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    input.take(limit + 1).read_to_end(&mut bytes).map_err(err)?;
+    if bytes.len() as u64 > limit {
+        return Err("下载内容超过大小限制。".into());
+    }
+    Ok(bytes)
+}
+
+fn fetch(http: &Client, source: &str, file: &str, limit: u64) -> Result<Vec<u8>, String> {
+    if let Some(fixture) = TEST_REPO.get() {
+        if source != PRIMARY {
+            return Err("隔离测试仅使用本地仓库样本。".into());
+        }
+        return read_limited(fs::File::open(fixture.join(file)).map_err(err)?, limit);
+    }
+    let url = format!("https://raw.githubusercontent.com/{source}/main/registry/{file}");
+    let mut request = http.get(url);
+    if limit == INDEX_LIMIT {
+        request = request.timeout(Duration::from_secs(10));
+    }
+    let response = request
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("GitHub 下载失败（{}）", e.without_url()))?;
+    if !response.status().is_success() || response.content_length().is_some_and(|n| n > limit) {
+        return Err("下载响应无效或文件过大。".into());
+    }
+    read_limited(response, limit)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(out, "{byte:02x}").expect("writing to String");
+    }
+    out
+}
+fn checksum(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+fn verify_file(path: &Path, entry: &Entry) -> Result<(), String> {
+    let mut file = fs::File::open(path).map_err(err)?;
+    if file.metadata().map_err(err)?.len() > FILE_LIMIT {
+        return Err("插件文件过大。".into());
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 65536];
+    loop {
+        let n = file.read(&mut buffer).map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buffer[..n]);
+    }
+    if hex(&digest.finalize()) != entry.sha256 {
+        return Err("本地插件校验失败，请重新安装。".into());
+    }
+    Ok(())
+}
+fn receipt(id: &str) -> PathBuf {
+    root().join("installed").join(format!("{id}.json"))
+}
+fn installed(id: &str) -> Result<Entry, String> {
+    if !valid_id(id) {
+        return Err("插件标识无效。".into());
+    }
+    let entry: Entry = read_json(&receipt(id)).map_err(|_| "尚未下载插件，请到游戏中心安装。")?;
+    entry.validate()?;
+    if entry.id != id {
+        return Err("安装记录不匹配。".into());
+    }
+    Ok(entry)
+}
+pub fn executable(id: &str) -> Result<PathBuf, String> {
+    if ROOT.get().is_none() {
+        return Err("插件仓库尚未初始化。".into());
+    }
+    let entry = installed(id)?;
+    let path = entry.local();
+    verify_file(&path, &entry)?;
+    Ok(path)
+}
+
+fn load_index(
+    http: &Client,
+    source: &str,
+    warnings: &mut Vec<String>,
+    cached: bool,
+) -> Option<Index> {
+    let path = root()
+        .join("catalogs")
+        .join(format!("{}.json", checksum(source.as_bytes())));
+    if cached {
+        if let Some(index) = fs::read(&path)
+            .ok()
+            .and_then(|raw| parse_index(&raw, source).ok())
+        {
+            return Some(index);
+        }
+    }
+    let live = fetch(http, source, "index.json", INDEX_LIMIT).and_then(|raw| {
+        let index = parse_index(&raw, source)?;
+        if let Err(reason) = atomic_save(&path, &raw) {
+            warnings.push(format!("索引缓存未保存，{reason}"));
+        }
+        Ok(index)
+    });
+    match live {
+        Ok(index) => Some(index),
+        Err(reason) => {
+            let cached = fs::read(path)
+                .ok()
+                .and_then(|bytes| parse_index(&bytes, source).ok());
+            let fallback = if cached.is_some() {
+                "已使用上次索引"
+            } else {
+                "没有可用缓存"
+            };
+            warnings.push(format!("{source} · {reason}，{fallback}。"));
+            cached
+        }
+    }
+}
+
+pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> {
+    let settings = repository_settings()?;
+    let http = client(&settings)?;
+    let mut status = Status::default();
+    let mut planned = vec![];
+    let mut seen = HashSet::new();
+    // Sources are independent. Keep their configured priority even when a later response arrives first.
+    let indexes = std::thread::scope(|scope| {
+        let jobs: Vec<_> = settings
+            .sources
+            .iter()
+            .map(|source| {
+                let client = http.clone();
+                scope.spawn(move || {
+                    let mut warnings = vec![];
+                    let index = load_index(&client, source, &mut warnings, cached);
+                    (index, warnings)
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .map(|job| job.join().map_err(|_| "仓库刷新失败。"))
+            .collect::<Result<Vec<_>, _>>()
+    })?;
+    let _guard = EDIT.lock().map_err(err)?;
+    let enabled = engine.lock()?.game_settings()?;
+    for (source, (index, warnings)) in settings.sources.iter().zip(indexes) {
+        status.warnings.extend(warnings);
+        let Some(index) = index else { continue };
+        if source == PRIMARY {
+            status.app = index.app;
+            planned = index.planned;
+        }
+        for entry in index.plugins {
+            if installed(&entry.id).is_ok_and(|local| local.repo != entry.repo) {
+                continue;
+            }
+            if seen.insert(entry.id.clone()) {
+                status.plugins.push(entry);
+            }
+        }
+    }
+    let mut manifests = vec![];
+    for game in enabled {
+        let id = game.game_id;
+        let Ok(local) = installed(&id) else {
+            let name = status
+                .plugins
+                .iter()
+                .find(|entry| entry.id == id)
+                .map_or(id.as_str(), |e| e.name.as_str());
+            status.warnings.push(format!(
+                "{name} 的配置已保留。请在游戏中心下载安装独立插件，关联定时任务在安装前无法执行。"
+            ));
+            continue;
+        };
+        match plugins::describe_installed(&id) {
+            Ok(manifest) if manifest.version == local.version => {
+                let mut added = local.clone();
+                added.installed_version = Some(local.version.clone());
+                if let Some(entry) = status.plugins.iter_mut().find(|e| e.id == id) {
+                    entry.installed_version = Some(local.version);
+                } else {
+                    status.plugins.push(added);
+                }
+                manifests.push(manifest);
+            }
+            _ => status
+                .warnings
+                .push(format!("{} 本地插件不可用，请重新下载。", local.name)),
+        }
+    }
+    for entry in &status.plugins {
+        if entry.installed_version.is_none() {
+            manifests.push(entry.stub());
+        }
+    }
+    let current = repository_settings()?;
+    if settings.sources != current.sources || settings.proxy != current.proxy {
+        return Err("仓库设置已变更，请重新检查。".into());
+    }
+    *STATUS.lock().map_err(err)? = Some(status.clone());
+    Ok(Catalog {
+        manifests,
+        status,
+        planned,
+    })
+}
+
+fn selected(id: &str, hash: &str) -> Result<Entry, String> {
+    let guard = STATUS.lock().map_err(err)?;
+    let status = guard.as_ref().ok_or("请先刷新仓库索引。")?;
+    let entry = if id == "onemanager" {
+        status.app.as_ref()
+    } else {
+        status.plugins.iter().find(|e| e.id == id)
+    };
+    entry
+        .filter(|e| e.sha256 == hash)
+        .cloned()
+        .ok_or_else(|| "仓库版本发生变化，请重新确认。".into())
+}
+fn download(entry: &Entry, path: &Path) -> Result<(), String> {
+    let settings = repository_settings()?;
+    if path.exists() && verify_file(path, entry).is_ok() {
+        return Ok(());
+    }
+    if !settings.sources.contains(&entry.repo) {
+        return Err("仓库已移除。".into());
+    }
+    let raw = fetch(
+        &client(&settings)?,
+        &entry.repo,
+        &entry.filename(),
+        FILE_LIMIT,
+    )?;
+    if checksum(&raw) != entry.sha256 {
+        return Err("下载文件 SHA-256 校验不通过，未安装。".into());
+    }
+    atomic_save(path, &raw)?;
+    verify_file(path, entry)
+}
+
+pub fn disable(id: &str, engine: &crate::Engine) -> Result<(), String> {
+    let _guard = EDIT.lock().map_err(err)?;
+    engine.lock()?.disable_game(id)?;
+    plugins::release_workers(id);
+    Ok(())
+}
+
+pub fn install(id: &str, hash: &str, engine: &crate::Engine) -> Result<(), String> {
+    let _guard = EDIT.lock().map_err(err)?;
+    if id == "onemanager" {
+        return Err("不能把管理器作为插件安装。".into());
+    }
+    let mut entry = selected(id, hash)?;
+    if let Ok(old) = installed(id) {
+        if old.repo != entry.repo
+            || Version::parse(&old.version).map_err(err)?
+                > Version::parse(&entry.version).map_err(err)?
+        {
+            return Err("拒绝更换已安装插件的来源或降级。".into());
+        }
+    }
+    entry.installed_version = None;
+    let path = entry.local();
+    download(&entry, &path)?;
+    let requirements = engine.lock()?.plugin_requirements(id)?;
+    let manifest = plugins::describe_package(&path, id, &requirements.1)?;
+    if requirements.0 && !manifest.can_launch {
+        return Err("当前游戏已开启自动启动，新插件不支持该设置，未更换版本。".into());
+    }
+    if manifest.version != entry.version || manifest.game_id != id || manifest.name != entry.name {
+        return Err("插件标识、名称或版本与仓库不一致。".into());
+    }
+    let scheduler = engine.lock()?;
+    // Recheck after the potentially slow handshake. A timer or profile edit may have intervened.
+    if scheduler.plugin_requirements(id)? != requirements {
+        return Err("核对期间任务表或启动设置已变化，请重新安装。".into());
+    }
+    let record = receipt(id);
+    let old = if record.try_exists().map_err(err)? {
+        Some(fs::read(&record).map_err(err)?)
+    } else {
+        None
+    };
+    plugins::release_workers(id);
+    atomic_save(&record, &serde_json::to_vec_pretty(&entry).map_err(err)?)?;
+    if let Err(e) = scheduler.install_game(
+        id,
+        manifest.default_config["gamePath"]
+            .as_str()
+            .unwrap_or_default(),
+    ) {
+        plugins::release_workers(id);
+        match old {
+            Some(data) => atomic_save(&record, &data)?,
+            None => fs::remove_file(&record).map_err(err)?,
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn download_manager(sha256: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = EDIT.lock().map_err(err)?;
+        let entry = selected("onemanager", &sha256)?;
+        if entry.repo != PRIMARY
+            || Version::parse(&entry.version).map_err(err)?
+                <= Version::parse(env!("CARGO_PKG_VERSION")).map_err(err)?
+        {
+            return Err("没有更新的官方版本。".into());
+        }
+        let path = root().join("updates").join(entry.filename());
+        download(&entry, &path)?;
+        Ok(path.display().to_string())
+    })
+    .await
+    .map_err(err)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "推送仓库后手动核对 GitHub Raw，只下载到内存，不运行程序"]
+    fn published_registry_matches_local_build() {
+        let http = client(&Settings::default()).unwrap();
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../registry");
+        let raw = fetch(&http, PRIMARY, "index.json", INDEX_LIMIT).unwrap();
+        let index = parse_index(&raw, PRIMARY).unwrap();
+        assert_eq!(
+            checksum(&raw),
+            checksum(&fs::read(base.join("index.json")).unwrap())
+        );
+        for entry in index.plugins.iter().chain(index.app.iter()) {
+            verify_file(&base.join(entry.filename()), entry).unwrap();
+            let bytes = fetch(&http, PRIMARY, &entry.filename(), FILE_LIMIT).unwrap();
+            assert_eq!(checksum(&bytes), entry.sha256, "{}", entry.filename());
+        }
+    }
+    #[test]
+    fn rejects_unsafe_ambiguous_or_duplicate_sources_and_proxies() {
+        for bad in [
+            "x/..",
+            "x/../y",
+            "user@host/repo",
+            "/repo",
+            "https://other/?",
+            "Azathrix/OneManager",
+        ] {
+            let mut s = Settings::default();
+            s.sources.push(bad.into());
+            assert!(client(&s).is_err());
+        }
+        for proxy in [
+            "file:///local",
+            "http://user:pass@localhost",
+            "http://localhost/a",
+            "http://localhost#x",
+        ] {
+            assert!(client(&Settings {
+                proxy: proxy.into(),
+                ..Settings::default()
+            })
+            .is_err());
+        }
+        for proxy in [
+            "direct",
+            "http://127.0.0.1:7890",
+            "socks5h://localhost:1080",
+        ] {
+            assert!(client(&Settings {
+                proxy: proxy.into(),
+                ..Settings::default()
+            })
+            .is_ok());
+        }
+    }
+    #[test]
+    fn remote_metadata_cannot_choose_source_executable_or_override_manager() {
+        let mut item = serde_json::json!({"id":"test-game","name":"test","version":"1.2.3","sha256":checksum(b"data"),"notes":"test","repo":"fake/repo","installedVersion":"1.0.0"});
+        let decode = |item: &serde_json::Value| {
+            parse_index(
+                serde_json::json!({"protocol":1,"app":item,"plugins":[item]})
+                    .to_string()
+                    .as_bytes(),
+                "other/source",
+            )
+        };
+        let index = decode(&item).unwrap();
+        assert!(index.app.is_none());
+        let entry = &index.plugins[0];
+        assert_eq!(entry.repo, "other/source");
+        assert_eq!(entry.installed_version, None);
+        assert_eq!(entry.filename(), "test-game-1.2.3.exe");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        atomic_save(&path, b"data").unwrap();
+        verify_file(&path, entry).unwrap();
+        atomic_save(&path, b"modified").unwrap();
+        assert!(verify_file(&path, entry).is_err());
+        for invalid in ["../a", "a/b", "a\\b", "C:", ""] {
+            item["id"] = invalid.into();
+            assert!(decode(&item).is_err());
+        }
+        assert!(read_limited(&b"data"[..], 3).is_err());
+    }
+}

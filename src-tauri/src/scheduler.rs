@@ -1,3 +1,5 @@
+#[path = "plugins/events.rs"]
+mod events;
 #[path = "game_settings.rs"]
 pub(crate) mod game_settings;
 mod live;
@@ -17,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+pub use events::{Progress, StepStatus, TaskResult};
 use live::{LiveLaunch, LiveWorker, TaskExecutor};
 pub use profiles::Profile;
 
@@ -137,34 +140,6 @@ pub struct ProfileRule {
 
 fn empty_config() -> Value {
     Value::Object(Default::default())
-}
-
-#[derive(Deserialize, Serialize)]
-pub struct TaskResult {
-    pub success: bool,
-    pub retryable: bool,
-    pub message: String,
-}
-
-pub enum Progress {
-    Message(String),
-    Step {
-        id: String,
-        status: StepStatus,
-        message: String,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum StepStatus {
-    Running,
-    Success,
-    Failed,
-    Cancelled,
-    Interrupted,
-    Unknown,
-    Skipped,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

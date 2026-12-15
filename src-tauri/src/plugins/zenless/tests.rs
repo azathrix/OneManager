@@ -11,6 +11,10 @@ fn disabled_rows_do_not_run_or_bypass_parameter_checks() {
     let (_, steps) = parse(&config).unwrap();
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].0, "on");
+    assert!(!needs_handbook(&steps));
+    config["tasks"][0]["enabled"] = json!(true);
+    assert!(needs_handbook(&parse(&config).unwrap().1));
+    config["tasks"][0]["enabled"] = json!(false);
     config["tasks"][1]["enabled"] = json!(false);
     assert!(parse(&config).is_err());
     config["tasks"][1]["enabled"] = json!(true);
@@ -22,6 +26,8 @@ fn disabled_rows_do_not_run_or_bypass_parameter_checks() {
 struct Mock {
     frames: RefCell<VecDeque<Vec<Line>>>,
     clicks: RefCell<Vec<Point>>,
+    handbook_keys: std::cell::Cell<usize>,
+    cancel_on_wait: bool,
 }
 impl Screen for Mock {
     fn read(&self) -> Result<Vec<Line>, String> {
@@ -34,7 +40,14 @@ impl Screen for Mock {
         self.clicks.borrow_mut().push(p);
         Ok(())
     }
+    fn open_handbook(&self) -> Result<(), String> {
+        self.handbook_keys.set(self.handbook_keys.get() + 1);
+        Ok(())
+    }
     fn wait(&self, _: u64) -> Result<(), String> {
+        if self.cancel_on_wait {
+            return Err("任务已取消".into());
+        }
         Ok(())
     }
 }
@@ -177,6 +190,110 @@ fn strict_manifest_and_task_boundaries() {
         &json!({"gamePath":"invalid","tasks":[row]}),
         Arc::new(AtomicBool::new(true)),
         tx,
+        true,
     );
     assert!(!result.success && !result.retryable && result.message.contains("取消"));
+}
+
+fn entry() -> Vec<Line> {
+    vec![line("点击进入游戏", 0.5, 0.88)]
+}
+
+fn street() -> Vec<Line> {
+    vec![line("星期一", 0.12, 0.06), line("F2", 0.81, 0.10)]
+}
+
+#[test]
+fn preparation_crosses_login_and_loading_without_replaying_unchanged_input() {
+    let io = Mock::default();
+    io.twice(entry());
+    io.twice(entry());
+    io.twice(vec![line("加载配置数据中", 0.5, 0.88)]);
+    io.twice(entry());
+    io.twice(entry());
+    io.twice(vec![line("登录游戏服务器中", 0.5, 0.88)]);
+    io.twice(Vec::new());
+    io.twice(street());
+    io.twice(street());
+    io.twice(book());
+    startup::prepare(&io, true, true, |_| {}).unwrap();
+    assert_eq!(*io.clicks.borrow(), [(0.5, 0.88), (0.5, 0.88)]);
+    assert_eq!(io.handbook_keys.get(), 1);
+}
+
+#[test]
+fn preparation_reuses_open_handbook_and_connect_only_can_open_it_from_street() {
+    let io = Mock::default();
+    io.twice(book());
+    startup::prepare(&io, false, false, |_| {}).unwrap();
+    assert!(io.clicks.borrow().is_empty());
+    assert_eq!(io.handbook_keys.get(), 0);
+
+    let io = Mock::default();
+    io.twice(street());
+    io.twice(daily());
+    startup::prepare(&io, false, false, |_| {}).unwrap();
+    assert!(io.clicks.borrow().is_empty());
+    assert_eq!(io.handbook_keys.get(), 1);
+
+    let io = Mock::default();
+    io.twice(entry());
+    assert!(startup::prepare(&io, false, false, |_| {})
+        .unwrap_err()
+        .contains("登录入口"));
+    assert!(io.clicks.borrow().is_empty());
+    assert_eq!(io.handbook_keys.get(), 0);
+}
+
+#[test]
+fn preparation_stops_on_one_frame_of_a_sensitive_prompt_even_with_entry_in_both() {
+    for (prompt, reason) in [
+        ("验证码", "安全验证"),
+        ("用户协议", "协议"),
+        ("购买月卡", "付费"),
+        ("账号密码", "账号"),
+        ("游戏数据已更新", "更新"),
+    ] {
+        let io = Mock::default();
+        let mut modal = entry();
+        modal.push(line(prompt, 0.5, 0.4));
+        io.frames.borrow_mut().extend([entry(), modal]);
+        assert!(startup::prepare(&io, true, true, |_| {})
+            .unwrap_err()
+            .contains(reason));
+        assert!(io.clicks.borrow().is_empty());
+        assert_eq!(io.handbook_keys.get(), 0);
+    }
+}
+
+#[test]
+fn preparation_rejects_unstable_evidence_and_honors_cancellation_and_timeout() {
+    let io = Mock::default();
+    io.frames.borrow_mut().extend([entry(), street()]);
+    io.twice(vec![line("点击进入游戏", 0.50, 0.58)]);
+    io.twice(vec![line("星期一", 0.12, 0.06)]);
+    io.twice(book());
+    startup::prepare(&io, true, true, |_| {}).unwrap();
+    assert!(io.clicks.borrow().is_empty());
+    assert_eq!(io.handbook_keys.get(), 0);
+
+    let io = Mock {
+        cancel_on_wait: true,
+        ..Default::default()
+    };
+    io.twice(entry());
+    assert_eq!(
+        startup::prepare(&io, true, true, |_| {}).unwrap_err(),
+        "任务已取消"
+    );
+    assert!(io.clicks.borrow().is_empty());
+
+    let io = Mock::default();
+    io.twice(entry());
+    assert!(
+        startup::prepare_until(&io, true, std::time::Instant::now(), |_| {})
+            .unwrap_err()
+            .contains("超时")
+    );
+    assert!(io.clicks.borrow().is_empty());
 }

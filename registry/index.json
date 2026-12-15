@@ -1,0 +1,31 @@
+{
+  "protocol": 1,
+  "app": {
+    "id": "onemanager",
+    "name": "OneManager",
+    "version": "0.3.15",
+    "notes": "新增 GitHub 插件仓库、代理设置和手动调度。两款插件新安装时默认自动启动游戏。",
+    "sha256": "39ff4f09bb5460d5c35ff0b2ded38233114eb6435f36de2661f9e5c75e5e846a"
+  },
+  "plugins": [
+    {
+      "id": "wuthering-waves",
+      "name": "鸣潮",
+      "version": "0.3.15",
+      "notes": "按需启动后，常规操作表自动使用客户端保留的登录状态进入游戏。只读表不发送输入。新增独立插件包。",
+      "sha256": "45c97a18a66975b5adb85e20105ff1db0dd42fef8447694a38a1d78e313616a3"
+    },
+    {
+      "id": "zenless-zone-zero",
+      "name": "绝区零",
+      "version": "0.1.2",
+      "notes": "支持按需启动国服客户端。日常表尝试用已登录账号进入街区，再打开快捷手册。纯检查不点击，实际响应待验收。",
+      "sha256": "a046bd199fe1ed2cc0715cf563fa8e5758b141f4bf8e1a3c580f04e7a6ec3ac3"
+    }
+  ],
+  "planned": [
+    "azur-promilia",
+    "neverness-to-everness",
+    "endfield"
+  ]
+}

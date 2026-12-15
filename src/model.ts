@@ -177,8 +177,19 @@ export const games = [
   { id: 'endfield', title: '明日方舟：终末地', en: 'Arknights: Endfield', color: '#ffbe73' },
 ]
 
-export function game(id: string) {
-  return games.find(g => g.id === id) ?? { id, title: id, en: '', color: '#a8adc2' }
+export function game(id: string, title?: string) {
+  const known = games.find(g => g.id === id)
+  if (known) return title ? { ...known, title } : known
+  let hue = 225
+  for (const char of id) hue = (hue * 31 + char.charCodeAt(0)) % 360
+  return { id, title: title || id, en: '', color: `hsl(${hue} 65% 69%)` }
+}
+
+export function gameMonogram(title: string) {
+  const words = title.trim().split(/[\s-]+/)
+  return words.length > 1
+    ? words.slice(0, 2).map(word => Array.from(word)[0] ?? '').join('').toUpperCase()
+    : Array.from(words[0]).slice(0, 2).join('').toUpperCase()
 }
 
 const artwork = import.meta.glob<string>('./assets/games/*.jpg', { eager: true, import: 'default' })

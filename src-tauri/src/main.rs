@@ -1,8 +1,11 @@
 #![windows_subsystem = "windows"]
 
+#[cfg(test)]
 mod game_window;
 mod plugins;
+mod repository;
 mod scheduler;
+#[cfg(test)]
 mod vision;
 
 use chrono::Utc;
@@ -51,13 +54,25 @@ async fn diagnose_game(
 }
 
 #[tauri::command]
-fn install_game(engine: State<Engine>, game_id: String, game_path: String) -> Result<(), String> {
-    engine.lock()?.install_game(&game_id, &game_path)
+async fn install_game(
+    engine: State<'_, Engine>,
+    game_id: String,
+    sha256: String,
+) -> Result<(), String> {
+    let shared = engine.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        repository::install(&game_id, &sha256, &Engine(shared))
+    })
+    .await
+    .map_err(|_| "下载插件时发生异常。".to_string())?
 }
 
 #[tauri::command]
-fn disable_game(engine: State<Engine>, game_id: String) -> Result<(), String> {
-    engine.lock()?.disable_game(&game_id)
+async fn disable_game(engine: State<'_, Engine>, game_id: String) -> Result<(), String> {
+    let shared = engine.0.clone();
+    tauri::async_runtime::spawn_blocking(move || repository::disable(&game_id, &Engine(shared)))
+        .await
+        .map_err(|_| "停用插件失败。".to_string())?
 }
 
 #[tauri::command]
@@ -111,6 +126,11 @@ fn delete_group(engine: State<Engine>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn run_manual(engine: State<Engine>, confirmed_items: Vec<scheduler::Item>) -> Result<(), String> {
+    engine.lock()?.enqueue_manual(&confirmed_items, now())
+}
+
+#[tauri::command]
 fn run_profile(engine: State<Engine>, confirmed_item: scheduler::Item) -> Result<(), String> {
     engine.lock()?.enqueue_profile(&confirmed_item, now())
 }
@@ -131,10 +151,16 @@ fn run_group(
 }
 
 #[tauri::command]
-async fn plugin_catalog() -> Result<Vec<plugins::Manifest>, String> {
-    tauri::async_runtime::spawn_blocking(plugins::catalog)
-        .await
-        .map_err(|_| "读取插件清单失败".to_string())?
+async fn plugin_catalog(
+    engine: State<'_, Engine>,
+    cached: Option<bool>,
+) -> Result<repository::Catalog, String> {
+    let shared = engine.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        repository::catalog(&Engine(shared), cached.unwrap_or(false))
+    })
+    .await
+    .map_err(|_| "读取插件清单失败".to_string())?
 }
 
 #[tauri::command]
@@ -185,6 +211,10 @@ fn main() {
             save_game_path,
             order_profiles,
             plugin_catalog,
+            repository::repository_settings,
+            repository::save_repository_settings,
+            repository::download_manager,
+            run_manual,
             save_profile,
             delete_profile,
             save_group,
@@ -202,6 +232,7 @@ fn main() {
             }
             let dir = test_dir.unwrap_or(app.path().app_local_data_dir()?);
             std::fs::create_dir_all(&dir)?;
+            repository::initialize(&dir, testing)?;
             let scheduler = Scheduler::open(&dir.join("groups.sqlite3"), now())
                 .map_err(std::io::Error::other)?;
             let engine = Arc::new(Mutex::new(scheduler));

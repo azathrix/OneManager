@@ -15,7 +15,7 @@ const props = defineProps<{
   saveGroup: (group: Group) => Promise<Group | undefined>
   removeGroup: (id: string) => Promise<boolean>
 }>()
-const emit = defineEmits<{ select: [id: string]; games: [] }>()
+const emit = defineEmits<{ select: [id: string]; games: []; createTable: [gameId: string] }>()
 
 type Rule = ScheduleRule & { key: number }
 type GameDraft = { gameId: string; rules: Rule[] }
@@ -56,8 +56,7 @@ const profilesByGame = computed(() => {
 const profilesFor = (gameId: string) => profilesByGame.value.get(gameId) ?? []
 const title = (gameId: string) => installed.value.get(gameId) ?? game(gameId).title
 const active = (id: string) => props.runs.some(run => run.group.id === id && isActive(run))
-const available = computed(() => props.plugins.filter(plugin => profilesFor(plugin.gameId).length &&
-  !draft.value?.items.some(item => item.gameId === plugin.gameId)))
+const available = computed(() => props.plugins.filter(plugin => !draft.value?.items.some(item => item.gameId === plugin.gameId)))
 const missingPlugins = computed(() => draft.value?.items.filter(item => !installed.value.has(item.gameId)) ?? [])
 
 function asGroup({ items, ...fields }: Draft): Group {
@@ -162,7 +161,8 @@ function addGame(gameId: string) {
   const item = reactive<GameDraft>({ gameId, rules: [] })
   draft.value.items.push(item)
   pickerOpen.value = false
-  void addRule(item, everyDay)
+  if (profilesFor(gameId).length) void addRule(item, everyDay)
+  else void nextTick(() => addGameButton.value?.focus())
 }
 
 function beginDrag(event: DragEvent, target: SortTarget) {
@@ -353,16 +353,17 @@ async function confirmDelete() {
       </div>
       <section v-if="pickerOpen" id="schedule-game-picker" ref="picker" class="picker" aria-labelledby="game-picker-title" @keydown.esc.stop="togglePicker(false)">
         <header class="flex">
-          <h3 id="game-picker-title">选择已安装且有任务表的游戏</h3>
+          <h3 id="game-picker-title">选择已安装的游戏</h3>
           <button type="button" class="icon-btn push" aria-label="关闭游戏选择" @click="togglePicker(false)"><X :size="16"/></button>
         </header>
         <div class="game-choices">
           <button v-for="plugin in available" :key="plugin.gameId" type="button" class="btn secondary"
             :data-testid="`pick-${plugin.gameId}`" :disabled="working" @click="addGame(plugin.gameId)">
-            <GameIcon :id="plugin.gameId"/>{{ plugin.name }}<Plus :size="14"/>
+            <GameIcon :id="plugin.gameId" :title="plugin.name"/>{{ plugin.name }}
+            <small v-if="!profilesFor(plugin.gameId).length">暂无任务表</small><Plus :size="14"/>
           </button>
-          <p v-if="!available.length" class="muted">没有可添加的游戏。可到游戏中心安装插件或创建任务表。</p>
-          <button type="button" class="text-action" @click="emit('games')">去游戏中心<ChevronRight :size="15"/></button>
+          <p v-if="!available.length" class="muted">{{ plugins.length ? '已安装的游戏都已添加。' : '还没有安装游戏插件。' }}</p>
+          <button type="button" class="text-action" data-testid="schedule-game-catalog" @click="emit('games')">去游戏中心<ChevronRight :size="15"/></button>
         </div>
       </section>
       <div v-if="!draft.items.length && !pickerOpen" class="blank-games">添加游戏后，选择要执行的任务表和星期。</div>
@@ -379,15 +380,20 @@ async function confirmDelete() {
               :draggable="!working && draft.items.length > 1" @dragstart="beginDrag($event, { gameId: item.gameId })"
               @dragend="endDrag" @keydown="keyMove($event, { gameId: item.gameId })"><GripVertical :size="17"/></button>
             <span class="position">{{ index + 1 }}</span>
-            <GameIcon :id="item.gameId"/>
+            <GameIcon :id="item.gameId" :title="title(item.gameId)"/>
             <h3 class="truncate">{{ title(item.gameId) }}</h3>
             <span v-if="!installed.has(item.gameId)" class="unavailable">插件未安装</span>
-            <button type="button" class="text-action push" data-testid="add-schedule-rule" :disabled="working || !profilesFor(item.gameId).length"
+            <button v-if="!installed.has(item.gameId)" type="button" class="text-action push" data-testid="schedule-game-catalog"
+              :disabled="working" @click="emit('games')">去游戏中心<ChevronRight :size="15"/></button>
+            <button v-else-if="!profilesFor(item.gameId).length" type="button" class="text-action push" data-testid="schedule-create-table"
+              :disabled="working" @click="emit('createTable', item.gameId)"><Plus :size="15"/>创建任务表</button>
+            <button v-else type="button" class="text-action push" data-testid="add-schedule-rule" :disabled="working"
               @click="addRule(item)"><Plus :size="15"/>任务表</button>
             <button type="button" class="icon-btn remove" :aria-label="`移除${title(item.gameId)}`" :disabled="working"
               @click="draft.items.splice(index, 1)"><X :size="16"/></button>
           </header>
-          <p v-if="!item.rules.length" class="rule-message">请添加任务表。</p>
+          <p v-if="installed.has(item.gameId) && !profilesFor(item.gameId).length" class="rule-message" data-testid="schedule-no-tables">此游戏暂无已保存的任务表。创建后可返回继续配置。</p>
+          <p v-else-if="installed.has(item.gameId) && !item.rules.length" class="rule-message">请添加任务表。</p>
           <TransitionGroup name="sort" tag="div">
             <div v-for="(rule, order) in item.rules" :key="rule.key" class="rule-row" data-testid="schedule-rule" :data-rule-key="rule.key"
               :class="{ dragging: matches(drag, { gameId: item.gameId, ruleKey: rule.key }), 'drop-target': matches(dropTarget, { gameId: item.gameId, ruleKey: rule.key }) }"
@@ -399,7 +405,7 @@ async function confirmDelete() {
                   aria-describedby="schedule-sort-help" title="拖动排序，或按 ↑ / ↓" :disabled="working || item.rules.length < 2"
                   :draggable="!working && item.rules.length > 1" @dragstart="beginDrag($event, { gameId: item.gameId, ruleKey: rule.key })"
                   @dragend="endDrag" @keydown="keyMove($event, { gameId: item.gameId, ruleKey: rule.key })"><GripVertical :size="17"/></button>
-                <select v-model="rule.profileId" data-testid="group-profile" :disabled="working" required
+                <select v-model="rule.profileId" data-testid="group-profile" :disabled="working || !profilesFor(item.gameId).length" required
                   :aria-label="`${title(item.gameId)}任务表 ${order + 1}`">
                   <option value="" disabled>选择任务表</option>
                   <option v-if="rule.profileId && !availableProfile(item, rule)" :value="rule.profileId" disabled>任务表不可用</option>
@@ -487,7 +493,7 @@ async function confirmDelete() {
 .picker { padding: 10px 12px; }
 .picker h3, .game-row h3 { margin: 0; font-size: 14px; }
 .game-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding-top: 7px; }
-.game-choices .game-icon { width: 22px; border-radius: 5px; }
+.game-choices .game-icon { width: 22px; border-radius: 5px; --game-monogram-size: 10px; }
 .game-list { display: grid; gap: 12px; }
 .game-list:empty { display: none; }
 .game-row { gap: 7px; min-height: 51px; }

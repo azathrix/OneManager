@@ -1,25 +1,30 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { CircleAlert, Clock3, LayoutGrid, SquareTerminal, X, LoaderCircle } from '@lucide/vue'
+import { CircleAlert, Settings, Clock3, LayoutGrid, SquareTerminal, X, LoaderCircle } from '@lucide/vue'
 import { attemptIndex, game, isActive, profileItem, resolveGroup, stepRows, weekdays, type Group, type Item, type Profile } from './model'
-import { useScheduler } from './useScheduler'
+import { useScheduler, type FeedEntry } from './useScheduler'
 import ScheduleCenter from './ScheduleCenter.vue'
+import RepositorySettings from './RepositorySettings.vue'
+import packageInfo from '../package.json'
 import Dashboard from './Dashboard.vue'
 import PluginView from './PluginView.vue'
 import RunPlan from './RunPlan.vue'
 import brand from './assets/maid.png'
 
-const { data, busy, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins,
-  settings, installGame, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
+const { data, busy, cancelling, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins,
+  settings, repository, planned, installPackage, runManual, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
   remove, run, runProfile, cancel } = useScheduler()
 const pages = [
   { id: 'dashboard', name: '控制台', icon: SquareTerminal },
   { id: 'plugins', name: '游戏中心', icon: LayoutGrid },
   { id: 'groups', name: '调度中心', icon: Clock3 },
+  { id: 'settings', name: '设置', icon: Settings },
 ] as const
 const page = ref<typeof pages[number]['id']>('dashboard')
 const selected = ref('')
-const installed = computed(() => plugins.value.filter(p => settings.value.some(s => s.gameId === p.gameId)))
+const installed = computed(() => plugins.value.filter(p => p.tasks.length && settings.value.some(s => s.gameId === p.gameId)))
+const missing = computed(() => settings.value.filter(s => !installed.value.some(p => p.gameId === s.gameId))
+  .map(s => plugins.value.find(p => p.gameId === s.gameId)?.name || game(s.gameId).title))
 const groups = computed(() => data.value.groups)
 const active = computed(() => data.value.runs.find(r => r.status === 'running') ?? data.value.runs.find(isActive))
 const activeTitle = computed(() => {
@@ -40,6 +45,30 @@ function locate(gameId: string, profileId?: string) {
   navigate('plugins')
   pluginView.value?.locate(gameId, profileId)
 }
+function createTable(gameId: string) {
+  navigate('plugins')
+  pluginView.value?.createTable(gameId)
+}
+const trustDialog = ref<HTMLDialogElement>()
+const thirdParty = shallowRef<FeedEntry>()
+let decide: ((approved: boolean) => void) | undefined
+function decideTrust(approved: boolean) {
+  trustDialog.value?.close()
+  decide?.(approved)
+  decide = undefined
+  thirdParty.value = undefined
+}
+async function installGame(id: string) {
+  const entry = repository.value.plugins.find(item => item.id === id)
+  if (!entry || decide || active.value) return false
+  if (entry.repo !== 'azathrix/OneManager') {
+    thirdParty.value = entry
+    await nextTick()
+    trustDialog.value?.showModal()
+    if (!await new Promise<boolean>(resolve => { decide = resolve })) return undefined
+  }
+  return installPackage(entry)
+}
 watch(groups, rows => {
   if (!rows.some(g => g.id === selected.value)) selected.value = rows[0]?.id ?? ''
 })
@@ -55,7 +84,7 @@ function navigate(id: typeof page.value) {
 }
 const confirmation = ref<HTMLDialogElement>()
 interface Confirmation {
-  kind: 'run' | 'schedule' | 'profile'
+  kind: 'run' | 'schedule' | 'profile' | 'manual'
   group: Group
   selections: Group[]
   day: number
@@ -83,6 +112,12 @@ const canConfirm = computed(() => !busy.value && !pluginsLoading.value && !plugi
 async function saveGroup(group: Group): Promise<Group | undefined> {
   if (!group.enabled) return (await save(group))?.result
   return new Promise(resolve => { void showConfirmation('schedule', group, resolve) })
+}
+
+function confirmManual(profiles: Profile[]) {
+  void showConfirmation('manual', {
+    id: '', name: '手动调度', enabled: false, time: '', retries: 0, mode: 'live', items: profiles.map(profileItem),
+  })
 }
 
 function confirmProfile(profile: Profile) {
@@ -117,7 +152,8 @@ async function confirmExecution() {
   pending.value = undefined
   if (action.kind === 'profile') {
     if (await runProfile(action.selections[0].items[0])) navigate('dashboard')
-  } else if (action.kind === 'run') await run(action.group.id, action.group, action.selections[0])
+  } else if (action.kind === 'manual') await runManual(action.selections[0].items)
+  else if (action.kind === 'run') await run(action.group.id, action.group, action.selections[0])
   else action.done?.((await save(action.group, action.selections))?.result)
 }
 </script>
@@ -136,7 +172,7 @@ async function confirmExecution() {
         <button v-if="active" class="live push truncate" :title="activeTitle" @click="navigate('dashboard')">
           <LoaderCircle class="spin"/><span class="truncate">{{ activeTitle }}</span>
         </button>
-        <small v-else class="push">v0.3.14</small>
+        <small v-else class="push">v{{ packageInfo.version }}</small>
       </div>
     </div>
     <main ref="main">
@@ -145,30 +181,52 @@ async function confirmExecution() {
           <CircleAlert/>{{ clockError || error }}
           <button v-if="!clockError" class="push" aria-label="关闭提示" @click="error=''"><X/></button>
         </div>
-        <Dashboard v-show="page === 'dashboard'" :plugins="plugins" :groups="groups" :profiles="data.profiles"
+        <div v-if="page === 'dashboard' && !pluginsLoading && missing.length" class="warning flex" role="alert">
+          <CircleAlert/>{{ missing.join('、') }} 的配置已保留，请先安装独立插件。相关定时任务在安装前无法执行。
+          <button class="push" @click="locate('')">去游戏中心</button>
+        </div>
+        <Dashboard v-show="page === 'dashboard'" :cancelling="cancelling" :plugins="plugins" :groups="groups" :profiles="data.profiles"
           :today="today" :current="current" :runs="data.runs" :ready="ready" :busy="busy" :active="active"
-          :has-games="!!installed.length" @select="selected=$event" @games="navigate('plugins')" @schedule="navigate('groups')"
+          :installed="installed" @manual="confirmManual" @create-table="createTable" @select="selected=$event" @games="locate('')" @schedule="navigate('groups')"
           @cancel="cancel" @locate="locate" @run="showConfirmation('run', $event)"/>
         <div v-show="page === 'plugins'">
-          <PluginView ref="pluginView" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
+          <PluginView ref="pluginView" :planned="planned" :warnings="repository.warnings" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
             :error="pluginsError || error" :disabled="!ready || busy" :save-profile="saveProfile" :active-run="!!active"
             :settings="settings" :install-game="installGame" :disable-game="disableGame" :save-path="savePath"
             :order-profiles="orderProfiles" :delete-profile="deleteProfile" @refresh="refreshPlugins" @run-profile="confirmProfile"/>
         </div>
         <div v-show="page === 'groups'">
-          <ScheduleCenter v-if="ready" :groups="groups" :profiles="data.profiles" :runs="data.runs" :plugins="installed"
+          <ScheduleCenter v-if="ready" @create-table="createTable" :groups="groups" :profiles="data.profiles" :runs="data.runs" :plugins="installed"
             :busy="busy" :error="error || pluginsError" :selected="selected" :save-group="saveGroup"
-            :remove-group="async id => Boolean(await remove(id))" @select="selected=$event" @games="navigate('plugins')"/>
+            :remove-group="async id => Boolean(await remove(id))" @select="selected=$event" @games="locate('')"/>
+        </div>
+        <div v-show="page === 'settings'">
+          <p v-if="error || pluginsError" class="warning" role="alert">{{ error || pluginsError }}</p>
+          <RepositorySettings :status="repository" :loading="pluginsLoading" :busy="busy || !!active"
+            @refresh="refreshPlugins" @update="installGame"/>
         </div>
       </div>
     </main>
   </div>
+  <dialog ref="trustDialog" class="confirmation" aria-label="确认第三方插件来源" @cancel.prevent="decideTrust(false)">
+    <template v-if="thirdParty">
+      <h2>信任并运行第三方插件？</h2>
+      <p>{{ thirdParty.name }} v{{ thirdParty.version }} · {{ thirdParty.repo }}</p>
+      <p class="window-scope">安装时会立即运行此仓库提供的 Windows 程序，它拥有当前账户权限。文件校验无法证明代码安全，请仅安装你信任的插件。</p>
+      <small style="overflow-wrap:anywhere">SHA-256 {{ thirdParty.sha256 }}</small>
+      <footer class="flex confirm-actions">
+        <button type="button" class="btn secondary push" autofocus @click="decideTrust(false)">取消</button>
+        <button type="button" class="btn primary" @click="decideTrust(true)">信任并安装</button>
+      </footer>
+    </template>
+  </dialog>
   <dialog ref="confirmation" aria-labelledby="confirmation-title" class="confirmation" @cancel.prevent="closeConfirmation">
     <template v-if="pending">
       <header class="flex"><CircleAlert/><h2 id="confirmation-title">
-        {{ pending.kind === 'profile' ? '确认单表运行' : pending.kind === 'run' ? '确认真实运行' : '确认启用真实定时' }}
+        {{ pending.kind === 'manual' ? '确认手动调度' : pending.kind === 'profile' ? '确认单表运行' : pending.kind === 'run' ? '确认真实运行' : '确认启用真实定时' }}
       </h2></header>
       <p v-if="pending.kind === 'profile'">本次只运行「{{ pending.group.name }}」一次，不改变定时安排。{{ active ? '已在运行的任务结束后按队列执行。' : '' }}</p>
+      <p v-else-if="pending.kind === 'manual'">按下列顺序执行一次，不改变定时安排。</p>
       <p v-else-if="pending.kind === 'run'">开始后将运行「{{ pending.group.name }}」中的游戏任务。</p>
       <p v-else>应用运行时，「{{ pending.group.name }}」将在本地时间按所选星期在 {{ pending.group.time }} 自动运行，无需再次确认。</p>
       <p class="window-scope" data-testid="execution-risk">请核对以下任务的顺序和参数。操作类任务可向游戏窗口发送输入，可能领取奖励、进入战斗或消耗游戏资源。</p>

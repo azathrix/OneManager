@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameSettings {
-    game_id: String,
+    pub(crate) game_id: String,
     game_path: String,
     launch_on_demand: bool,
     paths: Vec<String>,
@@ -206,19 +206,54 @@ impl Scheduler {
         Ok(settings)
     }
 
+    pub(crate) fn plugin_requirements(&self, id: &str) -> Result<(bool, Vec<super::Item>)> {
+        if self.live_worker.is_some() || !store::active_runs(&self.db)?.is_empty() {
+            return Err("运行中或排队时不能安装或升级插件。".into());
+        }
+        let auto = self
+            .db
+            .query_row(
+                "SELECT launch_on_demand FROM game_installations WHERE game_id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error_message)?
+            .unwrap_or(false);
+        let mut items: Vec<_> = store::profiles(&self.db)?
+            .iter()
+            .filter(|p| p.game_id == id)
+            .map(Profile::to_item)
+            .collect();
+        items.extend(
+            store::groups(&self.db)?
+                .into_iter()
+                .flat_map(|g| g.items)
+                .filter(|i| i.game_id == id && i.profile_id.is_none() && i.rules.is_none()),
+        );
+        Ok((auto, items))
+    }
+
     pub fn install_game(&self, id: &str, path: &str) -> Result<()> {
         if !crate::plugins::is_available(id) {
             return Err("当前版本尚未提供该插件。".into());
         }
         check_path(path)?;
-        self.db
-            .execute(
-                "INSERT INTO game_installations(game_id,enabled,path) VALUES (?1,1,?2)
+        if self.live_worker.is_some() || !store::active_runs(&self.db)?.is_empty() {
+            return Err("运行中或排队时不能安装或升级插件。".into());
+        }
+        let tx = self.db.unchecked_transaction().map_err(error_message)?;
+        let auto = crate::plugins::can_launch(id);
+        tx.execute(
+                "INSERT INTO game_installations(game_id,enabled,path,launch_on_demand) VALUES (?1,1,?2,?3)
              ON CONFLICT(game_id) DO UPDATE SET enabled=1",
-                params![id, path],
+                params![id, path, auto],
             )
             .map_err(error_message)?;
-        Ok(())
+        if launch_setting(&tx, id)? {
+            store::require_launch_support(&tx)?;
+        }
+        tx.commit().map_err(error_message)
     }
 
     pub fn disable_game(&mut self, id: &str) -> Result<()> {
@@ -358,6 +393,20 @@ mod tests {
         let config = profile("", "", path).config;
         serde_json::from_value(json!({"gameId": GAME, "taskId": "daily-checks", "config": config}))
             .unwrap()
+    }
+
+    #[test]
+    fn new_installations_auto_start_but_reactivation_preserves_connect_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Scheduler::open(&dir.path().join("settings.db"), NOW).unwrap();
+        for game in [GAME, "zenless-zone-zero"] {
+            s.install_game(game, "").unwrap();
+            assert!(launch_setting(&s.db, game).unwrap());
+            s.save_game_path(game, "", &[], false).unwrap();
+            s.disable_game(game).unwrap();
+            s.install_game(game, FIRST_PATH).unwrap();
+            assert!(!launch_setting(&s.db, game).unwrap());
+        }
     }
 
     #[test]

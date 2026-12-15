@@ -68,7 +68,7 @@ const entries = computed(() => props.items.map(item => {
   <ol class="games">
     <li v-for="(entry, i) in entries" :key="entry.id + ':' + i">
       <b>{{ entry.title }} · {{ entry.profile }}</b>
-      <small v-if="entry.launch" data-testid="confirmed-launch">未打开时启动游戏一次，可能显示启动器、登录或系统授权窗口。</small>
+      <small v-if="entry.launch" data-testid="confirmed-launch">未打开时启动游戏一次，已打开时直接连接。启动时可能显示系统授权窗口。</small>
       <dl v-if="entry.settings.length">
         <div v-for="setting in entry.settings" :key="setting.key">
           <dt>{{ setting.label }}</dt><dd>{{ setting.value }}</dd>

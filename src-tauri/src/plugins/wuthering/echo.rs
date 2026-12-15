@@ -2,6 +2,9 @@ use super::{compact, same, Control, Line, Point};
 use serde::Deserialize;
 use std::collections::HashSet;
 
+mod inventory;
+mod reconstruction;
+
 const PRIMARY: &[&str] = &[
     "攻击",
     "暴击伤害",
@@ -58,12 +61,26 @@ pub(super) enum Echo {
         require_double_crit: bool,
         minimum_combined_crit_tenths: u32,
         minimum_first_crit_tenths: u32,
+        #[serde(default = "one_echo")]
+        max_echoes: u8,
+        #[serde(default)]
+        lock_passing: bool,
+        #[serde(default)]
+        discard_rejected: bool,
+        #[serde(default)]
+        require_first_effective: bool,
+        #[serde(default)]
+        require_effective_before_crit: bool,
     },
     ReconstructEchoPrimary {
         sample_interval_ms: u64,
         target_primary_stat: String,
         max_attempts: u8,
     },
+}
+
+fn one_echo() -> u8 {
+    1
 }
 
 impl Echo {
@@ -108,6 +125,7 @@ impl Echo {
                 effective_stats,
                 minimum_combined_crit_tenths,
                 minimum_first_crit_tenths,
+                max_echoes,
                 ..
             } => {
                 if !(1..=5).contains(max_stages) || !(1..=5).contains(minimum_effective_stats) {
@@ -115,6 +133,9 @@ impl Echo {
                 }
                 if *minimum_combined_crit_tenths > 1000 || *minimum_first_crit_tenths > 1000 {
                     return Err("暴击阈值须为 0 至 1000（十分位）".into());
+                }
+                if !(1..=10).contains(max_echoes) {
+                    return Err("单次强化处理须为 1 至 10 个声骸".into());
                 }
                 let stats = configured_stats(effective_stats)?;
                 if stats.len() < usize::from(*minimum_effective_stats) {
@@ -152,23 +173,33 @@ impl Echo {
                 require_double_crit,
                 minimum_combined_crit_tenths,
                 minimum_first_crit_tenths,
+                max_echoes,
+                lock_passing,
+                discard_rejected,
+                require_first_effective,
+                require_effective_before_crit,
             } => enhance(
                 io,
                 *sample_interval_ms,
                 *max_stages,
+                *max_echoes,
                 &EnhanceRules {
                     effective: configured_stats(effective_stats)?,
                     minimum_effective: usize::from(*minimum_effective_stats),
                     double_crit: *require_double_crit,
                     combined_crit: *minimum_combined_crit_tenths,
                     first_crit: *minimum_first_crit_tenths,
+                    lock_passing: *lock_passing,
+                    discard_rejected: *discard_rejected,
+                    first_effective: *require_first_effective,
+                    effective_before_crit: *require_effective_before_crit,
                 },
             ),
             Self::ReconstructEchoPrimary {
                 sample_interval_ms,
                 target_primary_stat,
                 max_attempts,
-            } => reconstruct(io, *sample_interval_ms, target_primary_stat, *max_attempts),
+            } => reconstruction::run(io, *sample_interval_ms, target_primary_stat, *max_attempts),
         }
     }
 }
@@ -301,24 +332,34 @@ struct Selection {
     count: u32,
 }
 
+fn fusion_page(text: &[Line]) -> bool {
+    exact(text, &["标准融合"])
+        && super::has(text, &["数据融合次数"])
+        && !exact(text, &["定向融合", "确认", "获得声骸"])
+}
+
+fn fusion_materials_unprotected(text: &[Line], require_counts: bool) -> bool {
+    !exact(text, &["已锁定", "已装备", "装备中"])
+        && ["已选锁定数", "已选装备数"].into_iter().all(|label| {
+            match unique_label_value(text, &[label]) {
+                Ok(Some(count)) => count == "0",
+                Ok(None) => !require_counts,
+                Err(()) => false,
+            }
+        })
+}
+
 fn merge_page(text: &[Line]) -> Option<(Selection, Option<Point>)> {
     if !matches!(
         label_value(text, &["当前筛选", "筛选状态"]).as_deref(),
         Some("已弃置" | "仅已弃置")
-    ) || !exact(text, &["标准融合"])
-        || !super::has(text, &["数据融合次数"])
-        || exact(text, &["定向融合", "确认", "获得声骸"])
-    {
-        return None;
-    }
-    if unique_label_value(text, &["已选锁定数"])
-        .ok()?
-        .is_some_and(|locked| locked != "0")
+    ) || !fusion_page(text)
     {
         return None;
     }
     let count = selected_fraction(text, &["已选择融合材料"], "100")?;
-    if count != 0 && number(&label_value(text, &["已选弃置数量", "已选弃置材料"])?)? != count
+    if !fusion_materials_unprotected(text, count > 0)
+        || (count != 0 && number(&label_value(text, &["已选弃置数量", "已选弃置材料"])?)? != count)
     {
         return None;
     }
@@ -336,6 +377,60 @@ fn merge_page(text: &[Line]) -> Option<(Selection, Option<Point>)> {
     ))
 }
 
+fn fusion_filter(text: &[Line]) -> Option<Point> {
+    if !fusion_page(text)
+        || selected_fraction(text, &["已选择融合材料"], "100") != Some(0)
+        || !fusion_materials_unprotected(text, false)
+    {
+        return None;
+    }
+    point(text, &["筛选", "声骸筛选"])
+}
+
+fn apply_discard_filter(
+    io: &impl Control,
+    ms: u64,
+    open: Point,
+) -> Result<(Selection, Option<Point>), String> {
+    io.click(open)?;
+    io.wait(ms)?;
+    let (_, filter) = stable(
+        io,
+        ms,
+        "融合材料筛选面板内的已弃置选项",
+        |text| {
+            let panel = exact(text, &["筛选融合材料", "声骸筛选", "筛选声骸"]);
+            (panel && !exact(text, &["获得声骸"]))
+                .then_some(((), Some(point(text, &["仅已弃置", "已弃置"])?)))
+        },
+    )?;
+    click(io, filter, "已弃置筛选")?;
+    io.wait(ms)?;
+    let (selection, apply) = stable(
+        io,
+        ms,
+        "已生效的弃置筛选或待应用的已弃置选项",
+        |text| {
+            if let Some((selected, button)) = merge_page(text) {
+                return Some((Some(selected), button));
+            }
+            let selected_filter = label_value(text, &["已选筛选", "已选状态"])?;
+            if exact(text, &["筛选融合材料", "声骸筛选", "筛选声骸"])
+                && matches!(selected_filter.as_str(), "仅已弃置" | "已弃置")
+            {
+                return Some((None, Some(point(text, &["应用筛选", "确认筛选", "确认"])?)));
+            }
+            None
+        },
+    )?;
+    if let Some(selection) = selection {
+        return Ok((selection, apply));
+    }
+    click(io, apply, "应用筛选")?;
+    io.wait(ms)?;
+    stable(io, ms, "标准融合页已生效的弃置筛选", merge_page)
+}
+
 #[derive(PartialEq)]
 enum FusionOutcome {
     Complete,
@@ -349,7 +444,11 @@ fn high_quality_warning(text: &[Line]) -> bool {
 }
 
 fn merge_result(text: &[Line]) -> Option<(FusionOutcome, Option<Point>)> {
-    (exact(text, &["获得声骸", "融合成功"]) && !high_quality_warning(text)).then(|| {
+    (exact(text, &["获得声骸", "融合成功"])
+        && !exact(text, &["确认标准融合", "标准融合确认", "确认"])
+        && !high_quality_warning(text)
+        && fusion_materials_unprotected(text, false))
+    .then(|| {
         (
             FusionOutcome::Complete,
             point(
@@ -375,6 +474,7 @@ fn merge_prompt_or_result(text: &[Line]) -> Option<(FusionOutcome, Option<Point>
     (exact(text, &["确认标准融合", "标准融合确认"])
         && selected_fraction(text, &["已选择融合材料"], "100") == Some(BATCH_SIZE)
         && label_value(text, &["已选弃置数量", "已选弃置材料"]).as_deref() == Some("100")
+        && fusion_materials_unprotected(text, true)
         && label_value(text, &["消耗"]).as_deref() == Some("仅已弃置声骸"))
     .then(|| (FusionOutcome::Confirm, point(text, &["确认"])))
 }
@@ -384,12 +484,19 @@ fn merge(io: &impl Control, ms: u64, minimum: u32, max_batches: u8) -> Result<St
     enum Start {
         Inventory(u32),
         Selection(u32, u32),
+        Filter(u32),
     }
 
     let describe = "标准融合页的已弃置筛选和已选数量";
     let (start, button) = stable(io, ms, "弃置总数和标准融合入口", |text| {
         if let Some((selection, button)) = merge_page(text) {
             return Some((Start::Selection(selection.stock?, selection.count), button));
+        }
+        if let Some(filter) = fusion_filter(text) {
+            return Some((
+                Start::Filter(discarded_stock(text).ok().flatten()?),
+                Some(filter),
+            ));
         }
         if super::has(text, &["声骸背包已满", "声骸处理建议"]) {
             let stock = discarded_stock(text).ok().flatten()?;
@@ -399,7 +506,7 @@ fn merge(io: &impl Control, ms: u64, minimum: u32, max_batches: u8) -> Result<St
         None
     })?;
     let mut stock = match start {
-        Start::Inventory(stock) | Start::Selection(stock, _) => stock,
+        Start::Inventory(stock) | Start::Selection(stock, _) | Start::Filter(stock) => stock,
     };
     if stock < minimum {
         return Ok(format!("已弃置 {stock} 个，未达到启动门槛 {minimum} 个"));
@@ -408,7 +515,15 @@ fn merge(io: &impl Control, ms: u64, minimum: u32, max_batches: u8) -> Result<St
         Start::Inventory(_) => {
             click(io, button, "前往数据融合")?;
             io.wait(ms)?;
-            stable(io, ms, describe, merge_page)?
+            let (selection, target) = stable(io, ms, "标准融合页或筛选入口", |text| {
+                merge_page(text)
+                    .map(|(selected, button)| (Some(selected), button))
+                    .or_else(|| fusion_filter(text).map(|filter| (None, Some(filter))))
+            })?;
+            match selection {
+                Some(selection) => (selection, target),
+                None => apply_discard_filter(io, ms, target.ok_or("未核实融合筛选入口")?)?,
+            }
         }
         Start::Selection(_, count) => (
             Selection {
@@ -417,6 +532,7 @@ fn merge(io: &impl Control, ms: u64, minimum: u32, max_batches: u8) -> Result<St
             },
             button,
         ),
+        Start::Filter(_) => apply_discard_filter(io, ms, button.ok_or("未核实融合筛选入口")?)?,
     };
     for completed in 0..max_batches {
         if selected.stock.is_some_and(|visible| visible != stock) {
@@ -478,6 +594,10 @@ struct EnhanceRules<'a> {
     double_crit: bool,
     combined_crit: u32,
     first_crit: u32,
+    lock_passing: bool,
+    discard_rejected: bool,
+    first_effective: bool,
+    effective_before_crit: bool,
 }
 
 #[derive(PartialEq, Debug)]
@@ -489,6 +609,21 @@ enum Screening {
 
 impl EnhanceRules<'_> {
     fn screen(&self, stats: &[Stat]) -> Screening {
+        if self.first_effective
+            && stats
+                .first()
+                .is_some_and(|s| !self.effective.contains(s.name))
+        {
+            return Screening::Reject("首条辅音属性不在有效名单内");
+        }
+        if self.effective_before_crit
+            && stats
+                .iter()
+                .take_while(|s| !matches!(s.name, "暴击" | "暴击伤害"))
+                .any(|s| !self.effective.contains(s.name))
+        {
+            return Screening::Reject("首条暴击或暴击伤害之前存在无效词条");
+        }
         let remaining = 5 - stats.len();
         let effective = stats
             .iter()
@@ -632,10 +767,9 @@ fn level(text: &str) -> Option<u8> {
     (value <= MAX_LEVEL && value % LEVELS_PER_STAGE == 0).then_some(value)
 }
 
-fn enhance_page(text: &[Line]) -> Option<EchoState> {
+fn echo_state(text: &[Line]) -> Option<EchoState> {
     if !exact(text, &["声骸强化"])
-        || label_value(text, &["当前声骸锁定状态", "锁定状态"]).as_deref() != Some("未锁定")
-        || exact(text, &["已锁定", "装备中", "已装备", "已弃置"])
+        || exact(text, &["装备中", "已装备", "确认", "调谐成功", "获得声骸"])
     {
         return None;
     }
@@ -646,6 +780,24 @@ fn enhance_page(text: &[Line]) -> Option<EchoState> {
         level,
         stats: stats_on_screen(text, level)?,
     })
+}
+
+fn enhance_page(text: &[Line]) -> Option<EchoState> {
+    if lock_state(text).as_deref() != Some("未锁定")
+        || discard_state(text).as_deref() == Some("已弃置")
+        || exact(text, &["已锁定", "已弃置"])
+    {
+        return None;
+    }
+    echo_state(text)
+}
+
+fn lock_state(text: &[Line]) -> Option<String> {
+    label_value(text, &["当前声骸锁定状态", "锁定状态"])
+}
+
+fn discard_state(text: &[Line]) -> Option<String> {
+    label_value(text, &["当前声骸弃置状态", "弃置状态"])
 }
 
 fn enhance_cost(text: &[Line]) -> Option<Vec<(String, u32)>> {
@@ -677,36 +829,80 @@ fn enhance(
     io: &impl Control,
     ms: u64,
     max_stages: u8,
+    max_echoes: u8,
     rules: &EnhanceRules,
 ) -> Result<String, String> {
-    let describe = "声骸强化页的目标、未锁定状态、当前等级和全部辅音属性";
-    let mut expected = None;
-    for stages in 0..=max_stages {
-        let (current, add) = stable(io, ms, describe, |text| {
-            Some((enhance_page(text)?, point(text, &["阶段放入"])))
-        })?;
-        if let Some(previous) = &expected {
-            if &current != previous {
-                return Err("结果已核对，但声骸目标或词条随后变化，已停止".into());
-            }
+    let (selection, button) = stable(io, ms, "可强化的声骸或已筛选的声骸背包", inventory::start)?;
+    let mut filter = None;
+    let mut initial = match selection {
+        inventory::Start::Detail(state) => (state, button),
+        inventory::Start::Bag(bag) => {
+            filter = Some(bag.filter.clone());
+            inventory::open(io, ms, bag, button)?
         }
+    };
+    let mut results = Vec::new();
+    for _ in 0..max_echoes {
+        let summarize = |error| format!("{error}。此前确认 {} 个声骸", results.len());
+        let (result, state) = enhance_one(io, ms, max_stages, rules, initial).map_err(summarize)?;
+        io.progress(&result);
+        results.push(result);
+        if results.len() == usize::from(max_echoes) {
+            break;
+        }
+        let Some(next) = inventory::next(io, ms, &state, &mut filter)
+            .map_err(|error| format!("{error}。此前确认 {} 个声骸", results.len()))?
+        else {
+            break;
+        };
+        initial = next;
+    }
+    Ok(results.join("；"))
+}
+
+fn enhance_one(
+    io: &impl Control,
+    ms: u64,
+    max_stages: u8,
+    rules: &EnhanceRules,
+    mut detail: (EchoState, Option<Point>),
+) -> Result<(String, EchoState), String> {
+    let describe = "声骸强化页的目标、未锁定状态、当前等级和全部辅音属性";
+    for stages in 0..=max_stages {
+        let (current, add) = detail;
         match rules.screen(&current.stats) {
             Screening::Reject(reason) => {
-                return Ok(format!(
-                    "{} · 已确认 {stages} 阶，筛选未通过：{reason}",
-                    current.name
+                let mark = if rules.discard_rejected {
+                    inventory::mark(io, ms, &current, inventory::Mark::Discard)?
+                } else {
+                    ""
+                };
+                return Ok((
+                    format!(
+                        "{} · 已确认 {stages} 阶，筛选未通过：{reason}{mark}",
+                        current.name
+                    ),
+                    current,
                 ));
             }
             Screening::Meets => {
-                return Ok(format!(
-                    "{} · 已确认 {stages} 阶，词条符合设定",
-                    current.name
+                let mark = if rules.lock_passing {
+                    inventory::mark(io, ms, &current, inventory::Mark::Lock)?
+                } else {
+                    ""
+                };
+                return Ok((
+                    format!("{} · 已确认 {stages} 阶，词条符合设定{mark}", current.name),
+                    current,
                 ));
             }
             Screening::Continue if stages == max_stages || current.level >= MAX_LEVEL => {
-                return Ok(format!(
-                    "{} · 已确认 {stages} 阶，达到上限时尚未满足筛选",
-                    current.name
+                return Ok((
+                    format!(
+                        "{} · 已确认 {stages} 阶，达到上限时尚未满足筛选",
+                        current.name
+                    ),
+                    current,
                 ));
             }
             Screening::Continue => {}
@@ -738,63 +934,15 @@ fn enhance(
         ));
         click(io, action, "强化并调谐")?;
         io.wait(ms)?;
-        let (result, _) = stable(
-            io,
-            ms,
-            "同一声骸的升级等级及新增辅音属性",
-            |text| {
-                let result = enhance_page(text)?;
-                (result.name == current.name
-                    && result.level == target_level
-                    && result.stats.starts_with(&current.stats))
-                .then_some((result, None))
-            },
-        )
-        .map_err(|error| format!("强化结果待核对，{error}，此前确认 {stages} 阶"))?;
-        expected = Some(result);
+        let result = inventory::enhance_result(io, ms, &current, target_level)
+            .map_err(|error| format!("强化结果待核对，{error}，此前确认 {stages} 阶"))?;
+        detail = stable(io, ms, describe, |text| {
+            let state = enhance_page(text)?;
+            (state == result).then(|| (state, point(text, &["阶段放入"])))
+        })
+        .map_err(|error| format!("已确认 {} 阶，{error}", stages + 1))?;
     }
     Err("未执行强化".into())
-}
-
-fn reconstruct(io: &impl Control, ms: u64, target: &str, limit: u8) -> Result<String, String> {
-    let (count, action) = stable(
-        io,
-        ms,
-        "主音重构页、选定的主属性、未锁定声骸数量和调频仪消耗",
-        |text| {
-            if !exact(text, &["可对首条主音属性数据重构", "主音属性数据重构"])
-                || exact(
-                    text,
-                    &["可选主音属性", "确认", "已锁定", "装备中", "获得声骸"],
-                )
-            {
-                return None;
-            }
-            let count = selected_fraction(text, &["已选"], "10")?;
-            let unlocked = label_value(text, &["已选锁定数"]).as_deref() == Some("0");
-            let consume = label_value(text, &["消耗", "消耗材料"])?;
-            let cost = consume
-                .strip_prefix("调频仪")?
-                .strip_prefix(['x', '×', '*'])?;
-            let shown_target = label_value(text, &["目标主属性", "目标主音属性"]);
-            (count > 0
-                && count <= u32::from(limit)
-                && unlocked
-                && number(cost) == Some(count)
-                && shown_target.as_deref() == Some(target))
-            .then(|| (count, point(text, &["数据重构"])))
-        },
-    )?;
-    io.progress(&format!(
-        "核对 {count} 个未锁定声骸，目标主属性为{target}，消耗 {count} 个调频仪"
-    ));
-    click(io, action, "数据重构")?;
-    io.wait(ms)?;
-    stable(io, ms, "重构完成及所得主属性", |text| {
-        (exact(text, &["获得声骸", "重构成功"]) && exact(text, &[target])).then_some(((), None))
-    })
-    .map_err(|error| format!("主属性重构结果待核对，{error}"))?;
-    Ok(format!("提交 {count} 个声骸，结果显示主属性为{target}"))
 }
 
 #[cfg(test)]
@@ -838,6 +986,11 @@ mod tests {
             require_double_crit: false,
             minimum_combined_crit_tenths: 138,
             minimum_first_crit_tenths: 69,
+            max_echoes: 1,
+            lock_passing: false,
+            discard_rejected: false,
+            require_first_effective: false,
+            require_effective_before_crit: false,
         }
     }
 
@@ -905,6 +1058,13 @@ mod tests {
             params[key] = value;
             assert!(parse(task, params).is_err(), "{task} {key}");
         }
+        let mut invalid = json!({
+            "sampleIntervalMs":800,"maxStages":1,"minimumEffectiveStats":1,
+            "effectiveStats":"暴击","requireDoubleCrit":false,
+            "minimumCombinedCritTenths":0,"minimumFirstCritTenths":0,
+        });
+        invalid["maxEchoes"] = json!(11);
+        assert!(parse("enhance-echoes", invalid).is_err());
     }
 
     fn merge_screen(io: &Screens, discarded: &str, selected: &str) {
@@ -923,6 +1083,8 @@ mod tests {
                 discarded,
                 selected,
                 &selected_discarded,
+                "已选锁定数：0",
+                "已选装备数：0",
                 "数据融合次数：20",
                 "全选",
                 "标准融合",
@@ -937,6 +1099,8 @@ mod tests {
                 "确认标准融合",
                 "已选择融合材料（100/100）",
                 "已选弃置数量：100",
+                "已选锁定数：0",
+                "已选装备数：0",
                 "消耗：仅已弃置声骸",
                 "取消",
                 "确认",
@@ -973,6 +1137,29 @@ mod tests {
         queue(&io, &["获得声骸"]);
         assert!(merge_task(1).run(&io).unwrap().contains("共消耗 100"));
         assert_eq!(io.actions.borrow().len(), 4);
+    }
+
+    #[test]
+    fn merge_applies_only_the_discard_filter_before_selecting_a_batch() {
+        let io = Screens::default();
+        queue(
+            &io,
+            &[
+                "当前筛选：全部",
+                "已弃置声骸数量：1000",
+                "已选择融合材料（0/100）",
+                "数据融合次数：20",
+                "标准融合",
+                "筛选",
+            ],
+        );
+        queue(&io, &["筛选融合材料", "已弃置", "未锁定", "应用筛选"]);
+        queue(&io, &["筛选融合材料", "已选筛选：仅已弃置", "应用筛选"]);
+        merge_screen(&io, "已弃置数量：1000", "已选择融合材料（0/100）");
+        merge_screen(&io, "已弃置数量：1000", "已选择融合材料（100/100）");
+        queue(&io, &["获得声骸"]);
+        assert!(merge_task(1).run(&io).unwrap().contains("共消耗 100"));
+        assert_eq!(io.actions.borrow().len(), 5);
     }
 
     #[test]
@@ -1024,9 +1211,11 @@ mod tests {
             assert!(io.actions.borrow().is_empty());
         }
 
-        for (discarded, locked) in [
-            ("已选弃置数量：99", "已选锁定数：0"),
-            ("已选弃置数量：100", "已选锁定数：1"),
+        for (discarded, locked, equipped) in [
+            ("已选弃置数量：99", "已选锁定数：0", "已选装备数：0"),
+            ("已选弃置数量：100", "已选锁定数：1", "已选装备数：0"),
+            ("已选弃置数量：100", "已选锁定数：0", "已选装备数：1"),
+            ("已选弃置数量：100", "已选锁定数：0", ""),
         ] {
             let io = Screens::default();
             merge_screen(&io, "已弃置数量：1000", "已选择融合材料（0/100）");
@@ -1037,6 +1226,7 @@ mod tests {
                     "已选择融合材料（100/100）",
                     discarded,
                     locked,
+                    equipped,
                     "数据融合次数：20",
                     "标准融合",
                 ]),
@@ -1063,6 +1253,43 @@ mod tests {
     }
 
     #[test]
+    fn merge_checks_protected_materials_again_in_both_confirmation_frames() {
+        let confirmation = |locked, equipped| {
+            scene(&[
+                "确认标准融合",
+                "已选择融合材料（100/100）",
+                "已选弃置数量：100",
+                locked,
+                equipped,
+                "消耗：仅已弃置声骸",
+                "确认",
+            ])
+        };
+        for (locked, equipped) in [
+            ("已选锁定数：1", "已选装备数：0"),
+            ("已选锁定数：0", "已选装备数：1"),
+            ("已选锁定数：0", ""),
+        ] {
+            for first_clear in [false, true] {
+                let io = Screens::default();
+                merge_screen(&io, "已弃置数量：1000", "已选择融合材料（0/100）");
+                merge_screen(&io, "已弃置数量：1000", "已选择融合材料（100/100）");
+                let unsafe_confirmation = confirmation(locked, equipped);
+                let first = if first_clear {
+                    confirmation("已选锁定数：0", "已选装备数：0")
+                } else {
+                    unsafe_confirmation.clone()
+                };
+                io.frames
+                    .borrow_mut()
+                    .extend([(first, [false; 5]), (unsafe_confirmation, [false; 5])]);
+                assert!(merge_task(1).run(&io).unwrap_err().contains("结果待核对"));
+                assert_eq!(io.actions.borrow().len(), 2);
+            }
+        }
+    }
+
+    #[test]
     fn screen_respects_first_crit_combined_crit_and_remaining_slots() {
         let rules = EnhanceRules {
             effective: configured_stats("暴击、暴击伤害、攻击百分比").unwrap(),
@@ -1070,6 +1297,10 @@ mod tests {
             double_crit: true,
             combined_crit: 138,
             first_crit: 69,
+            lock_passing: false,
+            discard_rejected: false,
+            first_effective: false,
+            effective_before_crit: false,
         };
         let rate = Stat {
             name: "暴击",
@@ -1214,6 +1445,121 @@ mod tests {
     }
 
     #[test]
+    fn enhance_marks_only_a_confirmed_target_with_an_explicit_receipt() {
+        let io = Screens::default();
+        let unmarked = [
+            "声骸强化",
+            "当前声骸：A",
+            "等级：+5",
+            "当前声骸锁定状态：未锁定",
+            "弃置状态：未弃置",
+            "辅音属性",
+            "暴击+8.1%",
+            "锁定",
+        ];
+        queue(&io, &unmarked);
+        queue(&io, &unmarked);
+        queue(
+            &io,
+            &[
+                "声骸强化",
+                "当前声骸：A",
+                "等级：+5",
+                "当前声骸锁定状态：已锁定",
+                "弃置状态：未弃置",
+                "辅音属性",
+                "暴击+8.1%",
+            ],
+        );
+        let mut task = enhance_task(1);
+        if let Echo::EnhanceEchoes { lock_passing, .. } = &mut task {
+            *lock_passing = true;
+        }
+        assert!(task.run(&io).unwrap().contains("已锁定"));
+        assert_eq!(io.actions.borrow().len(), 1);
+
+        let io = Screens::default();
+        queue(&io, &unmarked);
+        queue(&io, &unmarked);
+        queue(&io, &unmarked);
+        assert!(task.run(&io).unwrap_err().contains("标记结果待核对"));
+        assert_eq!(io.actions.borrow().len(), 1);
+    }
+
+    #[test]
+    fn batch_enhancement_preserves_the_filter_and_checks_each_new_candidate() {
+        let io = Screens::default();
+        let first = [
+            "声骸强化",
+            "当前声骸：A",
+            "等级：+5",
+            "当前声骸锁定状态：未锁定",
+            "辅音属性",
+            "暴击+8.1%",
+            "返回背包",
+        ];
+        queue(&io, &first);
+        queue(&io, &first);
+        let mut grid = scene(&["声骸背包", "当前筛选：冷凝伤害加成"]);
+        grid.push(Line {
+            width: 0.02,
+            ..line("+0", 0.12, 0.24)
+        });
+        io.twice(grid, false);
+        queue(
+            &io,
+            &[
+                "声骸背包",
+                "当前筛选：冷凝伤害加成",
+                "当前声骸：B",
+                "等级：+0",
+                "锁定状态：未锁定",
+                "培养",
+            ],
+        );
+        queue(
+            &io,
+            &[
+                "声骸强化",
+                "当前声骸：B",
+                "等级：+0",
+                "锁定状态：未锁定",
+                "辅音属性",
+                "阶段放入",
+            ],
+        );
+        queue(
+            &io,
+            &[
+                "声骸强化",
+                "当前声骸：B",
+                "等级：+0",
+                "锁定状态：未锁定",
+                "辅音属性",
+                "预览等级：+5",
+                "消耗材料：特级密音筒×2",
+                "强化并调谐",
+            ],
+        );
+        let second = [
+            "声骸强化",
+            "当前声骸：B",
+            "等级：+5",
+            "锁定状态：未锁定",
+            "辅音属性",
+            "暴击+8.1%",
+        ];
+        queue(&io, &second);
+        queue(&io, &second);
+        let mut task = enhance_task(1);
+        if let Echo::EnhanceEchoes { max_echoes, .. } = &mut task {
+            *max_echoes = 2;
+        }
+        assert!(task.run(&io).unwrap().contains("B · 已确认 1 阶"));
+        assert_eq!(io.actions.borrow().len(), 5);
+    }
+
+    #[test]
     fn reconstruct_requires_target_unlocked_count_and_matching_cost() {
         let io = Screens::default();
         let page = [
@@ -1229,7 +1575,7 @@ mod tests {
         assert!(io.actions.borrow().is_empty());
 
         queue(&io, &page);
-        queue(&io, &["获得声骸", "暴击"]);
+        queue(&io, &["获得声骸", "暴击", "暴击"]);
         assert!(reconstruct_task(2).run(&io).unwrap().contains("提交 2 个"));
         assert_eq!(io.actions.borrow().len(), 1);
 
@@ -1242,6 +1588,51 @@ mod tests {
             .unwrap_err()
             .contains("结果待核对"));
         assert_eq!(io.actions.borrow().len(), 2);
+    }
+
+    #[test]
+    fn reconstruct_selects_exact_target_and_confirms_only_the_same_cost() {
+        let io = Screens::default();
+        queue(
+            &io,
+            &[
+                "主音属性数据重构",
+                "已选：1/10",
+                "已选锁定数：0",
+                "消耗：调频仪×1",
+                "选择主音属性",
+            ],
+        );
+        queue(&io, &["可选主音属性", "暴击伤害", "暴击", "生命"]);
+        queue(&io, &["可选主音属性", "已选主音属性：暴击", "确认"]);
+        queue(
+            &io,
+            &[
+                "主音属性数据重构",
+                "已选：1/10",
+                "已选锁定数：0",
+                "目标主音属性：暴击",
+                "消耗：调频仪×1",
+                "数据重构",
+            ],
+        );
+        queue(
+            &io,
+            &[
+                "确认数据重构",
+                "已选：1/10",
+                "已选锁定数：0",
+                "目标主音属性：暴击",
+                "消耗：调频仪×1",
+                "确认",
+            ],
+        );
+        queue(&io, &["重构成功", "暴击"]);
+        assert!(reconstruct_task(1)
+            .run(&io)
+            .unwrap()
+            .contains("已核对主属性为暴击"));
+        assert_eq!(io.actions.borrow().len(), 5);
     }
 
     #[test]

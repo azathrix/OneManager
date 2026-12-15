@@ -4,6 +4,9 @@ import { game, type Item, type Plugin } from './model'
 import { fields as wutheringFields } from './plugins/wutheringFields'
 
 const props = defineProps<{ items: Item[]; plugins: Plugin[] }>()
+const zenlessFields: Record<string, string> = {
+  gamePath: '游戏客户端路径', sampleIntervalMs: '识别间隔（毫秒）', requireHandbook: '要求快捷手册',
+}
 
 function parameters(gameId: string, config: Record<string, unknown> = {}) {
   return Object.entries(config).flatMap(([key, value]) => {
@@ -11,7 +14,8 @@ function parameters(gameId: string, config: Record<string, unknown> = {}) {
       return value.map((card, i) => ({ key: 'card-' + i, label: '账号 ' + (i+1), value: accountSummary(card, config) }))
     }
     return [{
-    key, label: (gameId === 'wuthering-waves' ? wutheringFields[key]?.label : undefined) ?? key,
+    key, label: (gameId === 'wuthering-waves' ? wutheringFields[key]?.label :
+      gameId === 'zenless-zone-zero' ? zenlessFields[key] : undefined) ?? key,
     value: format(value),
     }]
   })

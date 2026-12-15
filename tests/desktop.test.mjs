@@ -197,7 +197,8 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   await expect(page.getByTestId('dashboard-nav')).toHaveAttribute('aria-current','page');
   await capture('welcome');
   await page.getByTestId('create-table-cta').click();
-  await expect(page.getByTestId('plugin-zenless-zone-zero')).toBeDisabled();
+  await expect(page.getByTestId('plugin-zenless-zone-zero')).toHaveAccessibleName('安装插件 绝区零');
+  await expect(page.getByTestId('plugin-azur-promilia')).toBeDisabled();
   await expect(page.getByTestId('plugin-wuthering-waves')).toBeEnabled();
   await capture('games');
   const invalidPath = join(data, 'invalid.exe');
@@ -332,6 +333,9 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   await page.locator('.details').getByRole('button',{name:'游戏设置'}).click();
   await expect(page.getByTestId('field-gamePath')).toBeVisible();
   await expect(page.getByTestId('field-gamePath')).toHaveValue(invalidPath);
+  await page.getByTestId('diagnose-game').click();
+  await expect(page.getByTestId('diagnostic-result')).toContainText('Wuthering Waves.exe');
+  await expect(page.getByTestId('run-status')).toHaveCount(1);
   await dashboard(page);
   await page.locator('.details').getByRole('button',{name:'查看任务表'}).click();
   await expect(page.getByTestId('profile-name')).toHaveValue(actual);
@@ -500,6 +504,10 @@ test('旧版定时组关闭草稿跨页保存时保留最新任务表名称与�
   const name = '旧版定时';
   try {
     const profile = JSON.parse(db.prepare('SELECT data FROM profiles').get().data);
+    profile.config.tasks.push({ id:'legacy', taskId:'auto-combat', params:{
+      durationSeconds:30, sampleIntervalMs:500, useResonanceSkill:true, useLiberation:false,
+    }});
+    db.prepare('UPDATE profiles SET data=? WHERE id=?').run(JSON.stringify(profile),profile.id);
     const time = new Date(Date.now() + 3600_000).toTimeString().slice(0,5);
     const group = { id:'old', mode:'live', time, name, enabled:true, retries:0, items:[{
       gameId:profile.gameId, taskId:profile.taskId, profileName:profile.name, profileId:profile.id,
@@ -515,6 +523,10 @@ test('旧版定时组关闭草稿跨页保存时保留最新任务表名称与�
   await expect(id('schedule-enabled')).toBeChecked();
   await id('schedule-enabled').uncheck();
   await openGame(page);
+  await id('task-row').filter({hasText:'自动战斗'}).getByTestId('task-select').click();
+  await expect(id('field-rotateTeam')).not.toBeChecked();
+  await expect(id('field-healerSlot')).toHaveValue('0');
+  await expect(id('field-healBelowPercent')).toHaveValue('40');
   await id('profile-name').fill('已更名');
   await id('profile-save').click();
   await id('profile-confirm').click();
@@ -561,6 +573,9 @@ test('预设只复制为草稿，停用保留数据，每天和周六可以组�
   await id('game-tasks-tab').click();
   await id('profile-presets').click();
   await expect(id('preset-read-only')).toHaveAttribute('aria-pressed','true');
+  await id('preset-daily-simulation').click();
+  await expect(id('preset-copy')).toBeDisabled();
+  await expect(page.getByRole('dialog')).toContainText('40 波片');
   await id('preset-daily').click();
   await id('preset-copy').click();
   await expect(id('profile-option')).toHaveCount(0);
@@ -603,6 +618,14 @@ test('预设只复制为草稿，停用保留数据，每天和周六可以组�
   await id('plugin-wuthering-waves').click();
   await openGame(page);
   await expect(id('profile-option')).toHaveText(['日常','周常']);
+  await id('profile-presets').click();
+  await id('preset-daily-rewards').click();
+  await expect(id('preset-copy')).toBeDisabled();
+  await id('preset-review').check();
+  await id('preset-copy').click();
+  await expect(id('task-row').filter({ hasText:'返回大世界' })).toHaveCount(3);
+  await expect(id('task-row').filter({ hasText:'领取全部邮件附件' })).toHaveCount(1);
+  await saveTable(page,'日常与福利');
   await expect(id('run-status')).toHaveCount(0);
 });
 
@@ -635,7 +658,7 @@ test('多游戏任务组可按键盘和拖拽排序，并可取消运行和定�
       gameId: item.gameId, number, status, startedAt: time, finishedAt: time,
     })),
   };
-  // 当前正式目录仅包含鸣潮。仅在此隔离测试页面返回多游戏与进行中的 IPC 快照。
+  // 仅在此隔离测试页面返回多游戏与进行中的 IPC 快照。
   await page.addInitScript(({ catalog, snapshot }) => {
     const fetchOriginal = window.fetch.bind(window);
     const calls = [];
@@ -787,6 +810,63 @@ test('按本地时钟自动启动，并在同一分钟内保持唯一', {
   await expect(scheduledRuns).toHaveCount(1);
 });
 
+test('内置鸣潮和绝区零分开配置，第一款路径错误时继续第二款', {
+  skip: process.platform !== 'win32' && '需要 Windows WebView2',
+  timeout: 60_000,
+}, async t => {
+  const local = join(root, '.local');
+  await mkdir(local, { recursive: true });
+  const data = await mkdtemp(join(local, 'desktop-cross-game-'));
+  const { page } = await launchDesktop(t, data);
+  const id = key => page.getByTestId(key);
+  await createTable(page, '鸣潮巡检', join(data, 'invalid-ww.exe'));
+  await saveTable(page, '鸣潮巡检');
+  await id('game-center-back').click();
+  const card = id('plugin-zenless-zone-zero');
+  await card.click();
+  await expect(card).toHaveAccessibleName('进入 绝区零');
+  await card.click();
+  await id('game-settings-tab').click();
+  await expect(id('plugin-version')).toHaveText('v0.1.0');
+  await id('field-gamePath').fill(join(data, 'invalid-zzz.exe'));
+  await id('game-settings-save').click();
+  await expect(id('game-settings').getByText('游戏设置已保存')).toBeVisible();
+  await id('diagnose-game').click();
+  await expect(id('diagnostic-result')).toContainText('ZenlessZoneZero.exe');
+  await id('game-tasks-tab').click();
+  await expect(id('profile-option')).toHaveCount(0);
+  await id('profile-presets').click();
+  await id('preset-daily').click();
+  await expect(id('preset-copy')).toBeDisabled();
+  await id('preset-review').check();
+  await id('preset-copy').click();
+  await expect(id('task-row')).toHaveCount(3);
+  await expect(id('field-requireHandbook')).toBeChecked();
+  await id('field-sampleIntervalMs').fill('299');
+  await expect(id('profile-save')).toBeDisabled();
+  await id('field-sampleIntervalMs').fill('600');
+  if (process.env.ONEMANAGER_SCREENSHOTS) await page.screenshot({path:join(data,'zenless.png'),animations:'disabled'});
+  await saveTable(page,'日常');
+  await newSchedule(page, '鸣潮巡检', '双游戏');
+  await id('add-schedule-game').click();
+  await id('pick-zenless-zone-zero').click();
+  await id('group-profile').last().selectOption({label:'日常'});
+  await expectGameOrder(page, ['wuthering-waves','zenless-zone-zero']);
+  await id('save-group').click();
+  await saved(page,'双游戏');
+  await dashboard(page,'双游戏');
+  await id('run-group').click();
+  const plan = page.getByRole('dialog');
+  await expect(plan).toContainText('invalid-ww.exe');
+  await expect(plan).toContainText('invalid-zzz.exe');
+  await expect(plan).toContainText('领取活跃度奖励');
+  await id('confirm-live').click();
+  await expect(id('run-status')).toContainText('失败');
+  await id('run-status').click();
+  await expect(id('attempt-row')).toHaveText([/鸣潮.*失败/s,/绝区零.*失败/s]);
+  await expect(id('attempt-message')).toHaveText([/Wuthering Waves\.exe/, /ZenlessZoneZero\.exe/]);
+});
+
 test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对', {
   skip: process.platform !== 'win32' && '需要 Windows WebView2',
   timeout: 75_000,
@@ -817,6 +897,24 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
       await page.getByTestId('field-claimMilestones').uncheck();
       await expect(save).toBeDisabled();
       await page.getByTestId('field-claimMilestones').check();
+    }
+    if (task.id === 'auto-combat') {
+      const team = page.getByTestId('field-teamCharacters');
+      await team.fill('通用，未知');
+      await expect(save).toBeDisabled();
+      await team.fill('通用，通用，白芷');
+      await page.getByTestId('field-rotateTeam').check();
+      await page.getByTestId('field-healerSlot').fill('3');
+      await page.getByTestId('field-healBelowPercent').fill('100');
+      await expect(save).toBeDisabled();
+      await page.getByTestId('field-healBelowPercent').fill('35');
+    }
+    if (task.id === 'enhance-echoes') {
+      await expect(page.getByTestId('field-discardRejected')).not.toBeChecked();
+      await page.getByTestId('field-maxEchoes').fill('11');
+      await expect(save).toBeDisabled();
+      await page.getByTestId('field-maxEchoes').fill('2');
+      await page.getByTestId('field-lockPassing').check();
     }
     if (task.id === 'tacet') {
       await page.getByTestId('field-waveplateLimit').fill('40');
@@ -853,6 +951,9 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
   await openGame(reopened);
   await reopened.getByTestId('profile-option').filter({ hasText: name }).click();
   await expect(reopened.getByTestId('task-row')).toHaveCount(wuthering.tasks.length);
+  await reopened.getByTestId('task-row').filter({ hasText: '自动战斗' }).getByTestId('task-select').click();
+  await expect(reopened.getByTestId('field-teamCharacters')).toHaveValue('通用，通用，白芷');
+  await expect(reopened.getByTestId('field-healBelowPercent')).toHaveValue('35');
   await reopened.getByTestId('task-row').filter({ hasText: '领取日常奖励' }).getByTestId('task-select').click();
   await expect(reopened.getByTestId('field-claimGoals')).not.toBeChecked();
   await expect(reopened.getByTestId('field-claimMilestones')).toBeChecked();

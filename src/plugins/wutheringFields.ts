@@ -11,6 +11,7 @@ export const fields: Record<string, Field> = {
   requireDailyPage: { label: '要求活跃度页' },
   minimumScore: { label: '最低活跃度', min: 0, max: 999 },
   sampleIntervalMs: { label: '识别间隔（毫秒）', min: 300, max: 3000 },
+  timeoutSeconds: { label: '返回时限（秒）', min: 5, max: 60 },
   requireExplicitStatus: { label: '仅接受明确领取状态' },
   autoNavigate: { label: '从大世界或指南自动导航' },
   claimGoals: { label: '领取已完成任务的活跃度' },
@@ -22,13 +23,18 @@ export const fields: Record<string, Field> = {
   blockList: { label: '拾取黑名单', max: 200, hint: '优先排除，以逗号分隔' },
   useResonanceSkill: { label: '使用共鸣技能' },
   useLiberation: { label: '使用共鸣解放' },
+  useEchoSkill: { label: '使用声骸技能' },
+  rotateTeam: { label: '轮换队伍成员' },
+  teamCharacters: { label: '队伍角色', hint: '按 1–3 号位填写，用逗号分隔。支持通用、维里奈、守岸人、白芷，留空使用通用策略' },
+  healerSlot: { label: '治疗位', min: 0, max: 3, hint: '填 1–3 号位，0 关闭低血量切换' },
+  healBelowPercent: { label: '治疗触发血量（%）', min: 1, max: 99 },
   autoLogin: { label: '自动登录' },
   skipDialog: { label: '跳过对话' },
   fastTravel: { label: '快速旅行' },
   autoPickup: { label: '自动拾取' },
   autoCombat: { label: '自动战斗' },
   resetMouse: { label: '鼠标复位' },
-  guideIndex: { label: '可见列表序号', min: 1, max: 30, hint: '从上往下，从 1 开始' },
+  guideIndex: { label: '指南列表序号', min: 1, max: 30, hint: '当前可见第一项为 1，超出可见范围再向下翻页' },
   runs: { label: '挑战次数上限', min: 1, max: 20 },
   waveplateLimit: { label: '波片总上限', min: 0, max: 240 },
   untilDaily: { label: '按日常进度补足，已达标时跳过' },
@@ -37,7 +43,7 @@ export const fields: Record<string, Field> = {
   nestNames: { label: '巢穴名称', min: 1, max: 200, hint: '与游戏中显示的一致，最多 10 处，用逗号分隔' },
   firstEchoOnly: { label: '只吸收一次' },
   boss: { label: '首领名称', min: 1, hint: '请填写游戏中显示的名称' },
-  travelMode: { label: '首领入口', choices: ['当前位置', '讨伐强敌', '周本挑战'] },
+  travelMode: { label: '首领入口', choices: ['当前位置', '讨伐强敌', '周本挑战', '特殊梦魇'] },
   bossLevel: { label: '挑战等级', min: 0, max: 100, hint: '0 表示沿用当前等级' },
   respawnSeconds: { label: '两次间隔（秒）', min: 0, max: 300 },
   maxMinutes: { label: '最长运行（分钟）', min: 1, max: 60 },
@@ -46,6 +52,11 @@ export const fields: Record<string, Field> = {
   minimumDiscarded: { label: '最低弃置数量', min: 100, max: 9999 },
   maxBatches: { label: '最多融合批数', min: 1, max: 10 },
   maxStages: { label: '最多强化阶段', min: 1, max: 5 },
+  maxEchoes: { label: '最多处理声骸数', min: 1, max: 10, hint: '超过 1 件需要明确可读的筛选范围及未强化声骸。' },
+  lockPassing: { label: '自动锁定达标声骸' },
+  discardRejected: { label: '自动标记淘汰声骸为弃置' },
+  requireFirstEffective: { label: '首条必须是有效词条' },
+  requireEffectiveBeforeCrit: { label: '首次双暴词条前只接受有效词条' },
   minimumEffectiveStats: { label: '最低有效词条数', min: 1, max: 5 },
   effectiveStats: { label: '有效词条', min: 1, max: 180 },
   requireDoubleCrit: { label: '要求同时有暴击和暴击伤害' },
@@ -71,6 +82,11 @@ export function validField(key: string, value: unknown, initial: unknown) {
 }
 
 export function optionIssue(id: string, params: Record<string, unknown>) {
+  if (Number(params.healerSlot) > 0 && !(params.useResonanceSkill || params.useLiberation)) return '启用治疗位需要开启共鸣技能或共鸣解放。'
+  if (typeof params.teamCharacters === 'string' && params.teamCharacters.trim()) {
+    const team = params.teamCharacters.split(/[,，]/).map(name => name.trim())
+    if (team.length !== 3 || team.some(name => !['通用', '维里奈', '守岸人', '白芷'].includes(name))) return '请按队伍顺序填写三个受支持的角色名，其他角色填通用。'
+  }
   if (id === 'claim-daily' && !(params.claimGoals || params.claimMilestones)) return '请至少选择一类日常奖励。'
   if (id === 'continuous-assist' && !['autoLogin', 'skipDialog', 'fastTravel', 'autoPickup', 'autoCombat', 'resetMouse'].some(key => params[key])) return '请至少开启一项辅助。'
   if (Number(params.durationSeconds) * 1000 <= Number(params.sampleIntervalMs)) return '识别间隔须短于辅助时长。'

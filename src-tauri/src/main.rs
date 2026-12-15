@@ -40,6 +40,17 @@ fn game_settings(engine: State<Engine>) -> Result<Vec<GameSettings>, String> {
 }
 
 #[tauri::command]
+async fn diagnose_game(
+    engine: State<'_, Engine>,
+    game_id: String,
+) -> Result<plugins::Diagnosis, String> {
+    let path = engine.lock()?.diagnostic_path(&game_id)?;
+    tauri::async_runtime::spawn_blocking(move || plugins::diagnose(&game_id, &path))
+        .await
+        .map_err(|_| "后台诊断异常结束。".to_string())?
+}
+
+#[tauri::command]
 fn install_game(engine: State<Engine>, game_id: String, game_path: String) -> Result<(), String> {
     engine.lock()?.install_game(&game_id, &game_path)
 }
@@ -162,6 +173,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             game_settings,
+            diagnose_game,
             install_game,
             disable_game,
             save_game_path,

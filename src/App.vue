@@ -128,7 +128,7 @@ async function confirmExecution() {
         <button v-if="active" class="live push truncate" :title="activeTitle" @click="navigate('dashboard')">
           <LoaderCircle class="spin"/><span class="truncate">{{ activeTitle }}</span>
         </button>
-        <small v-else class="push">v0.3.6</small>
+        <small v-else class="push">v0.3.7</small>
       </div>
     </div>
     <main ref="main">

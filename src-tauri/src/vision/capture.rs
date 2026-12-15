@@ -115,7 +115,7 @@ pub(super) fn read(hwnd: HWND) -> Result<Image, String> {
     let frame = capture.wait_for_frame(deadline)?;
     let next_time = win(frame.SystemRelativeTime(), "无法读取采集时间")?.Duration;
     if next_time <= first_time {
-        return Err("鸣潮后台画面没有更新。".into());
+        return Err("游戏后台画面没有更新。".into());
     }
     let image = read_frame(&frame, &device, &context, &target, deadline);
     let _ = frame.Close();

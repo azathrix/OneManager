@@ -97,6 +97,15 @@ pub(super) fn validate_installation(db: &Connection, profile: &Profile) -> Resul
 }
 
 impl Scheduler {
+    pub fn diagnostic_path(&self, id: &str) -> Result<String> {
+        if self.live_worker.is_some() || !store::active_runs(&self.db)?.is_empty() {
+            return Err("请等待本轮任务结束后再诊断。".into());
+        }
+        enabled_path(&self.db, id)?
+            .filter(|path| !path.trim().is_empty())
+            .ok_or_else(|| "请先在游戏设置中保存唯一的客户端路径。".into())
+    }
+
     pub(super) fn initialize_games(&mut self) -> Result<()> {
         let tx = self
             .db

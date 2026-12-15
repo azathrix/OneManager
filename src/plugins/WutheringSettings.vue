@@ -39,7 +39,21 @@ function extraIssue({ taskId, params }: TaskRow) {
   return ''
 }
 
-function validParams({ taskId, params }: TaskRow, plugin: Plugin): boolean {
+// Only fields added after 0.3.6 may be missing in a saved table or account card.
+function resolvedRow(row: TaskRow): TaskRow {
+  if (row.taskId === 'enhance-echoes') return { ...row, params: {
+    maxEchoes: 1, lockPassing: false, discardRejected: false, requireFirstEffective: false, requireEffectiveBeforeCrit: false,
+    ...row.params,
+  } }
+  if (!['auto-combat', 'continuous-assist'].includes(row.taskId)) return row
+  return { ...row, params: {
+    useEchoSkill: false, rotateTeam: false, teamCharacters: '', healerSlot: 0, healBelowPercent: 40,
+    ...row.params,
+  } }
+}
+
+function validParams(row: TaskRow, plugin: Plugin): boolean {
+  const { taskId, params } = resolvedRow(row)
   switch (taskId) {
     case 'probe-window':
       return typeof params.requireDailyPage === 'boolean'
@@ -86,7 +100,7 @@ const subPlugin = computed(() => ({
   }),
 }))
 const config = defineModel<Profile['config']>('config', { required: true })
-const rows = computed(() => taskRows(config.value.tasks))
+const rows = computed(() => taskRows(config.value.tasks).map(resolvedRow))
 const taskTypes = computed(() => new Map(props.plugin.tasks.map(task => [task.id, task])))
 const categories = computed(() => [...new Set(props.plugin.tasks.map(task => task.category))])
 const typeToAdd = ref(props.plugin.tasks[0]?.id ?? '')

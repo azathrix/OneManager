@@ -7,24 +7,17 @@ mod echo;
 mod farm;
 #[cfg(test)]
 mod fixtures;
-use super::{fail, Plugin, Task};
+use super::desktop::{Job, Session};
+use super::{fail, input_access, Diagnosis, Plugin, Task};
 use crate::{
-    game_window::{find, GameWindow},
+    game_window::find,
     scheduler::{Progress, StepStatus, TaskResult},
-    vision::{read_window, Line, TextRegion},
+    vision::{Line, TextRegion},
 };
-use control::{Control, Session};
+use control::Control;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc::Sender,
-        Arc,
-    },
-    thread,
-    time::Duration,
-};
+use std::sync::{atomic::AtomicBool, mpsc::Sender, Arc};
 
 pub(super) const PLUGIN: Plugin = Plugin {
     game_id: "wuthering-waves",
@@ -78,6 +71,9 @@ enum Check {
     ProbeWindow {
         require_daily_page: bool,
     },
+    ReturnWorld {
+        timeout_seconds: u64,
+    },
     InspectDaily {
         sample_interval_ms: u64,
         minimum_score: u32,
@@ -105,6 +101,9 @@ impl Check {
             .or_else(|_| Deserialize::deserialize(&value).map(Self::Assist))
             .map_err(|_| "任务类型或参数不受支持，请重新配置".to_owned())?;
         match check {
+            Self::ReturnWorld { timeout_seconds } if !(5..=60).contains(&timeout_seconds) => {
+                Err("返回大世界的等待时限须为 5 至 60 秒".into())
+            }
             Self::Accounts(ref a) => {
                 a.validate()?;
                 Ok(check)
@@ -155,6 +154,7 @@ impl Check {
             Self::Farm(a) => a.name(),
             Self::Assist(a) => a.name(),
             Self::ClaimDaily { .. } => "领取日常奖励",
+            Self::ReturnWorld { .. } => "返回大世界",
             Self::ProbeWindow { .. } => "检查后台画面",
             Self::InspectDaily { .. } => "检查日常活跃度",
             Self::ReviewRewards { .. } => "检查领奖状态",
@@ -163,7 +163,7 @@ impl Check {
 }
 
 fn validate_manifest(tasks: &[Task]) -> Result<(), String> {
-    if tasks.len() != 26 {
+    if tasks.len() != 28 {
         return Err("鸣潮插件缺少任务类型".into());
     }
     for task in tasks {
@@ -291,6 +291,7 @@ fn points(lines: &[Line]) -> Option<u32> {
     values.all(|v| v == value).then_some(value)
 }
 
+#[cfg(test)]
 fn claim_button(lines: &[Line]) -> Option<(Point, String)> {
     if !daily_page(lines)
         || !(points(lines).is_some_and(|n| n >= 20) || has(lines, &["可领取", "已达成", "已完成"]))
@@ -327,48 +328,6 @@ fn same(a: Point, b: Point) -> bool {
     (a.0 - b.0).abs() < 0.012 && (a.1 - b.1).abs() < 0.012
 }
 
-struct Job {
-    cancelled: Arc<AtomicBool>,
-    messages: Sender<Progress>,
-}
-impl Job {
-    fn progress(&self, message: &str) {
-        let _ = self.messages.send(Progress::Message(message.to_owned()));
-    }
-
-    fn step_progress(&self, id: &str, status: StepStatus, message: &str) {
-        let _ = self.messages.send(Progress::Step {
-            id: id.to_owned(),
-            status,
-            message: message.to_owned(),
-        });
-    }
-
-    fn check(&self) -> Result<(), String> {
-        if self.cancelled.load(Ordering::Acquire) {
-            return Err("任务已取消".into());
-        }
-        Ok(())
-    }
-    fn wait(&self, ms: u64) -> Result<(), String> {
-        let mut left = ms;
-        while left > 0 {
-            self.check()?;
-            let step = left.min(100);
-            thread::sleep(Duration::from_millis(step));
-            left -= step;
-        }
-        self.check()
-    }
-    fn read(&self, w: &GameWindow, score: bool) -> Result<Vec<Line>, String> {
-        self.check()?;
-        w.check()?;
-        let lines = read_window(w.hwnd(), score.then(score_region))?;
-        self.check()?;
-        w.check()?;
-        Ok(lines)
-    }
-}
 fn probe(io: &impl Control, require_daily: bool) -> Result<String, String> {
     let lines = io.read(false)?;
     if lines.is_empty() {
@@ -379,7 +338,12 @@ fn probe(io: &impl Control, require_daily: bool) -> Result<String, String> {
     }
     let scene = if daily_page(&lines) {
         "活跃度页"
-    } else if world(&lines) {
+    } else if has(
+        &lines,
+        &["索拉指南", "索拉指引", "周期挑战", "残象探寻", "养成指南"],
+    ) {
+        "索拉指南"
+    } else if assist::play_hud(&lines) {
         "大世界"
     } else if has(
         &lines,
@@ -395,6 +359,53 @@ fn probe(io: &impl Control, require_daily: bool) -> Result<String, String> {
         "后台窗口 · 连续画面采集成功，识别到 {} 行文字 · {scene} · 未发送输入",
         lines.len()
     ))
+}
+
+pub(crate) fn diagnose(path: &str) -> Result<Diagnosis, String> {
+    let window = find(path)?;
+    let (messages, _) = std::sync::mpsc::channel();
+    let job = Job {
+        cancelled: Arc::default(),
+        messages,
+    };
+    let capture = probe(&Session(&job, &window), false);
+    let input_access = input_access(window.check_input_access());
+    Ok(Diagnosis {
+        capture,
+        input_access,
+    })
+}
+
+fn execute_step(io: &impl Control, check: &Check) -> (StepStatus, String) {
+    if let Check::ClaimDaily {
+        sample_interval_ms,
+        auto_navigate,
+        claim_goals,
+        claim_milestones,
+    } = *check
+    {
+        return match daily::claim_outcome(
+            io,
+            sample_interval_ms,
+            auto_navigate,
+            claim_goals,
+            claim_milestones,
+        ) {
+            Ok((text, true)) => (StepStatus::Skipped, text),
+            Ok((text, false)) => (StepStatus::Success, text),
+            Err((text, true)) => (StepStatus::Unknown, text),
+            Err((text, false)) => (StepStatus::Failed, text),
+        };
+    }
+    let result = match check {
+        Check::Benefits(task) => return task.outcome(io),
+        Check::Accounts(accounts) => accounts.run(io),
+        _ => run_check(io, check),
+    };
+    match result {
+        Ok(text) => (StepStatus::Success, text),
+        Err(error) => (StepStatus::Failed, format!("失败，{error}")),
+    }
 }
 fn inspect(io: &impl Control, interval: u64) -> Result<(Vec<Line>, Vec<Line>), String> {
     let first = io.read(true)?;
@@ -426,6 +437,10 @@ fn run_check(io: &impl Control, check: &Check) -> Result<String, String> {
             claim_milestones,
         ),
         Check::ProbeWindow { require_daily_page } => probe(io, require_daily_page),
+        Check::ReturnWorld { timeout_seconds } => {
+            accounts::restore_world(io, None, timeout_seconds)?;
+            Ok("已连续核实大世界画面和游戏内身份标识".into())
+        }
         Check::InspectDaily {
             sample_interval_ms,
             minimum_score,
@@ -469,37 +484,13 @@ fn check_score(first: &[Line], second: &[Line], minimum: u32) -> Result<String, 
     Ok(format!("日常活跃度 {score}"))
 }
 
+#[cfg(test)]
 fn review_daily(first: &[Line], second: &[Line], strict: bool) -> Result<String, String> {
-    if !daily_page(first) || !daily_page(second) {
-        return Err("页面发生变化，未确认日常状态。".into());
-    }
-    let score = points(first).filter(|n| Some(*n) == points(second));
-    let status = score.map(|n| format!("日常活跃度 {n}"));
-    let status = status.unwrap_or_else(|| "已识别活跃度页".into());
-    let taken = |lines: &[Line]| {
-        has(lines, &["全部已领取", "已全部领取"])
-            || lines
-                .iter()
-                .any(|l| l.x > 0.8 && l.y > 0.8 && compact(l) == "已领取")
-    };
-    match (claim_button(first), claim_button(second)) {
-        (Some((a, label)), Some((b, next)))
-            if same(a, b) && label == next && !taken(first) && !taken(second) =>
-        {
-            Ok(format!(
-                "{status} · 检测到「{label}」，请在游戏中手动领取。本次未点击。"
-            ))
-        }
-        (None, None) if taken(first) && taken(second) => {
-            Ok(format!("{status} · 页面显示已领取，本次未操作。"))
-        }
-        (None, None) if !strict && all_visible_goals_pending(first) && all_visible_goals_pending(second) => {
-            Ok(format!("{status} · 可见的 5 项任务均显示「前往」，未识别到领取文字。里程碑奖励请手动核对，本次未操作。"))
-        }
-        _ => Err(format!(
-            "{status} · 无法确认奖励状态，请手动核对。本次未操作。"
-        )),
-    }
+    let io = fixtures::Screens::default();
+    io.frames
+        .borrow_mut()
+        .extend([(first.to_vec(), [false; 5]), (second.to_vec(), [false; 5])]);
+    daily::review(&io, 700, strict)
 }
 
 fn world(lines: &[Line]) -> bool {
@@ -538,19 +529,16 @@ fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<Progress>) -> Ta
                     }
                 );
             let io = Session(&job, &w);
-            let result = match check {
-                Check::Accounts(accounts) => accounts.run(&io),
-                _ => run_check(&io, check),
-            };
-            let failed = result.is_err();
-            let text = result.unwrap_or_else(|error| format!("失败，{error}"));
-            let status = if !failed {
-                StepStatus::Success
-            } else if job.check().is_err() {
-                StepStatus::Cancelled
-            } else {
-                StepStatus::Failed
-            };
+            let (mut status, mut text) = execute_step(&io, check);
+            if matches!(check, Check::ProbeWindow { .. }) && status == StepStatus::Success {
+                let access = input_access(w.check_input_access())
+                    .unwrap_or_else(|reason| format!("受限，{reason}"));
+                text.push_str(&format!(" · 操作权限：{access}"));
+            }
+            let failed = !matches!(status, StepStatus::Success | StepStatus::Skipped);
+            if failed && job.check().is_err() {
+                status = StepStatus::Cancelled;
+            }
             job.step_progress(id, status, &text);
             results.push(format!("{title} · {text}"));
             if failed {
@@ -688,6 +676,49 @@ mod tests {
             lines.push(line("前 往", 0.881, y));
         }
         lines
+    }
+
+    #[test]
+    fn daily_step_distinguishes_skipped_uncertain_and_failed() {
+        let io = fixtures::Screens::default();
+        let task = Check::ClaimDaily {
+            sample_interval_ms: 500,
+            auto_navigate: true,
+            claim_goals: true,
+            claim_milestones: true,
+        };
+        io.twice(live_layout(), true);
+        assert_eq!(execute_step(&io, &task).0, StepStatus::Skipped);
+        io.twice(live_layout(), false);
+        assert_eq!(execute_step(&io, &task).0, StepStatus::Failed);
+        assert!(io.actions.borrow().is_empty());
+        let mut pending = live_layout();
+        pending.push(line("一键领取", 0.927, 0.881));
+        io.twice(pending, false);
+        assert_eq!(execute_step(&io, &task).0, StepStatus::Unknown);
+        assert_eq!(io.actions.borrow().len(), 1);
+    }
+
+    #[test]
+    fn daily_to_world_handoff_checks_destination_and_stops_at_prompts() {
+        let io = fixtures::Screens::default();
+        let task = Check::parse("return-world", &json!({"timeoutSeconds": 15})).unwrap();
+        assert!(Check::parse("return-world", &json!({"timeoutSeconds": 61})).is_err());
+        io.twice(live_layout(), true);
+        io.twice(
+            vec![
+                line("UID:123456789", 0.92, 0.97),
+                line("15000/15000", 0.5, 0.94),
+            ],
+            false,
+        );
+        assert_eq!(execute_step(&io, &task).0, StepStatus::Success);
+        assert_eq!(*io.actions.borrow(), ["key 27"]);
+        let mut prompt = live_layout();
+        prompt.push(line("购买", 0.5, 0.5));
+        io.twice(prompt, false);
+        assert_eq!(execute_step(&io, &task).0, StepStatus::Failed);
+        assert_eq!(io.actions.borrow().len(), 1);
     }
 
     #[test]

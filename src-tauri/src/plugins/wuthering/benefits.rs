@@ -1,4 +1,5 @@
-use super::{compact, daily_page, same, world, Control, Line, Point};
+use super::{assist::play_hud, compact, daily, daily_page, same, world, Control, Line, Point};
+use crate::scheduler::StepStatus;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -10,6 +11,9 @@ use serde::Deserialize;
     deny_unknown_fields
 )]
 pub(super) enum Benefits {
+    ClaimAllMail {
+        sample_interval_ms: u64,
+    },
     ClaimMail {
         sample_interval_ms: u64,
         mail_subject: String,
@@ -27,7 +31,7 @@ pub(super) enum Benefits {
 }
 
 const UNKNOWN: &str = "无法连续确认页面、目标和状态，已停止。";
-const AFTER_ACTION: &str = "输入已发送，未能核实结果。请在游戏内核对。";
+const AFTER_ACTION: &str = "输入可能已发送，未能核实结果。请在游戏内核对。";
 const TOP: Region = Region(0.015, 0.96, 0.025, 0.26);
 const PANEL: Region = Region(0.36, 0.97, 0.09, 0.87);
 const FOOTER: Region = Region(0.38, 0.98, 0.70, 0.97);
@@ -36,6 +40,32 @@ const CENTRE_FOOTER: Region = Region(0.27, 0.73, 0.65, 0.97);
 const REWARD_PANEL: Region = Region(0.16, 0.96, 0.19, 0.95);
 const ITEM_TITLE: Region = Region(0.58, 0.96, 0.10, 0.43);
 const ITEM_LIST: Region = Region(0.06, 0.56, 0.19, 0.88);
+const MENU_TITLE: Region = Region(0.02, 0.44, 0.02, 0.23);
+const MENU_CONTENTS: Region = Region(0.01, 0.99, 0.23, 0.99);
+const MAIL_LIST: Region = Region(0.04, 0.39, 0.18, 0.89);
+type Frames = [Vec<Line>; 2];
+type Outcome = Result<(StepStatus, String), Failure>;
+
+enum Failure {
+    Failed(String),
+    Unknown(String),
+}
+
+impl From<String> for Failure {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(reason: &str) -> Self {
+        Self::Failed(reason.into())
+    }
+}
+
+fn after_action(reason: String) -> Failure {
+    Failure::Unknown(format!("{AFTER_ACTION}{reason}"))
+}
 
 #[derive(Clone, Copy)]
 struct Region(f32, f32, f32, f32);
@@ -62,6 +92,8 @@ enum Status {
 
 struct ClaimPage<'a> {
     titles: &'a [&'a str],
+    entry: &'a [&'a str],
+    rewards_tab: &'a [&'a str],
     scope: &'a [&'a str],
     scope_region: Region,
     action_region: Region,
@@ -72,10 +104,62 @@ struct ClaimPage<'a> {
     require_active_card: bool,
 }
 
+const MAIL: ClaimPage<'static> = ClaimPage {
+    titles: &["邮件"],
+    entry: &["邮件", "邮箱"],
+    rewards_tab: &[],
+    scope: &[],
+    scope_region: Region(0.39, 0.97, 0.10, 0.44),
+    action_region: FOOTER,
+    actions: &["领取附件"],
+    taken: &["附件已领取", "已领取"],
+    unavailable: &["无附件"],
+    exact_scope: true,
+    require_active_card: false,
+};
+// 批量入口独立于按标题匹配的邮件，限定列表工具栏和批量回执。
+const ALL_MAIL: ClaimPage<'static> = ClaimPage {
+    scope: &["全部邮件", "邮件列表", "删除已读", "删除已读邮件"],
+    scope_region: Region(0.01, 0.54, 0.03, 0.99),
+    action_region: Region(0.01, 0.97, 0.76, 0.99),
+    actions: &["一键领取", "全部领取", "领取全部附件"],
+    taken: &["全部已领取", "已全部领取", "附件已全部领取"],
+    unavailable: &["暂无可领取附件", "没有可领取的附件"],
+    exact_scope: false,
+    ..MAIL
+};
+const CARD: ClaimPage<'static> = ClaimPage {
+    titles: &["月相观测卡", "月相观测卡奖励"],
+    entry: &["月相观测卡", "月相观测卡奖励"],
+    rewards_tab: &[],
+    scope: &["今日奖励", "每日奖励", "今日月相观测卡奖励"],
+    scope_region: CENTRE,
+    action_region: CENTRE_FOOTER,
+    actions: &["领取今日奖励", "领取每日奖励", "领取奖励", "领取"],
+    taken: &["今日已领取", "今日奖励已领取", "已领取"],
+    unavailable: &["今日暂无可领取奖励"],
+    exact_scope: false,
+    require_active_card: true,
+};
+const PASS: ClaimPage<'static> = ClaimPage {
+    titles: &["先约电台"],
+    entry: &["先约电台"],
+    rewards_tab: &["电台奖励", "奖励"],
+    scope: &["基础奖励", "免费奖励", "基础电台"],
+    scope_region: REWARD_PANEL,
+    action_region: FOOTER,
+    actions: &["领取基础奖励", "领取免费奖励"],
+    taken: &["基础奖励已领取", "免费奖励已领取", "暂无可领取的基础奖励"],
+    unavailable: &["基础奖励未达成", "免费奖励未达成"],
+    exact_scope: false,
+    require_active_card: false,
+};
+
 impl Benefits {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::ClaimMail { .. } => "领取指定邮件附件",
+            Self::ClaimAllMail { .. } => "领取全部邮件附件",
             Self::ClaimMonthlyCard { .. } => "领取月卡奖励",
             Self::ClaimBattlePass { .. } => "领取先约电台奖励",
             Self::UseDailyEchoBox { .. } => "使用日常声骸箱",
@@ -87,6 +171,7 @@ impl Benefits {
             Self::ClaimMail {
                 sample_interval_ms, ..
             }
+            | Self::ClaimAllMail { sample_interval_ms }
             | Self::ClaimMonthlyCard { sample_interval_ms }
             | Self::ClaimBattlePass { sample_interval_ms }
             | Self::UseDailyEchoBox {
@@ -117,46 +202,36 @@ impl Benefits {
     }
 
     pub(super) fn run(&self, io: &impl Control) -> Result<String, String> {
+        let (status, text) = self.outcome(io);
+        match status {
+            StepStatus::Success | StepStatus::Skipped => Ok(text),
+            _ => Err(text),
+        }
+    }
+
+    pub(super) fn outcome(&self, io: &impl Control) -> (StepStatus, String) {
+        match self.execute(io) {
+            Ok(result) => result,
+            Err(Failure::Failed(reason)) => (StepStatus::Failed, reason),
+            Err(Failure::Unknown(reason)) => (StepStatus::Unknown, reason),
+        }
+    }
+
+    fn execute(&self, io: &impl Control) -> Outcome {
         self.validate()?;
         let ms = self.interval();
         let identity;
         let spec = match self {
+            Self::ClaimAllMail { .. } => ALL_MAIL,
             Self::ClaimMail { mail_subject, .. } => ClaimPage {
-                titles: &["邮件"],
                 scope: {
                     identity = [mail_subject.trim()];
                     &identity
                 },
-                scope_region: Region(0.39, 0.97, 0.10, 0.44),
-                action_region: FOOTER,
-                actions: &["领取附件"],
-                taken: &["附件已领取", "已领取"],
-                unavailable: &["无附件"],
-                exact_scope: true,
-                require_active_card: false,
+                ..MAIL
             },
-            Self::ClaimMonthlyCard { .. } => ClaimPage {
-                titles: &["月相观测卡", "月相观测卡奖励"],
-                scope: &["今日奖励", "每日奖励", "今日月相观测卡奖励"],
-                scope_region: CENTRE,
-                action_region: CENTRE_FOOTER,
-                actions: &["领取今日奖励", "领取每日奖励", "领取奖励", "领取"],
-                taken: &["今日已领取", "今日奖励已领取", "已领取"],
-                unavailable: &["今日暂无可领取奖励"],
-                exact_scope: false,
-                require_active_card: true,
-            },
-            Self::ClaimBattlePass { .. } => ClaimPage {
-                titles: &["先约电台"],
-                scope: &["基础奖励", "免费奖励", "基础电台"],
-                scope_region: REWARD_PANEL,
-                action_region: FOOTER,
-                actions: &["领取基础奖励", "领取免费奖励"],
-                taken: &["基础奖励已领取", "免费奖励已领取", "暂无可领取的基础奖励"],
-                unavailable: &["基础奖励未达成", "免费奖励未达成"],
-                exact_scope: false,
-                require_active_card: false,
-            },
+            Self::ClaimMonthlyCard { .. } => CARD,
+            Self::ClaimBattlePass { .. } => PASS,
             Self::UseDailyEchoBox { box_name, .. } => return use_echo_box(io, ms, box_name.trim()),
         };
         claim(io, ms, self.name(), &spec)
@@ -164,48 +239,81 @@ impl Benefits {
 }
 
 fn unsafe_screen(lines: &[Line]) -> bool {
-    lines.is_empty()
-        || lines.iter().any(|line| {
-            let label = compact(line);
-            matches!(
-                label.as_str(),
-                "确定" | "确认" | "取消" | "同意" | "操作提示" | "系统提示" | "提示"
-            ) || [
-                "是否确认",
-                "确认领取",
-                "确认使用",
-                "是否使用",
-                "购买",
-                "开通",
-                "充值",
-                "续费",
-                "付费",
-                "兑换",
-                "补充结晶",
-                "是否消耗",
-                "将消耗",
-                "消耗星声",
-                "需消耗",
-                "选择数量",
-                "全部使用",
-                "购买等级",
-            ]
-            .iter()
-            .any(|phrase| label.contains(phrase))
+    lines.iter().any(|line| {
+        let label = compact(line);
+        matches!(
+            label.as_str(),
+            "确定" | "确认" | "取消" | "同意" | "操作提示" | "系统提示" | "提示"
+        ) || [
+            "是否确认",
+            "确认领取",
+            "确认使用",
+            "是否使用",
+            "购买",
+            "开通",
+            "充值",
+            "续费",
+            "付费",
+            "兑换",
+            "补充结晶",
+            "是否消耗",
+            "将消耗",
+            "消耗星声",
+            "需消耗",
+            "选择数量",
+            "全部使用",
+            "购买等级",
+        ]
+        .iter()
+        .any(|phrase| label.contains(phrase))
+    })
+}
+
+fn readable(lines: &[Line]) -> bool {
+    !lines.is_empty()
+        && !lines.iter().any(|l| {
+            CENTRE.contains(l)
+                && matches!(compact(l).as_str(), "获得奖励" | "获得道具" | "奖励预览")
         })
 }
 
-fn pair(io: &impl Control, ms: u64) -> Result<[Vec<Line>; 2], String> {
+fn pair(io: &impl Control, ms: u64) -> Result<Frames, String> {
     let first = io.read(false)?;
-    if unsafe_screen(&first) {
+    if !readable(&first) || unsafe_screen(&first) {
         return Err("检测到支付、确认弹窗或无法识别的画面，已停止。".into());
     }
     io.wait(ms)?;
     let second = io.read(false)?;
-    if unsafe_screen(&second) {
+    if !readable(&second) || unsafe_screen(&second) {
         return Err("检测到支付、确认弹窗或无法识别的画面，已停止。".into());
     }
     Ok([first, second])
+}
+
+fn wait_for(
+    io: &impl Control,
+    ms: u64,
+    delay: u64,
+    confirmed: impl Fn(&Frames) -> bool,
+) -> Result<Frames, String> {
+    io.wait(delay)?;
+    let mut first = io.read(false)?;
+    for _ in 0..5 {
+        if unsafe_screen(&first) {
+            return Err("识别到支付或确认弹窗，已停止。".into());
+        }
+        io.wait(ms)?;
+        let second = io.read(false)?;
+        if unsafe_screen(&second) {
+            return Err("识别到支付或确认弹窗，已停止。".into());
+        }
+        let pair = [first, second];
+        if pair.iter().all(|lines| readable(lines)) && confirmed(&pair) {
+            return Ok(pair);
+        }
+        [_, first] = pair;
+    }
+    Err(UNKNOWN.into())
 }
 
 fn unique(lines: &[Line], region: Region, matches: impl Fn(&Line) -> bool) -> Option<&Line> {
@@ -236,13 +344,50 @@ fn stable_line<'a>(
     (text(a) == text(b) && same((a.x, a.y), (b.x, b.y))).then_some(b)
 }
 
-fn stable(screens: &[Vec<Line>; 2], region: Region, labels: &[&str], exact: bool) -> Option<Point> {
+fn stable(screens: &Frames, region: Region, labels: &[&str], exact: bool) -> Option<Point> {
     stable_line(screens, region, labels, exact).map(|line| (line.x, line.y))
 }
 
-fn claim_state(screens: &[Vec<Line>; 2], spec: &ClaimPage<'_>) -> Result<Status, String> {
-    stable(screens, TOP, spec.titles, false).ok_or(UNKNOWN)?;
-    stable(screens, spec.scope_region, spec.scope, spec.exact_scope).ok_or(UNKNOWN)?;
+fn terminal_screen(lines: &[Line]) -> bool {
+    unique(lines, MENU_TITLE, |l| {
+        matches!(compact(l).as_str(), "终端" | "菜单")
+    })
+    .is_some()
+        && ["设置", "退出游戏"]
+            .into_iter()
+            .any(|text| unique(lines, MENU_CONTENTS, |l| compact(l) == text).is_some())
+}
+
+fn terminal(screens: &Frames) -> bool {
+    screens
+        .iter()
+        .all(|screen| terminal_screen(screen) && !play_hud(screen))
+        && stable(screens, MENU_TITLE, &["终端", "菜单"], false).is_some()
+}
+
+fn claim_title(screens: &Frames, spec: &ClaimPage<'_>) -> bool {
+    !screens
+        .iter()
+        .any(|screen| terminal_screen(screen) || play_hud(screen))
+        && stable(screens, TOP, spec.titles, false).is_some()
+}
+
+fn claim_scope(screens: &Frames, spec: &ClaimPage<'_>) -> bool {
+    stable(screens, spec.scope_region, spec.scope, spec.exact_scope).is_some()
+        && (!spec.exact_scope
+            || screens.iter().all(|lines| {
+                lines
+                    .iter()
+                    .filter(|l| MAIL_LIST.contains(l) && spec.scope.contains(&l.text.trim()))
+                    .count()
+                    <= 1
+            }))
+}
+
+fn claim_state(screens: &Frames, spec: &ClaimPage<'_>) -> Result<Status, String> {
+    if !claim_title(screens, spec) || !claim_scope(screens, spec) {
+        return Err(UNKNOWN.into());
+    }
     let labels = [spec.actions, spec.taken, spec.unavailable].concat();
     let selected = stable_line(screens, spec.action_region, &labels, false).ok_or(UNKNOWN)?;
     let label = compact(selected);
@@ -264,32 +409,121 @@ fn claim_state(screens: &[Vec<Line>; 2], spec: &ClaimPage<'_>) -> Result<Status,
     Ok(Status::Claimable((selected.x, selected.y)))
 }
 
-fn result_pair(io: &impl Control, ms: u64) -> Result<[Vec<Line>; 2], String> {
-    io.wait(1_100).map_err(|e| format!("{AFTER_ACTION}{e}"))?;
-    pair(io, ms).map_err(|e| format!("{AFTER_ACTION}{e}"))
+pub(super) fn can_close(lines: &[Line]) -> bool {
+    if !readable(lines) || unsafe_screen(lines) || play_hud(lines) {
+        return false;
+    }
+    if terminal_screen(lines) {
+        return true;
+    }
+    if unique(lines, TOP, |l| compact(l) == "背包").is_some() {
+        return unique(lines, PANEL, |l| {
+            compact(l)
+                .strip_prefix("已使用")
+                .and_then(|label| label.strip_suffix("×1"))
+                .is_some_and(|item| item.contains("声骸") && item.contains('箱'))
+        })
+        .is_some();
+    }
+    [MAIL, ALL_MAIL, CARD, PASS].into_iter().any(|spec| {
+        unique(lines, TOP, |l| spec.titles.contains(&compact(l).as_str())).is_some()
+            && (spec.exact_scope
+                || unique(lines, spec.scope_region, |l| {
+                    spec.scope.contains(&compact(l).as_str())
+                })
+                .is_some())
+            && unique(lines, spec.action_region, |l| {
+                let label = compact(l);
+                [spec.actions, spec.taken, spec.unavailable]
+                    .iter()
+                    .any(|status| status.contains(&label.as_str()))
+            })
+            .is_some_and(|l| !spec.actions.contains(&compact(l).as_str()))
+    })
 }
 
-fn claim(io: &impl Control, ms: u64, name: &str, spec: &ClaimPage<'_>) -> Result<String, String> {
-    let screens = pair(io, ms)?;
+fn navigation_target(screens: &Frames, spec: &ClaimPage<'_>) -> Option<Point> {
+    if spec.exact_scope {
+        return stable(screens, MAIL_LIST, spec.scope, true);
+    }
+    stable(screens, TOP, spec.rewards_tab, false)
+}
+
+fn open_claim(io: &impl Control, ms: u64, spec: &ClaimPage<'_>) -> Result<Frames, Failure> {
+    let mut screens = pair(io, ms)?;
+    if screens
+        .iter()
+        .all(|lines| play_hud(lines) && !terminal_screen(lines))
+        && stable(&screens, TOP, spec.titles, false).is_none()
+    {
+        io.preflight()?;
+        io.key(0x1b).map_err(after_action)?;
+        screens = wait_for(io, ms, 900, terminal)
+            .map_err(|e| Failure::Unknown(format!("未核实终端已打开。{e}")))?;
+    }
+    if terminal(&screens) {
+        let point = stable(&screens, MENU_CONTENTS, spec.entry, false)
+            .ok_or("终端没有唯一可确认的目标入口。")?;
+        io.preflight()?;
+        io.click(point).map_err(after_action)?;
+        screens = wait_for(io, ms, 900, |pair| {
+            claim_title(pair, spec)
+                && (claim_state(pair, spec).is_ok()
+                    || (!claim_scope(pair, spec) && navigation_target(pair, spec).is_some()))
+        })
+        .map_err(|e| Failure::Unknown(format!("未核实奖励页面已打开。{e}")))?;
+    }
+    if claim_title(&screens, spec) && !claim_scope(&screens, spec) {
+        let point = navigation_target(&screens, spec).ok_or(UNKNOWN)?;
+        io.preflight()?;
+        io.click(point).map_err(after_action)?;
+        screens = wait_for(io, ms, 700, |pair| claim_state(pair, spec).is_ok())
+            .map_err(|e| Failure::Unknown(format!("未核实选中的邮件或奖励页。{e}")))?;
+    }
+    Ok(screens)
+}
+
+fn result_pair(
+    io: &impl Control,
+    ms: u64,
+    confirmed: impl Fn(&Frames) -> bool,
+) -> Result<Frames, Failure> {
+    wait_for(io, ms, 1100, confirmed).map_err(after_action)
+}
+
+fn claim(io: &impl Control, ms: u64, name: &str, spec: &ClaimPage<'_>) -> Outcome {
+    let screens = open_claim(io, ms, spec)?;
     match claim_state(&screens, spec)? {
-        Status::Complete => return Ok(format!("{name} · 已领取")),
-        Status::Unavailable => return Ok(format!("{name} · 当前无可领取项")),
+        Status::Complete => return Ok((StepStatus::Skipped, format!("{name} · 已领取"))),
+        Status::Unavailable => {
+            return Ok((StepStatus::Skipped, format!("{name} · 当前无可领取项")))
+        }
         Status::Claimable(point) => {
             io.progress(&format!("{name} · 已核对领取按钮"));
-            io.click(point).map_err(|e| format!("{AFTER_ACTION}{e}"))?;
+            io.preflight()?;
+            io.click(point).map_err(after_action)?;
         }
     }
-    let result = result_pair(io, ms)?;
-    if matches!(claim_state(&result, spec), Ok(Status::Complete)) {
-        return Ok(format!("{name} · 已核实领取成功"));
-    }
-    Err(AFTER_ACTION.into())
+    result_pair(io, ms, |pair| {
+        matches!(claim_state(pair, spec), Ok(Status::Complete))
+    })?;
+    Ok((StepStatus::Success, format!("{name} · 已核实领取成功")))
 }
 
-fn use_echo_box(io: &impl Control, ms: u64, box_name: &str) -> Result<String, String> {
-    let daily = pair(io, ms)?;
-    if !daily.iter().all(|view| daily_page(view)) {
-        return Err("请先打开活跃度页，显示获得声骸的日常任务。".into());
+fn use_echo_box(io: &impl Control, ms: u64, box_name: &str) -> Outcome {
+    let ((a, _), (b, _)) = daily::open_outcome(io, ms, true).map_err(|(reason, unknown)| {
+        if unknown {
+            Failure::Unknown(reason)
+        } else {
+            Failure::Failed(reason)
+        }
+    })?;
+    let daily = [a, b];
+    if daily
+        .iter()
+        .any(|lines| !readable(lines) || unsafe_screen(lines))
+    {
+        return Err("识别到支付或确认弹窗，未使用道具。".into());
     }
     let row = stable(
         &daily,
@@ -307,28 +541,38 @@ fn use_echo_box(io: &impl Control, ms: u64, box_name: &str) -> Result<String, St
     let status = stable_line(&daily, progress, &["已完成", "已领取", "1/1", "0/1"], false)
         .ok_or("未能核实声骸日常进度，未使用道具。")?;
     if compact(status) != "0/1" {
-        return Ok("使用日常声骸箱 · 获得声骸的任务已完成".into());
+        return Ok((
+            StepStatus::Skipped,
+            "使用日常声骸箱 · 获得声骸的任务已完成".into(),
+        ));
     }
 
-    io.key(0x1B)?;
-    io.wait(900)?;
-    let main = pair(io, ms)?;
-    if !main.iter().all(|view| world(view) && !daily_page(view)) {
-        return Err("无法确认退出指南后的大世界画面，未打开背包。".into());
-    }
-    io.key(0x42)?;
-    io.wait(900)?;
-    let mut bag = pair(io, ms)?;
-    stable(&bag, TOP, &["背包"], false).ok_or("无法确认背包已打开。")?;
+    io.preflight()?;
+    io.key(0x1B).map_err(after_action)?;
+    wait_for(io, ms, 900, |pair| {
+        pair.iter()
+            .all(|view| world(view) && !daily_page(view) && !terminal_screen(view))
+    })
+    .map_err(|e| Failure::Unknown(format!("无法确认退出指南后的大世界画面，未打开背包。{e}")))?;
+    io.preflight()?;
+    io.key(0x42).map_err(after_action)?;
+    let mut bag = wait_for(io, ms, 900, |pair| {
+        stable(pair, TOP, &["背包"], false).is_some()
+            && (stable(pair, ITEM_TITLE, &[box_name], true).is_some()
+                || stable(pair, ITEM_LIST, &[box_name], true).is_some())
+    })
+    .map_err(|e| Failure::Unknown(format!("无法核实背包中的目标道具。{e}")))?;
 
     if stable(&bag, ITEM_TITLE, &[box_name], true).is_none() {
         let target = stable(&bag, ITEM_LIST, &[box_name], true)
             .ok_or("未找到唯一的目标道具，未使用道具。")?;
-        io.click(target)?;
-        io.wait(700)?;
-        bag = pair(io, ms)?;
-        stable(&bag, TOP, &["背包"], false).ok_or(UNKNOWN)?;
-        stable(&bag, ITEM_TITLE, &[box_name], true).ok_or("未核实所选道具，未使用道具。")?;
+        io.preflight()?;
+        io.click(target).map_err(after_action)?;
+        bag = wait_for(io, ms, 700, |pair| {
+            stable(pair, TOP, &["背包"], false).is_some()
+                && stable(pair, ITEM_TITLE, &[box_name], true).is_some()
+        })
+        .map_err(|e| Failure::Unknown(format!("未核实所选道具，未使用道具。{e}")))?;
     }
     if !single_unit(&bag, PANEL, &["持有数量", "拥有数量"]) {
         return Err("未核实目标道具库存恰好为 1，未使用道具。".into());
@@ -346,15 +590,16 @@ fn use_echo_box(io: &impl Control, ms: u64, box_name: &str) -> Result<String, St
     }
 
     io.progress("使用日常声骸箱 · 已核对道具名、库存和数量");
-    io.click(target).map_err(|e| format!("{AFTER_ACTION}{e}"))?;
-    let result = result_pair(io, ms)?;
-    if stable(&result, TOP, &["背包"], false).is_some()
-        && stable(&result, PANEL, &[&expected], true).is_some()
-    {
-        Ok("使用日常声骸箱 · 已核实使用 1 个".into())
-    } else {
-        Err(AFTER_ACTION.into())
-    }
+    io.preflight()?;
+    io.click(target).map_err(after_action)?;
+    result_pair(io, ms, |pair| {
+        stable(pair, TOP, &["背包"], false).is_some()
+            && stable(pair, PANEL, &[&expected], true).is_some()
+    })?;
+    Ok((
+        StepStatus::Success,
+        "使用日常声骸箱 · 已核实使用 1 个".into(),
+    ))
 }
 
 fn single_unit(screens: &[Vec<Line>; 2], region: Region, captions: &[&str]) -> bool {

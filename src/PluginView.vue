@@ -4,9 +4,12 @@ import { BookOpen, Check, ChevronLeft, Copy, GripVertical, LayoutTemplate, Monit
 import { coverFor, game, profileItem, type GameSettings, type Group, type Plugin, type Profile } from './model'
 import RunPlan from './RunPlan.vue'
 import GameCatalog from './plugins/GameCatalog.vue'
+import WindowDiagnosis from './plugins/WindowDiagnosis.vue'
 import WutheringSettings, { validWutheringConfig } from './plugins/WutheringSettings.vue'
 import { moveTo, useSortable } from './plugins/sortable'
-import { wutheringPresets } from './plugins/wutheringPresets'
+import ZenlessSettings, { validZenlessConfig } from './plugins/ZenlessSettings.vue'
+import { zenlessPresets } from './plugins/zenlessPresets'
+import { wutheringPresets, type TablePreset } from './plugins/wutheringPresets'
 
 const props = defineProps<{
   plugins: Plugin[]
@@ -28,9 +31,11 @@ const emit = defineEmits<{ refresh: [] }>()
 
 const editors = new Map<string, {
   component: Component
+  presets: TablePreset[]
   validate: (config: Profile['config'], plugin: Plugin) => boolean
 }>([
-  ['wuthering-waves', { component: WutheringSettings, validate: validWutheringConfig }],
+  ['wuthering-waves', { component: WutheringSettings, validate: validWutheringConfig, presets: wutheringPresets }],
+  ['zenless-zone-zero', { component: ZenlessSettings, validate: validZenlessConfig, presets: zenlessPresets }],
 ])
 
 const gameId = ref('')
@@ -103,10 +108,11 @@ const pending = ref<{
   action: () => void | Promise<void>
 }>()
 const presetsOpen = ref(false)
-const presetId = ref(wutheringPresets[0].id)
+const presets = computed(() => editor.value?.presets ?? [])
+const presetId = ref('')
 const presetReviewed = ref(false)
-const preset = computed(() => wutheringPresets.find(entry => entry.id === presetId.value) ?? wutheringPresets[0])
-const presetTasks = computed(() => preset.value.tasks.flatMap(id => plugin.value?.tasks.find(task => task.id === id) ?? []))
+const preset = computed(() => presets.value.find(entry => entry.id === presetId.value) ?? presets.value[0])
+const presetTasks = computed(() => preset.value?.tasks.flatMap(id => plugin.value?.tasks.find(task => task.id === id) ?? []) ?? [])
 
 function getDetectedPath(entry?: Plugin) {
   return typeof entry?.defaultConfig.gamePath === 'string' ? entry.defaultConfig.gamePath : ''
@@ -154,6 +160,7 @@ function leaveDraft(action: () => void, includePath = false) {
 
 function openGame(id: string) {
   gameId.value = id
+  presetId.value = ''
   tab.value = 'tasks'
   path.value = savedPath.value
   edit(profiles.value[0])
@@ -264,7 +271,9 @@ function copyPreset() {
   if (preset.value.review && !presetReviewed.value) return
   if (presetTasks.value.length !== preset.value.tasks.length) return
   const name = availableName(preset.value.name)
-  const tasks = presetTasks.value.map(task => ({ id: task.id, taskId: task.id, params: task.defaults }))
+  const tasks = presetTasks.value.map((task, index) => ({
+    id: task.id + '-' + index, taskId: task.id, params: { ...task.defaults, ...preset.value.options?.[task.id] },
+  }))
   closeDialog()
   leaveDraft(() => makeDraft(name, tasks))
 }
@@ -444,7 +453,7 @@ function requestDisable() {
           <li key="tools" class="profile-tools">
             <button v-if="editor && plugin" class="btn text-button" type="button" data-testid="profile-new"
               :disabled="busy || disabled" @click="newProfile"><Plus :size="16"/>新建</button>
-            <button v-if="plugin?.gameId === 'wuthering-waves'" class="btn text-button" type="button" data-testid="profile-presets"
+            <button v-if="presets.length" class="btn text-button" type="button" data-testid="profile-presets"
               :disabled="busy || disabled" @click="openPresets"><LayoutTemplate :size="16"/>预设</button>
           </li>
         </TransitionGroup>
@@ -520,7 +529,7 @@ function requestDisable() {
             <dl class="connection">
               <dt>启动方式</dt><dd>仅连接已打开的游戏</dd>
             </dl>
-            <p class="window-hint muted">鸣潮使用简体中文、16:9 窗口。窗口可以被其他应用遮挡，请保持游戏窗口未最小化。</p>
+            <p class="window-hint muted">{{ selectedGame.title }}使用简体中文、16:9 窗口。窗口可以被其他应用遮挡，请保持游戏窗口未最小化。</p>
             <footer class="editor-actions">
               <span class="feedback" :class="pathDirty ? 'muted' : 'success'" role="status">
                 {{ pathDirty ? '有未保存的更改' : status }}
@@ -531,9 +540,16 @@ function requestDisable() {
             </footer>
           </fieldset>
         </form>
+        <WindowDiagnosis v-if="editor" :key="gameId + path" class="settings-card"
+          :game-id="gameId" :disabled="busy || disabled"
+          :blocked="activeRun ? '请等待调度结束后再检查。' : pathDirty || !savedPath ? '请先保存客户端路径。' : ''"/>
         <section class="settings-card plugin-controls" aria-label="插件管理">
           <div>
-            <h2>插件管理</h2>
+            <h2>插件管理 <small v-if="plugin" class="muted" data-testid="plugin-version">v{{ plugin.version }}</small></h2>
+            <details v-if="plugin?.releaseNotes" class="version-notes">
+              <summary>本版更新</summary>
+              <p>{{ plugin.releaseNotes }}</p>
+            </details>
             <p v-if="gameGroups.length" class="muted" data-testid="game-disable-references">
               {{ formatGroups(gameGroups) }}包含此游戏。
             </p>
@@ -563,14 +579,14 @@ function requestDisable() {
         </footer>
       </template>
       <template v-else-if="presetsOpen">
-        <h2 id="plugin-confirm-heading">鸣潮任务表预设</h2>
+        <h2 id="plugin-confirm-heading">{{ selectedGame.title }}任务表预设</h2>
         <div class="preset-options" role="group" aria-label="选择预设">
-          <button v-for="entry in wutheringPresets" :key="entry.id" class="btn outline" type="button"
+          <button v-for="entry in presets" :key="entry.id" class="btn outline" type="button"
             :data-testid="'preset-' + entry.id" :aria-pressed="preset.id === entry.id"
             @click="selectPreset(entry.id)">{{ entry.name }}</button>
         </div>
         <ol class="preset-tasks">
-          <li v-for="task in presetTasks" :key="task.id">{{ task.name }}</li>
+          <li v-for="(task,index) in presetTasks" :key="index">{{ task.name }}</li>
         </ol>
         <dl class="preset-notes">
           <dt>起始页面</dt><dd>{{ preset.page }}</dd>
@@ -624,7 +640,7 @@ function requestDisable() {
 .profile-tab[data-active=true] { color: var(--plugin-accent); background: #edf0ff; border-color: #d7dcff; }
 .profile-tab[data-dragged=true] { opacity: .5; }
 .profile-tab[data-drop-target=true] { border-color: var(--plugin-accent); }
-.profile-order-move { transition: transform .16s; }
+.profile-tab.profile-order-move { transition: transform .16s; }
 .profile-option { font-weight: 600; min-height: 32px; padding: 4px 8px 4px 0; min-width: 0; text-align: left; overflow-wrap: anywhere; }
 .profile-grip { margin-left: 2px; min-height: 29px; cursor: grab; color: #68789a; }
 .profile-grip:active { cursor: grabbing; }
@@ -676,6 +692,8 @@ dialog p { overflow-wrap: anywhere; line-height: 1.65; }
 .confirm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .confirm-danger { color: white; background: #bf3041; }
 .confirm-danger:hover:not(:disabled) { background: #a32535; }
+.version-notes { font-size: 13px; margin: 7px 12px 0 0; }
+.version-notes summary { color: var(--plugin-accent); cursor: pointer; }
 .preset-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .preset-options button[aria-pressed=true] { background: #edf0ff; color: var(--plugin-accent); border-color: #d3d9ff; }
 .preset-tasks { margin-block: 12px; padding-inline-start: 20px; line-height: 1.7; }

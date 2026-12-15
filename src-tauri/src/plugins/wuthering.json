@@ -3,7 +3,8 @@
   "gameId": "wuthering-waves",
   "name": "鸣潮",
   "taskId": "daily-checks",
-  "version": "0.3.6",
+  "version": "0.3.7",
+  "releaseNotes": "新增后台诊断、返回大世界和按需补日常预设。支持指南翻页、队伍轮换、治疗位和声骸批量筛选。轮换、治疗与自动标记默认关闭，实机效果待验收。",
   "description": "定向操作已打开的鸣潮窗口。按任务逐项核对，请检查所有会消耗游戏资源的选项。",
   "tasks": [
     {
@@ -33,6 +34,13 @@
       "category": "日常",
       "description": "只领取活跃度页已达成的任务和里程碑奖励。不会刷本、领取邮件或消耗体力。",
       "defaults": { "sampleIntervalMs": 700, "autoNavigate": true, "claimGoals": true, "claimMilestones": true }
+    },
+    {
+      "id": "return-world",
+      "name": "返回大世界",
+      "category": "日常",
+      "description": "从挑战结算、指南、已处理的奖励页或终端返回，连续核实大世界后再继续。",
+      "defaults": { "timeoutSeconds": 20 }
     },
     {
       "id": "auto-login",
@@ -66,8 +74,8 @@
       "id": "auto-combat",
       "name": "自动战斗",
       "category": "持续辅助",
-      "description": "识别到敌方状态后普攻，可启用技能和解放。",
-      "defaults": { "durationSeconds": 30, "sampleIntervalMs": 500, "useResonanceSkill": true, "useLiberation": false }
+      "description": "核验敌方状态后执行普攻与已启用的技能，可配置队伍轮换和低血量治疗。",
+      "defaults": { "durationSeconds": 30, "sampleIntervalMs": 500, "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40 }
     },
     {
       "id": "reset-mouse",
@@ -81,20 +89,20 @@
       "name": "持续辅助",
       "category": "持续辅助",
       "description": "在指定时长内组合运行辅助，结束后执行下一行。",
-      "defaults": { "durationSeconds": 60, "sampleIntervalMs": 700, "autoLogin": true, "skipDialog": true, "fastTravel": false, "autoPickup": true, "autoCombat": false, "resetMouse": false, "destination": "", "pickUpEchoes": false, "allowList": "", "blockList": "", "useResonanceSkill": true, "useLiberation": false }
+      "defaults": { "durationSeconds": 60, "sampleIntervalMs": 700, "autoLogin": true, "skipDialog": true, "fastTravel": false, "autoPickup": true, "autoCombat": false, "resetMouse": false, "destination": "", "pickUpEchoes": false, "allowList": "", "blockList": "", "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40 }
     },
     {
       "id": "tacet",
       "name": "无音区",
       "category": "刷取与养成",
-      "description": "按指南当前可见顺序选择无音区，每次领取消耗 60 波片。",
+      "description": "按指南列表顺序选择无音区，每次领取消耗 60 波片。",
       "defaults": { "guideIndex": 1, "runs": 1, "waveplateLimit": 60, "untilDaily": false }
     },
     {
       "id": "forgery",
       "name": "凝素领域",
       "category": "刷取与养成",
-      "description": "按指南当前可见顺序选择凝素领域，每次领取消耗 40 波片。",
+      "description": "按指南列表顺序选择凝素领域，每次领取消耗 40 波片。",
       "defaults": { "guideIndex": 1, "runs": 1, "waveplateLimit": 40, "untilDaily": false }
     },
     {
@@ -122,7 +130,7 @@
       "id": "farm-echo",
       "name": "刷取 4C 声骸",
       "category": "刷取与养成",
-      "description": "从当前首领或指南入口刷取，不领取需消耗波片或周本次数的奖励。",
+      "description": "从当前首领、讨伐强敌、周本或特殊梦魇入口刷取，不领取需消耗波片或周本次数的奖励。",
       "defaults": { "boss": "", "travelMode": "当前位置", "guideIndex": 1, "bossLevel": 0, "runs": 1, "respawnSeconds": 15, "pickUpEchoes": true, "useLiberation": false }
     },
     {
@@ -136,8 +144,15 @@
       "id": "claim-mail",
       "name": "领取指定邮件附件",
       "category": "其他奖励",
-      "description": "先打开目标邮件。仅领取标题匹配的当前邮件附件。",
+      "description": "从大世界、终端或邮件页进入，核对唯一匹配的完整标题，仅领取其附件。",
       "defaults": { "sampleIntervalMs": 700, "mailSubject": "" }
+    },
+    {
+      "id": "claim-all-mail",
+      "name": "领取全部邮件附件",
+      "category": "其他奖励",
+      "description": "领取邮箱中所有可领取的附件，不限制标题。只识别邮件列表的批量领取按钮，不删除邮件。",
+      "defaults": { "sampleIntervalMs": 700 }
     },
     {
       "id": "claim-monthly-card",
@@ -150,7 +165,7 @@
       "id": "claim-battle-pass",
       "name": "领取先约电台奖励",
       "category": "其他奖励",
-      "description": "请打开先约电台的目标奖励页。仅领取可领取奖励。",
+      "description": "从大世界、终端或先约电台进入，仅处理明确可领的免费奖励。",
       "defaults": { "sampleIntervalMs": 700 }
     },
     {
@@ -171,8 +186,8 @@
       "id": "enhance-echoes",
       "name": "声骸强化筛选",
       "category": "声骸处理",
-      "description": "请先选中要强化的声骸。会消耗材料，按规则判断并停止，不自动标记弃置。",
-      "defaults": { "sampleIntervalMs": 800, "maxStages": 1, "minimumEffectiveStats": 3, "effectiveStats": "暴击、暴击伤害、攻击百分比", "requireDoubleCrit": true, "minimumCombinedCritTenths": 138, "minimumFirstCritTenths": 69 }
+      "description": "按词条规则逐件强化，会消耗材料。锁定、标记弃置需单独开启，请先核对筛选范围。",
+      "defaults": { "sampleIntervalMs": 800, "maxStages": 1, "minimumEffectiveStats": 3, "effectiveStats": "暴击、暴击伤害、攻击百分比", "requireDoubleCrit": true, "minimumCombinedCritTenths": 138, "minimumFirstCritTenths": 69, "maxEchoes": 1, "lockPassing": false, "discardRejected": false, "requireFirstEffective": false, "requireEffectiveBeforeCrit": false }
     },
     {
       "id": "reconstruct-echo-primary",

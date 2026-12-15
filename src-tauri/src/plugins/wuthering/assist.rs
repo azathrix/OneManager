@@ -2,6 +2,8 @@ use super::{compact, has, same, world, Control, Line, Point};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
+mod combat;
+
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(
     tag = "taskId",
@@ -36,6 +38,16 @@ pub(super) enum Assist {
         sample_interval_ms: u64,
         use_resonance_skill: bool,
         use_liberation: bool,
+        #[serde(default)]
+        use_echo_skill: bool,
+        #[serde(default)]
+        rotate_team: bool,
+        #[serde(default)]
+        team_characters: String,
+        #[serde(default)]
+        healer_slot: u8,
+        #[serde(default = "default_heal_percent")]
+        heal_below_percent: u8,
     },
     ResetMouse {
         duration_seconds: u64,
@@ -57,6 +69,16 @@ pub(super) enum Assist {
         block_list: String,
         use_resonance_skill: bool,
         use_liberation: bool,
+        #[serde(default)]
+        use_echo_skill: bool,
+        #[serde(default)]
+        rotate_team: bool,
+        #[serde(default)]
+        team_characters: String,
+        #[serde(default)]
+        healer_slot: u8,
+        #[serde(default = "default_heal_percent")]
+        heal_below_percent: u8,
     },
 }
 
@@ -66,7 +88,6 @@ struct Options<'a> {
     dialog: bool,
     travel: Option<&'a str>,
     pickup: Option<Pickup<'a>>,
-    combat: Option<Combat>,
     mouse: bool,
 }
 
@@ -77,10 +98,8 @@ struct Pickup<'a> {
     block: &'a str,
 }
 
-#[derive(Clone, Copy)]
-struct Combat {
-    skill: bool,
-    liberation: bool,
+fn default_heal_percent() -> u8 {
+    40
 }
 
 impl Assist {
@@ -151,30 +170,18 @@ impl Assist {
                     block: block_list,
                 });
             }
-            Self::AutoCombat {
-                use_resonance_skill,
-                use_liberation,
-                ..
-            } => {
-                options.combat = Some(Combat {
-                    skill: *use_resonance_skill,
-                    liberation: *use_liberation,
-                });
-            }
+            Self::AutoCombat { .. } => {}
             Self::ResetMouse { .. } => options.mouse = true,
             Self::Combined {
                 auto_login,
                 skip_dialog,
                 fast_travel,
                 auto_pickup,
-                auto_combat,
                 reset_mouse,
                 destination,
                 pick_up_echoes,
                 allow_list,
                 block_list,
-                use_resonance_skill,
-                use_liberation,
                 ..
             } => {
                 options.login = *auto_login;
@@ -185,14 +192,53 @@ impl Assist {
                     allow: allow_list,
                     block: block_list,
                 });
-                options.combat = auto_combat.then_some(Combat {
-                    skill: *use_resonance_skill,
-                    liberation: *use_liberation,
-                });
                 options.mouse = *reset_mouse;
             }
         }
         options
+    }
+
+    fn combat_options(&self) -> Result<Option<combat::Settings>, String> {
+        let (Self::AutoCombat {
+            use_resonance_skill,
+            use_liberation,
+            use_echo_skill,
+            rotate_team,
+            team_characters,
+            healer_slot,
+            heal_below_percent,
+            ..
+        }
+        | Self::Combined {
+            use_resonance_skill,
+            use_liberation,
+            use_echo_skill,
+            rotate_team,
+            team_characters,
+            healer_slot,
+            heal_below_percent,
+            ..
+        }) = self
+        else {
+            return Ok(None);
+        };
+        let settings = combat::Settings::new(
+            *use_resonance_skill,
+            *use_liberation,
+            *use_echo_skill,
+            *rotate_team,
+            team_characters,
+            *healer_slot,
+            *heal_below_percent,
+        )?;
+        Ok((!matches!(
+            self,
+            Self::Combined {
+                auto_combat: false,
+                ..
+            }
+        ))
+        .then_some(settings))
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -240,6 +286,7 @@ impl Assist {
         ) {
             return Err("持续辅助须至少启用一项".into());
         }
+        self.combat_options()?;
         Ok(())
     }
 
@@ -250,10 +297,21 @@ impl Assist {
         let start = Instant::now();
         let limit = Duration::from_secs(seconds);
         let options = self.options();
+        let mut combat = self.combat_options()?.map(combat::State::new);
+        let team_ocr = combat.as_ref().is_some_and(combat::State::uses_team);
+        let read = || {
+            if team_ocr {
+                io.read_combat()
+            } else {
+                io.read(false)
+            }
+        };
         let mut counts = [0; Kind::NAMES.len()];
-        let mut last = None;
+        let mut last: Option<Action> = None;
+        let mut dialog_requested = None;
         io.progress(&format!("正在观察辅助画面，最长 {seconds} 秒"));
-        let mut previous = options.observe(&io.read(false)?, 0)?;
+        let mut previous_lines = read()?;
+        let mut previous = options.observe(&previous_lines, false)?;
 
         for _ in 0..(seconds * 1000 / interval_ms) {
             if limit.saturating_sub(start.elapsed()) <= interval {
@@ -263,30 +321,53 @@ impl Assist {
             if start.elapsed() >= limit {
                 break;
             }
-            let turn = counts[Kind::Combat as usize] as usize;
-            let current = options.observe(&io.read(false)?, turn)?;
-            if start.elapsed() >= limit {
+            let current_lines = read()?;
+            let elapsed = start.elapsed();
+            if elapsed >= limit {
                 break;
             }
-            if let Some(action) = confirmed(&previous, &current) {
-                if action.kind == Kind::Combat
-                    || !last.as_ref().is_some_and(|old| action.matches(old))
+            let skip_requested = dialog_requested.is_some_and(|requested| {
+                elapsed.saturating_sub(requested) < Duration::from_secs(8)
+            });
+            let current = options.observe(&current_lines, skip_requested)?;
+            let combat_input = match &mut combat {
+                Some(state) => state.next(io, &previous_lines, &current_lines, elapsed)?,
+                None => None,
+            };
+            if let Some(input) = combat_input {
+                input.send(io)?;
+                if counts[Kind::Combat as usize] == 0 {
+                    io.progress("已向游戏窗口发送战斗输入");
+                }
+                counts[Kind::Combat as usize] += 1;
+                last = None;
+            } else if !combat.as_ref().is_some_and(combat::State::engaged) {
+                if let Some(action) = confirmed(&previous, &current)
+                    .filter(|action| !last.as_ref().is_some_and(|old| action.matches(old)))
                 {
                     action.send(io)?;
+                    if action.kind == Kind::Dialog {
+                        dialog_requested =
+                            (action.evidence != DIALOG_CONFIRMATION).then_some(elapsed);
+                    }
                     let count = &mut counts[action.kind as usize];
                     if *count == 0 {
                         io.progress(&format!("已向游戏窗口发送{}操作", action.kind.name()));
                     }
                     *count += 1;
                     last = Some(action.clone());
+                } else if previous.is_none() && current.is_none() {
+                    // 单帧 OCR 漏读不解除一次性操作锁定。
+                    last = None;
                 }
-            } else if previous.is_none() && current.is_none() {
-                // 让短暂的 OCR 漏读保持一次性操作锁定，等界面确实离开再重新触发。
-                last = None;
             }
             previous = current;
+            previous_lines = current_lines;
         }
         io.wait(0)?;
+        if let Some(state) = combat {
+            state.finish()?;
+        }
 
         let summary: Vec<_> = counts
             .into_iter()
@@ -337,6 +418,16 @@ enum Input {
     Move(Point),
 }
 
+impl Input {
+    fn send(self, io: &impl Control) -> Result<(), String> {
+        match self {
+            Self::Click(point) => io.click(point),
+            Self::Key(key) => io.key(key),
+            Self::Move(point) => io.move_to(point),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Action {
     kind: Kind,
@@ -353,11 +444,7 @@ impl Action {
     }
 
     fn send(&self, io: &impl Control) -> Result<(), String> {
-        match self.input {
-            Input::Click(point) => io.click(point),
-            Input::Key(key) => io.key(key),
-            Input::Move(point) => io.move_to(point),
-        }
+        self.input.send(io)
     }
 }
 
@@ -480,6 +567,30 @@ fn dialog(lines: &[Line]) -> Option<Action> {
         .then(|| button(Kind::Dialog, target, compact(target)))
 }
 
+const DIALOG_CONFIRMATION: &str = "跳过剧情确认";
+
+fn dialog_confirmation(lines: &[Line]) -> Option<Action> {
+    let question = unique(lines.iter().filter(|line| {
+        (0.37..0.63).contains(&line.x)
+            && (0.28..0.6).contains(&line.y)
+            && matches!(
+                compact(line).trim_end_matches(['?', '？', '。']),
+                "是否跳过剧情" | "是否跳过当前剧情" | "确定跳过剧情" | "确定要跳过剧情"
+            )
+    }))?;
+    let accept = find_button(lines, &["确认", "确定", "跳过"], 0.51..0.72, 0.53..0.78)?;
+    let cancel = find_button(lines, &["取消", "返回"], 0.28..0.49, 0.53..0.78)?;
+    let known = [question, accept, cancel];
+    (!world(lines)
+        && (accept.y - cancel.y).abs() < 0.04
+        && clear_center(lines, &known)
+        && lines.iter().all(|line| {
+            known.iter().any(|known| std::ptr::eq(line, *known))
+                || !blocked(std::slice::from_ref(line))
+        }))
+    .then(|| button(Kind::Dialog, accept, DIALOG_CONFIRMATION.into()))
+}
+
 fn without_space(text: &str) -> String {
     text.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
@@ -516,19 +627,23 @@ fn travel(lines: &[Line], destination: &str) -> Option<Action> {
     })
 }
 
-fn health_number(text: &str) -> Option<u32> {
+fn health_number(text: &str) -> Option<(u32, u32)> {
     let (left, right) = text.split_once('/')?;
     let (current, total): (u32, u32) = (left.parse().ok()?, right.parse().ok()?);
-    (current <= total && total >= 100).then_some(current)
+    (current <= total && total >= 100).then_some((current, total))
+}
+
+fn health_readings(lines: &[Line]) -> impl Iterator<Item = (u32, u32)> + '_ {
+    lines.iter().filter_map(|line| {
+        if !(0.32..0.68).contains(&line.x) || !(0.83..0.995).contains(&line.y) {
+            return None;
+        }
+        health_number(&compact(line).replace(',', ""))
+    })
 }
 
 pub(super) fn play_hud(lines: &[Line]) -> bool {
-    world(lines)
-        && lines.iter().any(|line| {
-            (0.32..0.68).contains(&line.x)
-                && (0.83..0.995).contains(&line.y)
-                && health_number(&compact(line).replace(',', "")).is_some_and(|hp| hp > 0)
-        })
+    world(lines) && health_readings(lines).any(|(current, _)| current > 0)
 }
 
 fn name_in(list: &str, item: &str) -> bool {
@@ -625,27 +740,6 @@ fn enemy_label(line: &Line) -> bool {
         && enemy_level(&compact(line))
 }
 
-fn combat_action(lines: &[Line], combat: Combat, turn: usize) -> Option<Action> {
-    let target = unique(lines.iter().filter(|line| enemy_label(line)))?;
-    if !clear_center(lines, &[]) {
-        return None;
-    }
-    // 每拍最多输入一次，重新确认敌方 HUD 后再继续，防止战斗结束后将技能送到其他界面。
-    let input = if combat.liberation && turn % 12 == 7 {
-        Input::Key(b'R' as u16)
-    } else if combat.skill && turn % 4 == 2 {
-        Input::Key(b'E' as u16)
-    } else {
-        Input::Click((0.5, 0.5))
-    };
-    Some(Action {
-        kind: Kind::Combat,
-        position: point(target),
-        evidence: compact(target),
-        input,
-    })
-}
-
 /// `true` 只表示已发送这一拍战斗输入。调用方需独立核验挑战结果，并限定自己的观察时长。
 pub(super) fn combat_step(
     io: &impl Control,
@@ -655,30 +749,24 @@ pub(super) fn combat_step(
     use_resonance_skill: bool,
     use_liberation: bool,
 ) -> Result<bool, String> {
-    let action = |lines| {
-        if blocked(lines) || !play_hud(lines) {
-            return None;
-        }
-        combat_action(
-            lines,
-            Combat {
-                skill: use_resonance_skill,
-                liberation: use_liberation,
-            },
-            turn,
-        )
-    };
-    let previous = action(previous);
-    let current = action(current);
-    let Some(action) = confirmed(&previous, &current) else {
+    combat::check_fault(previous, current)?;
+    if !combat::enemy_confirmed(previous, current) {
         return Ok(false);
-    };
-    action.send(io)?;
+    }
+    combat::basic_input(
+        previous,
+        current,
+        turn,
+        use_resonance_skill,
+        use_liberation,
+        false,
+    )
+    .send(io)?;
     Ok(true)
 }
 
 impl Options<'_> {
-    fn observe(&self, lines: &[Line], turn: usize) -> Result<Option<Action>, String> {
+    fn observe(&self, lines: &[Line], skip_requested: bool) -> Result<Option<Action>, String> {
         if self.login
             && (has(
                 lines,
@@ -703,18 +791,21 @@ impl Options<'_> {
         {
             return Err("登录需要人工验证、凭据或授权，辅助已停止".into());
         }
-        Ok(self.action(lines, turn))
+        Ok(self.action(lines, skip_requested))
     }
 
-    fn action(&self, lines: &[Line], turn: usize) -> Option<Action> {
+    fn action(&self, lines: &[Line], skip_requested: bool) -> Option<Action> {
+        if self.dialog && skip_requested {
+            if let Some(action) = dialog_confirmation(lines) {
+                return Some(action);
+            }
+        }
         if blocked(lines) {
             return None;
         }
         if play_hud(lines) {
             if lines.iter().any(enemy_label) {
-                return self
-                    .combat
-                    .and_then(|options| combat_action(lines, options, turn));
+                return None;
             }
             if let Some(options) = self.pickup {
                 if let Some(action) = pickup(lines, options) {
@@ -811,6 +902,21 @@ mod tests {
         }})
     }
 
+    fn fight(active: u8, health: &str) -> Vec<Line> {
+        let mut frame = hud();
+        frame[1].text = health.into();
+        frame.push(line("Lv. 90 敌人示例", 0.49, 0.08));
+        for (number, y) in [(1, 0.206), (2, 0.328), (3, 0.450)] {
+            if number != active {
+                frame.push(Line {
+                    width: 0.008,
+                    ..line(&number.to_string(), 0.909, y)
+                });
+            }
+        }
+        frame
+    }
+
     #[test]
     fn validates_combinations_and_parameter_bounds() {
         let mut config = combo();
@@ -829,6 +935,20 @@ mod tests {
         config = combo();
         config["params"]["allowList"] = json!("草".repeat(201));
         assert!(parse(config.clone()).is_err());
+        for (field, value) in [
+            ("healBelowPercent", json!(0)),
+            ("healerSlot", json!(4)),
+            ("teamCharacters", json!("通用,维里奈")),
+            ("teamCharacters", json!("通用,未支持角色,维里奈")),
+        ] {
+            let mut config = combo();
+            config["params"][field] = value;
+            assert!(parse(config).is_err(), "{field}");
+        }
+        config = combo();
+        config["params"]["healerSlot"] = json!(3);
+        config["params"]["useResonanceSkill"] = json!(false);
+        assert!(parse(config).is_err());
         config = combo();
         for key in ["autoLogin", "skipDialog", "autoPickup"] {
             config["params"][key] = json!(false);
@@ -865,6 +985,46 @@ mod tests {
             matches!(io.sent.borrow().as_slice(), [Input::Click(a), Input::Click(b)]
             if same(*a, (0.5, 0.62)) && same(*b, (0.9, 0.05)))
         );
+    }
+
+    #[test]
+    fn only_confirms_explicit_dialog_skip_after_own_request() {
+        let caption = Line {
+            width: 0.25,
+            ..line("对话字幕示例", 0.5, 0.87)
+        };
+        let dialog = vec![line("跳过", 0.9, 0.05), caption];
+        let confirmation = vec![
+            line("是否跳过当前剧情？", 0.5, 0.40),
+            line("取消", 0.42, 0.61),
+            line("确定", 0.58, 0.61),
+        ];
+        let task = Assist::SkipDialog {
+            duration_seconds: 2,
+            sample_interval_ms: 400,
+        };
+        let io = Fake {
+            frames: RefCell::new(VecDeque::from([
+                dialog.clone(),
+                dialog,
+                confirmation.clone(),
+                confirmation.clone(),
+                confirmation.clone(),
+            ])),
+            ..Default::default()
+        };
+        assert!(task.run(&io).unwrap().contains("跳过对话 2 次"));
+        assert!(
+            matches!(io.sent.borrow().as_slice(), [Input::Click(skip), Input::Click(accept)]
+            if same(*skip, (0.9, 0.05)) && same(*accept, (0.58, 0.61)))
+        );
+
+        let io = Fake {
+            frames: RefCell::new(VecDeque::from([confirmation.clone(), confirmation])),
+            ..Default::default()
+        };
+        task.run(&io).unwrap();
+        assert!(io.sent.borrow().is_empty());
     }
 
     #[test]
@@ -925,16 +1085,16 @@ mod tests {
             line("快速旅行", 0.91, 0.92),
         ];
         assert!(
-            matches!(options.action(&map, 0).unwrap().input, Input::Click(p) if same(p, (0.91, 0.92)))
+            matches!(options.action(&map, false).unwrap().input, Input::Click(p) if same(p, (0.91, 0.92)))
         );
         map[1].text = "南侧信标".into();
-        assert!(options.action(&map, 0).is_none());
+        assert!(options.action(&map, false).is_none());
         map[1].text = "北侧信标".into();
         map[3].text = "前往".into();
-        assert!(options.action(&map, 0).is_none());
+        assert!(options.action(&map, false).is_none());
         map[3].text = "快速旅行".into();
         map.push(line("刚收到一条消息", 0.5, 0.45));
-        assert!(options.action(&map, 0).is_none());
+        assert!(options.action(&map, false).is_none());
     }
 
     #[test]
@@ -962,7 +1122,7 @@ mod tests {
             pickup: Some(permitted),
             ..Default::default()
         }
-        .action(&lines, 0)
+        .action(&lines, false)
         .is_none());
         lines[2].text = "F 调查".into();
         assert!(pickup(
@@ -1023,6 +1183,167 @@ mod tests {
             matches!(io.sent.borrow().as_slice(), [Input::Click(p), Input::Key(69), Input::Key(82)]
             if same(*p, (0.5, 0.5)))
         );
+    }
+
+    #[test]
+    fn configured_rotation_sends_its_own_combo_only_after_two_frames_confirm_the_swap() {
+        let settings =
+            combat::Settings::new(true, true, true, true, "维里奈，守岸人，白芷", 0, 40).unwrap();
+        let io = Fake::default();
+        let mut state = combat::State::new(settings);
+        let first = fight(1, "12000/12000");
+        let second = fight(2, "16000/16000");
+        let mut actions = Vec::new();
+        for tick in 0..10 {
+            actions.push(
+                state
+                    .next(&io, &first, &first, Duration::from_millis(tick * 400))
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                Input::Click(_),
+                Input::Click(_),
+                Input::Click(_),
+                Input::Key(82),
+                Input::Key(69),
+                Input::Key(81),
+                Input::Key(32),
+                Input::Click(_),
+                Input::Click(_),
+                Input::Key(50)
+            ]
+        ));
+        let at = Duration::from_secs(4);
+        assert!(state.next(&io, &first, &first, at).unwrap().is_none());
+        assert!(state.next(&io, &first, &second, at).unwrap().is_none());
+        assert!(matches!(
+            state.next(&io, &second, &second, at).unwrap(),
+            Some(Input::Key(81))
+        ));
+        let mut cooldown = second.clone();
+        cooldown.push(line("3.7", 0.94, 0.90));
+        assert!(matches!(
+            state.next(&io, &second, &cooldown, at).unwrap(),
+            Some(Input::Key(69))
+        ));
+    }
+
+    #[test]
+    fn combat_heals_only_stable_low_health_and_waits_for_a_verified_return() {
+        let io = Fake::default();
+        let settings = combat::Settings::new(true, true, false, false, "", 3, 40).unwrap();
+        let mut state = combat::State::new(settings);
+        let healthy = fight(1, "12000/12000");
+        let wounded = fight(1, "4000/12000");
+        let healer = fight(3, "15000/15000");
+        let restored = fight(1, "7000/12000");
+        let elapsed = Duration::ZERO;
+        let mut next = |previous: &[Line], current: &[Line]| {
+            state.next(&io, previous, current, elapsed).unwrap()
+        };
+        assert!(matches!(next(&healthy, &wounded), Some(Input::Click(_))));
+        assert!(matches!(next(&wounded, &wounded), Some(Input::Key(51))));
+        assert!(next(&wounded, &healer).is_none());
+        assert!(matches!(next(&healer, &healer), Some(Input::Key(69))));
+        assert!(matches!(next(&healer, &healer), Some(Input::Key(82))));
+        assert!(matches!(next(&healer, &healer), Some(Input::Key(49))));
+        assert!(next(&healer, &restored).is_none());
+        assert!(matches!(next(&restored, &restored), Some(Input::Click(_))));
+        assert!(state.finish().is_ok());
+    }
+
+    #[test]
+    fn uncertain_party_and_unacknowledged_swap_send_no_more_inputs() {
+        let io = Fake::default();
+        let settings = || combat::Settings::new(true, false, false, false, "", 3, 40).unwrap();
+        let mut state = combat::State::new(settings());
+        let first = fight(1, "4000/12000");
+        let mut unreadable = first.clone();
+        unreadable.pop();
+        assert!(state
+            .next(&io, &unreadable, &unreadable, Duration::ZERO)
+            .unwrap()
+            .is_none());
+        assert!(state
+            .next(&io, &unreadable, &unreadable, Duration::from_secs(12))
+            .err()
+            .unwrap()
+            .contains("队伍栏"));
+
+        let mut state = combat::State::new(settings());
+        assert!(matches!(
+            state.next(&io, &first, &first, Duration::ZERO).unwrap(),
+            Some(Input::Key(51))
+        ));
+        assert!(state
+            .next(&io, &first, &first, Duration::from_secs(4))
+            .unwrap()
+            .is_none());
+        assert!(state
+            .next(&io, &first, &first, Duration::from_secs(8))
+            .err()
+            .unwrap()
+            .contains("切至 3"));
+    }
+
+    #[test]
+    fn combat_stops_before_further_input_on_death_or_abnormal_screen() {
+        let enemy = fight(1, "12000/12000");
+        let mut defeat = fight(1, "0/12000");
+        let io = Fake::default();
+        for (frame, reason) in [
+            (defeat.as_slice(), "角色死亡"),
+            (&[line("连接中断", 0.5, 0.50)][..], "连接异常"),
+        ] {
+            assert!(!combat_step(&io, &enemy, frame, 2, true, false).unwrap());
+            assert!(combat_step(&io, frame, frame, 2, true, false)
+                .unwrap_err()
+                .contains(reason));
+        }
+        defeat[1].text = "3000/12000".into();
+        defeat.push(line("是否复苏该角色？", 0.5, 0.45));
+        assert!(combat_step(&io, &defeat, &defeat, 2, true, false).is_err());
+        assert!(io.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn combat_reports_unverified_switch_or_return_when_the_encounter_ends() {
+        let io = Fake::default();
+        let wounded = fight(1, "4000/12000");
+        let healer = fight(3, "15000/15000");
+        let outside = hud();
+        let elapsed = Duration::ZERO;
+        for at_healer in [false, true] {
+            let settings = combat::Settings::new(true, false, false, false, "", 3, 40).unwrap();
+            let mut state = combat::State::new(settings);
+            assert!(matches!(
+                state.next(&io, &wounded, &wounded, elapsed).unwrap(),
+                Some(Input::Key(51))
+            ));
+            let last_battle = if at_healer {
+                assert!(matches!(
+                    state.next(&io, &healer, &healer, elapsed).unwrap(),
+                    Some(Input::Key(69))
+                ));
+                &healer
+            } else {
+                &wounded
+            };
+            assert!(state
+                .next(&io, last_battle, &outside, elapsed)
+                .unwrap()
+                .is_none());
+            assert!(state
+                .next(&io, &outside, &outside, elapsed)
+                .err()
+                .unwrap()
+                .contains("请手动核对当前队伍栏位"));
+            assert!(state.finish().is_err());
+        }
     }
 
     #[test]

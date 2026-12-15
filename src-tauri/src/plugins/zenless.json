@@ -1,0 +1,32 @@
+{
+  "protocol": 1,
+  "gameId": "zenless-zone-zero",
+  "name": "绝区零",
+  "taskId": "handbook",
+  "version": "0.1.0",
+  "releaseNotes": "首版支持国服客户端检测、快捷手册只读检查、日常切页和活跃度领奖。需先打开快捷手册，后台输入兼容性待实机验证。",
+  "description": "连接已打开的国服客户端。请先打开快捷手册，使用简体中文和 16:9 窗口。尚待实机验收。",
+  "tasks": [
+    {
+      "id": "check-window",
+      "name": "检查后台画面",
+      "category": "只读检查",
+      "description": "检查客户端、窗口和文字识别。可要求连续两帧识别到快捷手册。",
+      "defaults": { "requireHandbook": false, "sampleIntervalMs": 700 }
+    },
+    {
+      "id": "open-errands",
+      "name": "切换到日常",
+      "category": "快捷手册",
+      "description": "从已打开的快捷手册切换到日常标签，核实今日最大活跃度入口。",
+      "defaults": { "sampleIntervalMs": 700 }
+    },
+    {
+      "id": "claim-engagement",
+      "name": "领取活跃度奖励",
+      "category": "快捷手册",
+      "description": "仅点击日常页的今日最大活跃度。出现奖励预览时跳过，未核实领取结果时停止。",
+      "defaults": { "sampleIntervalMs": 700 }
+    }
+  ]
+}

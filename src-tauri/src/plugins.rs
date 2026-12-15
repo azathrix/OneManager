@@ -1,4 +1,24 @@
+mod desktop;
 mod wuthering;
+mod zenless;
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Diagnosis {
+    pub(super) capture: Result<String, String>,
+    pub(super) input_access: Result<String, String>,
+}
+
+pub(super) fn input_access(result: Result<(), String>) -> Result<String, String> {
+    result.map(|()| "窗口和权限检查通过，未发送输入，游戏响应仍需实际任务确认。".into())
+}
+
+pub fn diagnose(game_id: &str, path: &str) -> Result<Diagnosis, String> {
+    match game_id {
+        "wuthering-waves" => wuthering::diagnose(path),
+        "zenless-zone-zero" => zenless::diagnose(path),
+        _ => Err("该游戏暂无后台诊断。".into()),
+    }
+}
 
 use crate::scheduler::{Item, Progress, TaskResult};
 use serde::{Deserialize, Serialize};
@@ -19,6 +39,8 @@ pub struct Manifest {
     game_id: String,
     name: String,
     version: String,
+    #[serde(default)]
+    release_notes: String,
     description: String,
     task_id: String,
     tasks: Vec<Task>,
@@ -48,7 +70,7 @@ struct Plugin {
     run: fn(&Value, Arc<AtomicBool>, Sender<Progress>) -> TaskResult,
 }
 
-const BUILTINS: &[Plugin] = &[wuthering::PLUGIN];
+const BUILTINS: &[Plugin] = &[wuthering::PLUGIN, zenless::PLUGIN];
 
 pub fn is_available(id: &str) -> bool {
     BUILTINS.iter().any(|plugin| plugin.game_id == id)

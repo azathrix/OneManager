@@ -1,6 +1,11 @@
+mod garden;
+mod guide;
+
 use super::{assist, compact, daily, has, same, Control, Line, Point};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
+
+use garden::run as garden;
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(
@@ -65,6 +70,7 @@ const CATEGORIES: [&str; 4] = [
     "声骸套装无音区",
     "声骸套装梦魇巢穴",
 ];
+const BOSS_GUIDES: &[&str] = &["讨伐强敌", "周本挑战", "特殊梦魇", "特异梦魇"];
 
 impl Farm {
     pub(super) fn name(&self) -> &'static str {
@@ -128,7 +134,7 @@ impl Farm {
                 ..
             } => {
                 valid_name(boss)
-                    && ["当前位置", "讨伐强敌", "周本挑战"].contains(&travel_mode.as_str())
+                    && (travel_mode == "当前位置" || BOSS_GUIDES.contains(&travel_mode.as_str()))
                     && index(guide_index)
                     && *boss_level <= 100
                     && (1..=20).contains(runs)
@@ -170,6 +176,7 @@ impl Farm {
             level: 0,
             delay: 0,
             absorb: false,
+            clear_nest: false,
             liberation: false,
         };
         match self {
@@ -184,17 +191,34 @@ impl Farm {
                 use_liberation,
             } => {
                 plan.absorb = true;
+                plan.clear_nest = !first_echo_only;
                 plan.liberation = *use_liberation;
-                let mut done = 0;
+                let mut visited = 0;
+                let mut skipped = 0;
+                let mut echoes = 0;
                 for nest in nest_names.split([',', '，']) {
-                    plan.selection = Some(nest.trim());
-                    plan.run(io).map_err(|e| format!("已完成 {done} 处。{e}"))?;
-                    done += 1;
-                    if *first_echo_only {
+                    let nest = nest.trim();
+                    plan.selection = Some(nest);
+                    let prior = |e| {
+                        format!("已核实 {visited} 处巢穴、吸收 {echoes} 次。「{nest}」停止，{e}")
+                    };
+                    if visited > 0 {
+                        leave_nest(io).map_err(prior)?;
+                    }
+                    let Some(target) = plan.focus(io).map_err(prior)? else {
+                        skipped += 1;
+                        continue;
+                    };
+                    let round = plan.play_round(io, 0, &target).map_err(prior)?;
+                    visited += 1;
+                    echoes += u32::from(round.echoes);
+                    if *first_echo_only && round.echoes > 0 {
                         break;
                     }
                 }
-                return Ok(format!("已核实 {done} 处巢穴的声骸吸收"));
+                return Ok(format!(
+                    "已核实 {visited} 处巢穴、吸收 {echoes} 次，跳过 {skipped} 处已完成巢穴。"
+                ));
             }
             Self::Boss {
                 boss,
@@ -279,7 +303,103 @@ struct Plan<'a> {
     level: u8,
     delay: u64,
     absorb: bool,
+    clear_nest: bool,
     liberation: bool,
+}
+
+struct Round {
+    used: u16,
+    echoes: u16,
+    final_screen: Pair,
+}
+
+enum Encounter {
+    Verified(Round),
+    Recover,
+}
+
+const EXIT: &[&str] = &["退出挑战", "离开挑战"];
+const SUCCESS: &[&str] = &["挑战成功", "挑战完成", "挑战达成", "挑战胜利", "击败成功"];
+
+fn no_charge(lines: &[Line]) -> bool {
+    lines.iter().all(|line| !charge(&compact(line)))
+}
+
+fn exact(lines: &[Line], labels: &[&str]) -> bool {
+    lines
+        .iter()
+        .any(|line| labels.contains(&compact(line).as_str()))
+}
+
+fn echo_receipt(lines: &[Line]) -> bool {
+    exact(lines, &["获得声骸", "声骸吸收成功", "已获得声骸"])
+}
+
+fn nest_clear_status(line: &Line) -> bool {
+    let text = compact(line);
+    matches!(text.as_str(), "巢穴已清理" | "清剿完成")
+        || text
+            .strip_prefix("巢穴进度")
+            .or_else(|| text.strip_prefix("清剿进度"))
+            .and_then(|s| quantity(s.trim_start_matches([':', '：'])))
+            .is_some_and(|(current, total)| current == total)
+}
+
+fn completed_nest_row(lines: &[Line], name: &str) -> bool {
+    one(lines, |line| compact(line) == name).is_some_and(|(_, y)| {
+        lines.iter().any(|line| {
+            if (line.y - y).abs() >= 0.06 {
+                return false;
+            }
+            let label = compact(line);
+            nest_clear_status(line)
+                || matches!(label.as_str(), "今日已完成" | "已完成")
+                || label
+                    .strip_prefix("剩余残象")
+                    .and_then(|value| quantity(value.trim_start_matches([':', '：'])))
+                    .is_some_and(|(remaining, _)| remaining == 0)
+        })
+    })
+}
+
+fn f_prompt(lines: &[Line], expected: &[&str]) -> Option<Point> {
+    if !assist::play_hud(lines) || lines.iter().filter(|l| compact(l).starts_with('F')).count() != 1
+    {
+        return None;
+    }
+    one(lines, |l| {
+        (0.45..0.8).contains(&l.x)
+            && (0.30..0.78).contains(&l.y)
+            && compact(l)
+                .strip_prefix('F')
+                .is_some_and(|label| expected.contains(&label.trim_start_matches([':', '：'])))
+    })
+}
+
+fn target_in_view(lines: &[Line], target: &str) -> bool {
+    lines.iter().any(|l| {
+        let label = compact(l);
+        label == target
+            || (l.y < 0.19
+                && label.strip_prefix("Lv.").is_some_and(|boss| {
+                    boss.trim_start_matches(|c: char| c.is_ascii_digit()) == target
+                }))
+    })
+}
+
+fn leave_nest(io: &impl Control) -> Result<(), String> {
+    let pair = Pair::read(io)?;
+    if !pair.both(no_charge) {
+        return Err("离开巢穴的条件不明确。".into());
+    }
+    if pair.button(EXIT).is_some()
+        && pair.both(|v| v.iter().any(nest_clear_status) || exact(v, SUCCESS))
+    {
+        pair.act(io, EXIT)?;
+    } else if !pair.both(assist::play_hud) && !pair.both(|v| selected_page(v, "梦魇巢穴")) {
+        return Err("无法核实巢穴出口或已返回大世界。".into());
+    }
+    Ok(())
 }
 
 fn safe(lines: &[Line]) -> bool {
@@ -299,7 +419,6 @@ fn safe(lines: &[Line]) -> bool {
             "结晶溶剂",
             "多人匹配",
             "退出游戏",
-            "挑战失败",
             "消耗道具",
             "付费",
             "验证码",
@@ -310,6 +429,13 @@ fn safe(lines: &[Line]) -> bool {
 struct Pair(Vec<Line>, Vec<Line>);
 impl Pair {
     fn read(io: &impl Control) -> Result<Self, String> {
+        let pair = Self::read_encounter(io)?;
+        if pair.failed()? {
+            return Err("检测到挑战失败提示，已停止。".into());
+        }
+        Ok(pair)
+    }
+    fn read_encounter(io: &impl Control) -> Result<Self, String> {
         let a = io.read(false)?;
         io.wait(350)?;
         let b = io.read(false)?;
@@ -317,6 +443,14 @@ impl Pair {
             return Err("检测到资源不足、挑战失败或其他需人工处理的提示，已停止。".into());
         }
         Ok(Self(a, b))
+    }
+    fn failed(&self) -> Result<bool, String> {
+        let failed = |v: &[Line]| has(v, &["挑战失败"]);
+        let before = failed(&self.0);
+        if before != failed(&self.1) {
+            return Err("画面中的挑战失败状态不一致，已停止。".into());
+        }
+        Ok(before)
     }
     fn both(&self, p: impl Fn(&[Line]) -> bool) -> bool {
         p(&self.0) && p(&self.1)
@@ -357,26 +491,104 @@ fn quantity(s: &str) -> Option<(u32, u32)> {
     let a = a.parse().ok()?;
     (b > 0).then_some((a, b))
 }
+
+fn labeled_quantity(text: &str) -> Option<(&str, (u32, u32))> {
+    let text = text.trim_end_matches([')', '）']);
+    let (left, _) = text.split_once('/')?;
+    let number_start = left.trim_end_matches(|ch: char| ch.is_ascii_digit()).len();
+    let prefix = text[..number_start].trim_end_matches([':', '：', '(', '（']);
+    Some((prefix, quantity(&text[number_start..])?))
+}
+
+fn material_label(text: &str) -> bool {
+    matches!(
+        text,
+        "材料"
+            | "材料数量"
+            | "所需材料"
+            | "需求材料"
+            | "持有数量"
+            | "已拥有"
+            | "已持有"
+            | "声骸进度"
+            | "培养进度"
+    )
+}
+
+fn material_counts(lines: &[Line], name: &str, button: Point) -> Option<Vec<(String, u32, u32)>> {
+    let (x, y) = one(lines, |line| compact(line) == name)?;
+    let row: Vec<_> = lines
+        .iter()
+        .filter(|line| line.x > x && line.x < button.0 && (line.y - y).abs() < 0.06)
+        .map(|line| (line, compact(line)))
+        .collect();
+    let mut counts: Vec<_> = row
+        .iter()
+        .filter_map(|(line, text)| labeled_quantity(text).map(|value| (*line, value)))
+        .collect();
+    counts.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+    let single = counts.len() == 1 && row.iter().all(|(_, text)| !text.contains("次数"));
+    let mut details = Vec::new();
+    for (line, (mut label, (have, need))) in counts {
+        if label.is_empty() {
+            let nearest = row
+                .iter()
+                .filter(|(other, _)| {
+                    other.x < line.x && line.x - other.x <= 0.16 && (other.y - line.y).abs() < 0.025
+                })
+                .max_by(|(a, _), (b, _)| a.x.total_cmp(&b.x));
+            label = match nearest.map(|(_, text)| text.as_str()) {
+                Some(label) if material_label(label) || label.contains("次数") => label,
+                // Older guide layouts may split off a single full count. Use it only to skip.
+                None if single && have >= need => name,
+                _ => return None,
+            };
+        }
+        if label != name && !material_label(label) && !label.contains("次数") {
+            return None;
+        }
+        if details.iter().any(|(known, _, _)| known == label) {
+            return None;
+        }
+        details.push((label.to_owned(), have, need));
+    }
+    details
+        .iter()
+        .any(|(label, _, _)| !label.contains("次数"))
+        .then_some(details)
+}
+
 fn daily_left(lines: &[Line]) -> Option<u16> {
     if super::points(lines)? >= 100 {
         return Some(0);
     }
+    let waveplate =
+        |text: &str| text.contains("结晶波片") && (text.contains("消耗") || text.contains("使用"));
     let mut used = lines
         .iter()
         .filter(|l| l.x < 0.8 && (0.15..0.81).contains(&l.y))
         .filter_map(|l| {
-            compact(l)
-                .strip_suffix("/180")?
-                .rsplit(|c: char| !c.is_ascii_digit())
-                .next()?
-                .parse::<u16>()
-                .ok()
+            let text = compact(l);
+            let (label, (used, total)) = labeled_quantity(&text)?;
+            let bound = waveplate(label)
+                || label.is_empty()
+                    && lines.iter().any(|title| {
+                        title.x < l.x && (title.y - l.y).abs() < 0.04 && waveplate(&compact(title))
+                    });
+            (total == 180 && used <= total && bound).then_some(used as u16)
         });
     let first = used.next()?;
     if used.next().is_some() {
         return None;
     }
     180u16.checked_sub(first)
+}
+
+fn checked_daily_left(io: &impl Control) -> Result<u16, String> {
+    let ((a, _), (b, _)) = daily::open(io, 700, true)?;
+    daily_left(&a)
+        .filter(|n| Some(*n) == daily_left(&b))
+        .ok_or_else(|| "无法连续确认日常体力进度，停止刷取。".into())
 }
 const RECEIPTS: &[&str] = &["获得奖励", "获得物品", "领取成功"];
 fn charge(s: &str) -> bool {
@@ -424,47 +636,47 @@ fn receipt(lines: &[Line]) -> bool {
 }
 fn selected_page(lines: &[Line], page: &str) -> bool {
     !super::daily_page(lines)
-        && lines
-            .iter()
-            .any(|l| (l.y < 0.115 || (l.x >= 0.2 && l.y <= 0.21)) && compact(l) == page)
+        && lines.iter().any(|l| {
+            (l.y < 0.115 || (l.x >= 0.2 && l.y <= 0.21))
+                && guide::names(page).contains(&compact(l).as_str())
+        })
 }
 
 fn guide(io: &impl Control, page: &str) -> Result<Pair, String> {
-    let mut screen = Pair::read(io)?;
-    if screen.both(assist::play_hud) {
+    guide_from(io, page, Pair::read(io)?)
+}
+
+fn guide_from(io: &impl Control, page: &str, mut screen: Pair) -> Result<Pair, String> {
+    if screen.both(assist::play_hud) && !screen.both(|v| selected_page(v, page)) {
         io.key(0x71)?;
         io.wait(1000)?;
         screen = Pair::read(io)?;
     }
-    for _ in 0..3 {
-        if screen.has(&[page]) {
-            if screen.has(&["前往", "追踪", "挑战", "已击败", "传送", "本周", "培养进度"])
-                && screen.both(|lines| selected_page(lines, page))
-            {
-                return Ok(screen);
-            }
-            if !screen.has(&["索拉指南", "索拉指引", "周期挑战", "养成指南", "残象探寻"])
-            {
-                return Err("无法核实指南目录和已选标签。".into());
-            }
-            screen.act(io, &[page])?;
-        } else if screen.has(&[
-            "索拉指南",
-            "活跃度",
-            "周期挑战",
-            "残象探寻",
-            "强敌讨伐",
-            "养成指南",
-        ]) {
-            let labels: &[&str] = match page {
-                "周常乐园" | "周本挑战" => &["周期挑战", "每周挑战"],
-                "培养目标" => &["养成指南", "培养指南"],
-                _ => &["残象探寻", "资源获取", "周期挑战"],
-            };
-            screen.act(io, labels)?;
-        } else {
-            return Err(format!("未识别到指南或{page}页。"));
+    let mut clicked = Vec::new();
+    for _ in 0..4 {
+        if screen.both(|lines| selected_page(lines, page))
+            && screen.has(&[
+                "前往",
+                "追踪",
+                "挑战",
+                "已击败",
+                "传送",
+                "本周",
+                "每周",
+                "培养进度",
+                "开始游戏",
+                "进入乐园",
+            ])
+        {
+            return Ok(screen);
         }
+        let point =
+            guide::tab(&screen, page).ok_or_else(|| format!("未连续确认指南目录或{page}标签。"))?;
+        if clicked.iter().any(|&before| same(before, point)) {
+            return Err(format!("指南标签操作后没有打开{page}页。"));
+        }
+        clicked.push(point);
+        press(io, point)?;
         screen = Pair::read(io)?;
     }
     if screen.both(|v| selected_page(v, page)) {
@@ -474,107 +686,94 @@ fn guide(io: &impl Control, page: &str) -> Result<Pair, String> {
     }
 }
 
-// A row index refers to the displayed list, not an arbitrary fixed screen coordinate.
 impl Plan<'_> {
-    fn row_point(&self, lines: &[Line]) -> Option<Point> {
-        let mut buttons: Vec<_> = lines
-            .iter()
-            .filter(|l| {
-                l.x > 0.62
-                    && (0.17..0.95).contains(&l.y)
-                    && matches!(
-                        compact(l).as_str(),
-                        "前往" | "传送" | "挑战" | "前往挑战" | "追踪"
-                    )
-            })
-            .collect();
-        buttons.sort_by(|a, b| a.y.total_cmp(&b.y));
-        if buttons.windows(2).any(|p| p[1].y - p[0].y < 0.045) {
-            return None;
-        }
-        let mut row = *buttons.get(usize::from(self.row) - 1)?;
-        if let Some(target) = self.selection {
-            let (_, y) = one(lines, |l| compact(l) == target)?;
-            if matches!(self.page, "讨伐强敌" | "周本挑战") {
-                if (row.y - y).abs() > 0.05 {
-                    return None;
-                }
-            } else {
-                let mut matches = buttons.into_iter().filter(|l| (l.y - y).abs() < 0.05);
-                row = matches.next()?;
-                if matches.next().is_some() {
-                    return None;
-                }
-            }
-        }
-        Some((row.x, row.y))
+    fn focus(&self, io: &impl Control) -> Result<Option<String>, String> {
+        self.focus_target(io, None)
     }
 
-    fn focus(&self, io: &impl Control) -> Result<Option<String>, String> {
+    fn focus_target(
+        &self,
+        io: &impl Control,
+        expected: Option<&str>,
+    ) -> Result<Option<String>, String> {
         if self.page == "当前位置" {
             let screen = Pair::read(io)?;
-            if !screen.has(&[self.selection.ok_or("需要首领名")?]) || !screen.both(assist::play_hud)
-            {
+            let name = self.selection.ok_or("需要首领名")?;
+            if !screen.both(|v| target_in_view(v, name)) || !screen.both(assist::play_hud) {
                 return Err("无法确认当前位置和所选首领。".into());
             }
             return Ok(self.selection.map(str::to_owned));
         }
         let screen = guide(io, self.page)?;
-        if self.page == "培养目标" {
-            let deficit = |lines: &[Line]| {
-                let (_, y) = one(lines, |l| Some(compact(l).as_str()) == self.selection)?;
-                let counts: Vec<_> = lines
-                    .iter()
-                    .filter(|l| (l.y - y).abs() < 0.065)
-                    .filter_map(|l| quantity(&compact(l)))
-                    .collect();
-                if counts.is_empty() {
-                    return None;
+        if self.page == "梦魇巢穴"
+            && self
+                .selection
+                .is_some_and(|name| screen.both(|v| completed_nest_row(v, name)))
+        {
+            return Ok(None);
+        }
+        let ordinal = (expected.is_none()
+            && (self.selection.is_none() || BOSS_GUIDES.contains(&self.page)))
+        .then_some(usize::from(self.row));
+        let mut search =
+            guide::find_row(io, screen, self.page, expected.or(self.selection), ordinal)?;
+        if self.page == "梦魇巢穴" {
+            search = match search {
+                guide::Search::Missing(screen) => {
+                    let name = self.selection.ok_or("需要巢穴名称。")?;
+                    if screen.both(|v| completed_nest_row(v, name)) {
+                        return Ok(None);
+                    }
+                    if let Some((page, point)) = guide::other_nest_tab(&screen) {
+                        press(io, point)?;
+                        let screen = Pair::read(io)?;
+                        if screen.both(|v| selected_page(v, page) && completed_nest_row(v, name)) {
+                            return Ok(None);
+                        }
+                        guide::find_row(io, screen, page, self.selection, None)?
+                    } else {
+                        guide::Search::Missing(screen)
+                    }
                 }
-                Some(counts.iter().any(|(have, need)| have < need))
+                found => found,
             };
-            let a = deficit(&screen.0).ok_or("培养目标数量不明确")?;
-            if Some(a) != deficit(&screen.1) {
-                return Err("培养目标数量发生变化".into());
+        }
+        let guide::Search::Found(screen, row) = search else {
+            return Err("未在已核实的指南列表内定位所选名称或序号。".into());
+        };
+        if self.page == "培养目标" {
+            let counts = material_counts(&screen.0, &row.name, row.point)
+                .ok_or("培养目标的材料数量不明确。")?;
+            if material_counts(&screen.1, &row.name, row.point).as_ref() != Some(&counts) {
+                return Err("两帧培养目标的材料明细不一致。".into());
             }
-            if !a || screen.has(&["本周剩余可收取次数0/", "本周剩余可收取次数：0/"])
+            if counts
+                .iter()
+                .filter(|(label, _, _)| !label.contains("次数"))
+                .all(|(_, have, need)| have >= need)
+                || counts.iter().any(|(label, count, _)| {
+                    label.contains("剩余") && label.contains("次数") && *count == 0
+                })
+                || screen.has(&["本周剩余可收取次数0/", "本周剩余可收取次数：0/"])
             {
                 return Ok(None);
             }
         }
-        let p = screen
-            .target(|l| self.row_point(l))
-            .ok_or("未连续确认指南目标和同一行入口。请检查名称和可见列表序号。")?;
-        // Carry the selected row into the separate challenge screen. Never pay on list position alone.
-        let target = if let Some(name) = self.selection {
-            name.to_owned()
-        } else {
-            let title = |v: &[Line]| {
-                let mut labels = v
-                    .iter()
-                    .filter(|l| (0.22..0.65).contains(&l.x) && (l.y - p.1).abs() < 0.04);
-                let label = compact(labels.next()?);
-                (labels.next().is_none() && label.chars().count() >= 2).then_some(label)
-            };
-            title(&screen.0)
-                .filter(|name| Some(name.clone()) == title(&screen.1))
-                .ok_or("未核实所选行对应的关卡名称。")?
-        };
-        press(io, p)?;
-        Ok(Some(target))
+        // Keep the selected name for checking the destination and its separate reward screen.
+        press(io, row.point)?;
+        Ok(Some(row.name))
     }
 
     fn run(&self, io: &impl Control) -> Result<String, String> {
         let mut spent = 0;
         let mut done = 0;
+        let mut echoes = 0;
         let mut runs = self.runs;
         let mut remaining_daily = None;
+        let mut last_round: Option<Pair> = None;
         let minimum = self.cost.unwrap_or(40);
         if self.only_daily {
-            let ((a, _), (b, _)) = daily::open(io, 700, true)?;
-            let left = daily_left(&a)
-                .filter(|n| Some(*n) == daily_left(&b))
-                .ok_or("无法连续确认日常体力进度，停止刷取。")?;
+            let left = checked_daily_left(io)?;
             if left == 0 {
                 return Ok("今日活跃度或波片任务已达标，跳过刷取。".into());
             }
@@ -593,23 +792,63 @@ impl Plan<'_> {
             let stopped = |reason: String| {
                 format!("已核实 {done} 轮，已消耗 {spent} 波片。第 {wave} 轮停止，{reason}")
             };
-            if wave > 1 && !self.restart(io, &target).map_err(stopped)? {
-                break;
+            if let Some(settled) = last_round.take() {
+                if self.only_daily {
+                    if !settled.both(no_charge) {
+                        return Err(stopped("无法核实安全离场，日常进度待复核。".into()));
+                    }
+                    if settled.button(EXIT).is_some() {
+                        settled.act(io, EXIT).map_err(stopped)?;
+                    }
+                    if checked_daily_left(io).map_err(stopped)? == 0 {
+                        break;
+                    }
+                    if self
+                        .focus_target(io, Some(&target))
+                        .map_err(stopped)?
+                        .is_none()
+                    {
+                        break;
+                    }
+                } else if !self.restart(io, &target).map_err(stopped)? {
+                    break;
+                }
             }
             io.progress(&format!(
                 "{} · 第 {wave}/{runs} 轮 · 已核实消耗 {spent} 波片",
                 self.page
             ));
-            let used = self
-                .challenge(io, self.budget - spent, &target)
+            let round = self
+                .play_round(io, self.budget - spent, &target)
                 .map_err(stopped)?;
-            spent += used;
+            spent += round.used;
+            echoes += u32::from(round.echoes);
             done += 1;
+            last_round = Some(round.final_screen);
         }
-        Ok(format!(
-            "已核实 {done} 轮，消耗 {spent}/{} 结晶波片",
-            self.budget
-        ))
+        let mut report = format!("已核实 {done} 轮，消耗 {spent}/{} 结晶波片", self.budget);
+        if self.absorb {
+            report.push_str(&format!("，吸收 {echoes} 次声骸"));
+        }
+        Ok(report)
+    }
+
+    fn play_round(&self, io: &impl Control, remaining: u16, target: &str) -> Result<Round, String> {
+        let mut recoveries = 0;
+        loop {
+            match self.challenge(io, remaining, target, recoveries < 2)? {
+                Encounter::Verified(result) => return Ok(result),
+                Encounter::Recover => {
+                    recoveries += 1;
+                    io.progress(&format!(
+                        "「{target}」挑战失败，已离开并准备第 {recoveries} 次恢复。"
+                    ));
+                    if self.focus_target(io, Some(target))?.as_deref() != Some(target) {
+                        return Err("无法重新确认原挑战目标。".into());
+                    }
+                }
+            }
+        }
     }
 
     fn restart(&self, io: &impl Control, target: &str) -> Result<bool, String> {
@@ -618,32 +857,43 @@ impl Plan<'_> {
             return self.focus(io).map(|name| name.as_deref() == Some(target));
         }
         let p = Pair::read(io)?;
-        if !p.both(|v| v.iter().all(|l| !charge(&compact(l))))
-            || !p.both(|v| {
-                receipt(v)
-                    || one(v, |l| {
-                        matches!(compact(l).as_str(), "挑战成功" | "挑战完成")
-                    })
-                    .is_some()
-            })
-        {
+        if !p.both(no_charge) {
             return Err("不能核实再次挑战条件。".into());
         }
-        if self.page == "培养目标" {
-            if p.has(&["退出挑战"]) {
-                p.act(io, &["退出挑战"])?;
-            }
-            return match self.focus(io)? {
-                Some(name) if name == target => Ok(true),
-                Some(_) => Err("培养目标已变化。".into()),
-                None => Ok(false),
-            };
+        let result = p.both(|v| receipt(v) || exact(v, SUCCESS) || self.absorb && echo_receipt(v));
+        if !result && !p.both(assist::play_hud) {
+            return Err("不能核实再次挑战的结算或大世界状态。".into());
         }
-        p.act(io, &["再次挑战", "重新挑战"])?;
-        Ok(true)
+        if self.page != "培养目标" && result && p.button(&["再次挑战", "重新挑战"]).is_some()
+        {
+            p.act(io, &["再次挑战", "重新挑战"])?;
+            return Ok(true);
+        }
+        if result && p.button(EXIT).is_some() {
+            p.act(io, EXIT)?;
+        } else if !p.both(assist::play_hud) {
+            return Err("未确认原挑战的再战或退出入口。".into());
+        }
+        if self.cost == Some(0) && p.both(|v| target_in_view(v, target)) {
+            // A world boss can respawn in place without reopening the guide.
+            if self.page == "讨伐强敌" && p.both(assist::play_hud) {
+                return Ok(true);
+            }
+        }
+        match self.focus_target(io, Some(target))? {
+            Some(name) if name == target => Ok(true),
+            Some(_) => Err("指南返回后原目标已变化。".into()),
+            None => Ok(false),
+        }
     }
 
-    fn challenge(&self, io: &impl Control, remaining: u16, target: &str) -> Result<u16, String> {
+    fn challenge(
+        &self,
+        io: &impl Control,
+        remaining: u16,
+        target: &str,
+        can_recover: bool,
+    ) -> Result<Encounter, String> {
         let start = Instant::now();
         let mut previous = String::new();
         let mut turns = 0;
@@ -651,28 +901,38 @@ impl Plan<'_> {
         let mut fought = false;
         let mut level_ok = self.level == 0;
         let mut completed = false;
+        let mut echoes = 0;
         let mut confirmed_target = self.page == "当前位置";
         while start.elapsed() < Duration::from_secs(300) {
-            let p = Pair::read(io)?;
-            if p.both(|v| !selected_page(v, self.page) && v.iter().any(|l| compact(l) == target)) {
+            let p = Pair::read_encounter(io)?;
+            if p.both(|v| !selected_page(v, self.page) && target_in_view(v, target)) {
                 confirmed_target = true;
             }
-            if p.both(|v| {
-                v.iter().any(|l| {
-                    matches!(
-                        compact(l).as_str(),
-                        "挑战成功" | "挑战完成" | "挑战达成" | "挑战胜利" | "击败成功"
-                    )
-                })
-            }) && fought
-            {
+            if p.failed()? {
+                if !can_recover
+                    || !confirmed_target
+                    || !fought
+                    || completed
+                    || echoes > 0
+                    || !p.both(no_charge)
+                {
+                    return Err(format!("挑战失败，已吸收 {echoes} 次，无法安全恢复该轮。"));
+                }
+                p.act(io, EXIT)?;
+                return Ok(Encounter::Recover);
+            }
+            if p.both(|v| exact(v, SUCCESS)) && fought {
                 completed = true;
-                if self.cost == Some(0) && !self.absorb {
-                    return Ok(0);
+                if self.cost == Some(0) && !self.absorb && p.both(no_charge) {
+                    return Ok(Encounter::Verified(Round {
+                        used: 0,
+                        echoes,
+                        final_screen: p,
+                    }));
                 }
             }
             if completed && self.cost != Some(0) {
-                if !p.both(|v| v.iter().all(|l| !charge(&compact(l)))) {
+                if !p.both(no_charge) {
                     if !confirmed_target {
                         return Err("未核实目标名称，拒绝领取。".into());
                     }
@@ -685,21 +945,13 @@ impl Plan<'_> {
                     if !result.both(receipt) {
                         return Err("领取后结算不明，不重复领取。".into());
                     }
-                    return Ok(amount);
+                    return Ok(Encounter::Verified(Round {
+                        used: amount,
+                        echoes,
+                        final_screen: result,
+                    }));
                 }
-                if p.both(assist::play_hud)
-                    && p.target(|v| {
-                        let pt = one(v, |l| compact(l).starts_with('F'))?;
-                        v.iter()
-                            .any(|l| {
-                                (l.x, l.y) == pt
-                                    && (0.45..0.8).contains(&l.x)
-                                    && matches!(compact(l).as_str(), "F领取奖励" | "F：领取奖励")
-                            })
-                            .then_some(pt)
-                    })
-                    .is_some()
-                {
+                if p.target(|v| f_prompt(v, &["领取奖励"])).is_some() {
                     if previous == "settle" {
                         return Err("结算入口未响应，不重试。".into());
                     }
@@ -712,42 +964,47 @@ impl Plan<'_> {
                     return Err("未看到明确波片费用，停止领取。".into());
                 }
             }
-            if !p.both(|v| v.iter().all(|l| !charge(&compact(l)))) {
+            if !p.both(no_charge) {
                 return Err("发现未授权的消耗提示。".into());
             }
-            if self.absorb
-                && fought
-                && p.both(assist::play_hud)
-                && p.both(|v| {
-                    if v.iter().any(|l| charge(&compact(l)))
-                        || v.iter().filter(|l| compact(l).starts_with('F')).count() != 1
-                    {
-                        return false;
-                    }
-                    one(v, |l| {
-                        matches!(compact(l).as_str(), "F吸收" | "F：吸收")
-                            && (0.45..0.8).contains(&l.x)
-                    })
-                    .is_some()
-                })
-            {
+            let can_absorb = p.target(|v| f_prompt(v, &["吸收", "吸收声骸"])).is_some();
+            let previous_receipt = echo_receipt(&p.0) || echo_receipt(&p.1);
+            if self.absorb && fought && can_absorb && !previous_receipt {
                 io.key(b'F'.into())?;
                 io.wait(1200)?;
                 let receipt = Pair::read(io)?;
-                if !receipt.both(|v| {
-                    v.iter().any(|l| {
-                        matches!(
-                            compact(l).as_str(),
-                            "获得声骸" | "声骸吸收成功" | "已获得声骸"
-                        )
-                    })
-                }) {
+                if !receipt.both(no_charge) || !receipt.both(echo_receipt) {
                     return Err("吸收结果不明确，不重试。".into());
                 }
-                return Ok(0);
+                echoes += 1;
+                if !self.clear_nest {
+                    return Ok(Encounter::Verified(Round {
+                        used: 0,
+                        echoes,
+                        final_screen: receipt,
+                    }));
+                }
+                idle = 0;
+                continue;
+            }
+            if self.clear_nest
+                && confirmed_target
+                && fought
+                && !can_absorb
+                && p.both(|v| v.iter().any(nest_clear_status))
+            {
+                return Ok(Encounter::Verified(Round {
+                    used: 0,
+                    echoes,
+                    final_screen: p,
+                }));
             }
             if confirmed_target
                 && level_ok
+                && (!completed || self.clear_nest)
+                && (!matches!(self.page, "当前位置" | "讨伐强敌" | "特殊梦魇" | "特异梦魇")
+                    || fought
+                    || p.both(|v| target_in_view(v, target)))
                 && assist::combat_step(io, &p.0, &p.1, turns, true, self.liberation)?
             {
                 turns += 1;
@@ -757,6 +1014,13 @@ impl Plan<'_> {
                 continue;
             }
             let action = if !fought
+                && confirmed_target
+                && previous == "快速旅行"
+                && p.has(&["确认传送至", "是否传送", "是否前往"])
+                && p.button(&["确认传送", "确认"]).is_some()
+            {
+                Some(vec!["确认传送", "确认"])
+            } else if !fought
                 && confirmed_target
                 && p.has(&["传送信标", "快速旅行", "传送至", "地图"])
                 && p.button(&["快速旅行", "传送"]).is_some()
@@ -779,6 +1043,21 @@ impl Plan<'_> {
                 && p.button(&["单人挑战", "开始挑战", "开启挑战"]).is_some()
             {
                 Some(vec!["单人挑战", "开始挑战", "开启挑战"])
+            } else if !fought
+                && confirmed_target
+                && level_ok
+                && p.both(|v| target_in_view(v, target))
+                && p.target(|v| f_prompt(v, &["进入巢穴", "开启挑战", "开始挑战"]))
+                    .is_some()
+            {
+                if previous == "场地入口" {
+                    return Err("场地入口未响应，已停止。".into());
+                }
+                io.key(b'F'.into())?;
+                io.wait(1000)?;
+                previous = "场地入口".into();
+                idle = 0;
+                continue;
             } else {
                 None
             };
@@ -792,90 +1071,17 @@ impl Plan<'_> {
             } else {
                 idle += 1;
                 if idle >= 12 {
-                    return Err("没有识别到可操作的传送、战斗或结算界面。".into());
+                    return Err(format!(
+                        "没有识别到可操作的传送、战斗或结算界面，已核实吸收 {echoes} 次。"
+                    ));
                 }
                 io.wait(600)?;
             }
         }
-        Err("单轮超时，未确认结算。".into())
+        Err(format!("单轮超时，未确认结算，已核实吸收 {echoes} 次。"))
     }
 }
 
-fn garden(io: &impl Control, minutes: u64, claim: bool, blessing: &str) -> Result<String, String> {
-    let mut p = guide(io, "周常乐园")?;
-    let start = Instant::now();
-    let mut previous = String::new();
-    let mut turns = 0;
-    while start.elapsed() < Duration::from_secs(minutes * 60) {
-        if !p.both(|v| v.iter().all(|l| !charge(&compact(l)))) {
-            return Err("乐园有额外费用，已停止。".into());
-        }
-        let full = |v: &[Line]| {
-            v.iter().any(|l| {
-                matches!(
-                    compact(l).as_str(),
-                    "6000/6000" | "本周积分6000/6000" | "每周积分6000/6000"
-                ) || l.x < 0.29 && l.y > 0.79 && compact(l) == "6000"
-            })
-        };
-        if p.both(full) && p.has(&["乐园", "本周积分", "每周积分"]) {
-            if !claim || p.has(&["已领取", "全部领取完毕"]) {
-                return Ok("周常乐园积分已满。".into());
-            }
-            p.act(io, &["领取每周奖励", "一键领取"])?;
-            if !Pair::read(io)?.both(|v| receipt(v) || one(v, |l| compact(l) == "已领取").is_some())
-            {
-                return Err("周常奖励状态不明，不会重试。".into());
-            }
-            return Ok("周常乐园积分已满，奖励已领取。".into());
-        }
-        if assist::combat_step(io, &p.0, &p.1, turns, true, false)? {
-            turns += 1;
-            previous.clear();
-        } else if p.has(&["乐园", "选择祝福", "本周积分", "每周积分"]) {
-            let (key, point) = if p.has(&["选择祝福"]) {
-                (
-                    "选择祝福",
-                    p.target(|v| {
-                        let mut cards: Vec<_> = v
-                            .iter()
-                            .filter(|l| {
-                                l.y > 0.22
-                                    && l.y < 0.78
-                                    && compact(l).contains("祝福")
-                                    && (blessing == "第一项" || compact(l).contains(blessing))
-                            })
-                            .collect();
-                        cards.sort_by(|a, b| a.x.total_cmp(&b.x));
-                        cards.first().map(|l| (l.x, l.y))
-                    }),
-                )
-            } else {
-                let labels = [
-                    "开始游戏",
-                    "进入乐园",
-                    "确认祝福",
-                    "再来一次",
-                    "继续挑战",
-                    "返回主页",
-                ];
-                labels
-                    .iter()
-                    .find_map(|name| p.button(&[name]).map(|b| (*name, Some(b))))
-                    .ok_or("未确认乐园可操作项。")?
-            };
-            if previous == key {
-                return Err("乐园操作后页面未变化。".into());
-            }
-            previous = key.into();
-            press(io, point.ok_or("未确认所选祝福。")?)?;
-        } else {
-            return Err("无法确认乐园状态。".into());
-        }
-        p = Pair::read(io)?;
-    }
-    Err("达到乐园时长上限，未确认周积分已满。".into())
-}
 #[cfg(test)]
 mod tests {
     use super::super::{
@@ -968,6 +1174,115 @@ mod tests {
     }
 
     #[test]
+    fn retries_a_confirmed_failure_before_any_spend() {
+        let task = Farm::Simulation {
+            material: "贝币".into(),
+            runs: 1,
+            waveplate_limit: 40,
+            until_daily: false,
+        };
+        let io = Screens::default();
+        setup_simulation(&io, 40);
+        io.frames.borrow_mut().truncate(6);
+        io.twice(
+            vec![line("挑战失败", 0.5, 0.2), line("退出挑战", 0.5, 0.8)],
+            false,
+        );
+        setup_simulation(&io, 40);
+        io.twice(vec![line("获得奖励", 0.5, 0.15)], false);
+        assert!(task.run(&io).unwrap().contains("已核实 1 轮，消耗 40/40"));
+        let actions = io.actions.borrow();
+        assert_eq!(actions.iter().filter(|a| *a == "click 0.5 0.8").count(), 1);
+        assert_eq!(actions.iter().filter(|a| *a == "click 0.64 0.7").count(), 1);
+    }
+
+    fn boss_hud(name: &str, extra: Option<Line>) -> Vec<Line> {
+        let mut lines = vec![
+            line("UID", 0.9, 0.97),
+            line("12000/12000", 0.5, 0.94),
+            line(name, 0.49, 0.08),
+        ];
+        lines.extend(extra);
+        lines
+    }
+
+    #[test]
+    fn world_boss_verifies_each_respawn_and_echo_receipt() {
+        let name = "目标首领";
+        let task = Farm::Boss {
+            boss: name.into(),
+            travel_mode: "当前位置".into(),
+            guide_index: 1,
+            boss_level: 0,
+            runs: 2,
+            respawn_seconds: 10,
+            pick_up_echoes: true,
+            use_liberation: false,
+        };
+        let io = Screens::default();
+        for _ in 0..2 {
+            io.twice(boss_hud("Lv.90 目标首领", None), false);
+            io.twice(boss_hud("Lv.90 目标首领", None), false);
+            io.twice(boss_hud(name, Some(line("F：吸收", 0.62, 0.5))), false);
+            io.twice(boss_hud(name, Some(line("获得声骸", 0.2, 0.45))), false);
+        }
+        let report = task.run(&io).unwrap();
+        assert!(report.contains("已核实 2 轮"));
+        assert!(report.contains("吸收 2 次声骸"));
+        assert_eq!(
+            *io.actions.borrow(),
+            ["click 0.5 0.5", "key 70", "click 0.5 0.5", "key 70"]
+        );
+    }
+
+    #[test]
+    fn nest_checks_multiple_receipts_and_completion() {
+        let task = Farm::NightmareNest {
+            nest_names: "石径巢穴".into(),
+            first_echo_only: false,
+            use_liberation: false,
+        };
+        let io = Screens::default();
+        io.twice(
+            vec![
+                line("梦魇巢穴", 0.31, 0.13),
+                line("石径巢穴", 0.46, 0.60),
+                line("前往", 0.9, 0.60),
+            ],
+            false,
+        );
+        io.twice(
+            boss_hud("石径巢穴", Some(line("F：进入巢穴", 0.63, 0.5))),
+            false,
+        );
+        for _ in 0..2 {
+            io.twice(boss_hud("Lv.90 巢穴残象", None), false);
+            io.twice(
+                boss_hud("石径巢穴", Some(line("F：吸收", 0.62, 0.5))),
+                false,
+            );
+            io.twice(
+                boss_hud("石径巢穴", Some(line("获得声骸", 0.2, 0.45))),
+                false,
+            );
+        }
+        io.twice(
+            boss_hud("石径巢穴", Some(line("巢穴已清理", 0.4, 0.42))),
+            false,
+        );
+        let report = task.run(&io).unwrap();
+        assert!(report.contains("已核实 1 处巢穴、吸收 2 次"));
+        assert_eq!(
+            io.actions
+                .borrow()
+                .iter()
+                .filter(|a| *a == "key 70")
+                .count(),
+            3
+        );
+    }
+
+    #[test]
     fn conflicting_costs_stale_results_and_wrong_target_are_never_accepted() {
         let task = Farm::Simulation {
             material: "贝币".into(),
@@ -1035,6 +1350,61 @@ mod tests {
     }
 
     #[test]
+    fn garden_selects_blessing_progresses_a_day_and_verifies_weekly_claim() {
+        let io = Screens::default();
+        for screen in [
+            vec![
+                line("幻梦游园", 0.2, 0.12),
+                line("本周积分5600/6000", 0.2, 0.81),
+                line("开始游戏", 0.72, 0.9),
+            ],
+            vec![
+                line("选择祝福", 0.5, 0.18),
+                line("金色祝福", 0.3, 0.45),
+                line("紫色祝福", 0.6, 0.45),
+            ],
+            vec![line("选择祝福", 0.5, 0.18), line("确认祝福", 0.75, 0.84)],
+            vec![
+                line("第1天", 0.2, 0.10),
+                line("乐园券", 0.32, 0.1),
+                line("下一天", 0.82, 0.85),
+            ],
+            vec![
+                line("挑战失败", 0.5, 0.2),
+                line("本周积分5700/6000", 0.2, 0.81),
+                line("再来一次", 0.75, 0.8),
+                line("返回主页", 0.25, 0.8),
+            ],
+            vec![
+                line("游园结算", 0.5, 0.16),
+                line("本周积分6000/6000", 0.2, 0.81),
+                line("返回主页", 0.25, 0.8),
+            ],
+            vec![
+                line("幻梦游园", 0.2, 0.12),
+                line("本周积分6000/6000", 0.2, 0.81),
+                line("领取每周奖励", 0.51, 0.86),
+            ],
+            vec![line("全部领取完毕", 0.5, 0.4)],
+        ] {
+            io.twice(screen, false);
+        }
+        assert!(garden(&io, 2, true, "金色").unwrap().contains("奖励已领取"));
+        assert_eq!(
+            *io.actions.borrow(),
+            [
+                "click 0.72 0.9",
+                "click 0.3 0.45",
+                "click 0.75 0.84",
+                "click 0.82 0.85",
+                "click 0.75 0.8",
+                "click 0.25 0.8",
+                "click 0.51 0.86"
+            ]
+        );
+    }
+
+    #[test]
     fn cultivation_no_deficit_or_ambiguous_button() {
         let io = Screens::default();
         io.twice(
@@ -1069,5 +1439,140 @@ mod tests {
         };
         assert!(task.run(&io).is_err());
         assert!(io.actions.borrow().is_empty());
+    }
+
+    fn cultivation_frame(material: &str, extra: Vec<Line>) -> Vec<Line> {
+        let mut frame = vec![
+            line("培养目标", 0.12, 0.06),
+            line(material, 0.31, 0.31),
+            line("前往", 0.91, 0.31),
+        ];
+        frame.extend(extra);
+        frame
+    }
+
+    #[test]
+    fn cultivation_does_not_treat_remaining_runs_as_a_material_shortage() {
+        let task = Farm::Cultivation {
+            category: "技能升级材料".into(),
+            runs: 3,
+            waveplate_limit: 120,
+            until_daily: false,
+        };
+        let io = Screens::default();
+        io.twice(
+            cultivation_frame(
+                "技能升级材料",
+                vec![
+                    line("材料", 0.42, 0.31),
+                    line("10/10", 0.53, 0.31),
+                    line("剩余次数", 0.65, 0.31),
+                    line("1/3", 0.76, 0.31),
+                ],
+            ),
+            false,
+        );
+        assert!(task.run(&io).unwrap().contains("已满"));
+        assert!(io.actions.borrow().is_empty());
+        io.twice(
+            cultivation_frame(
+                "技能升级材料",
+                vec![line("10/10", 0.53, 0.31), line("1/3", 0.76, 0.31)],
+            ),
+            false,
+        );
+        assert!(task.run(&io).unwrap_err().contains("材料数量不明确"));
+        assert!(io.actions.borrow().is_empty());
+        io.twice(
+            cultivation_frame("技能升级材料", vec![line("1/3", 0.76, 0.31)]),
+            false,
+        );
+        assert!(task.run(&io).unwrap_err().contains("材料数量不明确"));
+        assert!(io.actions.borrow().is_empty());
+    }
+
+    #[test]
+    fn cultivation_compares_material_counts_even_if_both_frames_show_a_deficit() {
+        let task = Farm::Cultivation {
+            category: "技能升级材料".into(),
+            runs: 3,
+            waveplate_limit: 120,
+            until_daily: false,
+        };
+        let io = Screens::default();
+        io.frames.borrow_mut().push_back((
+            cultivation_frame("技能升级材料", vec![line("材料7/10", 0.53, 0.31)]),
+            [false; 5],
+        ));
+        io.frames.borrow_mut().push_back((
+            cultivation_frame("技能升级材料", vec![line("材料8/10", 0.53, 0.31)]),
+            [false; 5],
+        ));
+        assert!(task.run(&io).unwrap_err().contains("材料明细不一致"));
+        assert!(io.actions.borrow().is_empty());
+    }
+
+    fn pending_daily(io: &Screens) {
+        let mut frame = live_layout();
+        frame[6].text = "90".into();
+        frame.push(line("消耗结晶波片0/180", 0.51, 0.51));
+        io.twice(frame, true);
+    }
+
+    #[test]
+    fn until_daily_rechecks_completion_before_another_paid_round() {
+        let io = Screens::default();
+        let task = Farm::Simulation {
+            material: "贝币".into(),
+            runs: 3,
+            waveplate_limit: 120,
+            until_daily: true,
+        };
+        pending_daily(&io);
+        setup_simulation(&io, 40);
+        io.twice(vec![line("获得奖励", 0.5, 0.15)], false);
+        io.twice(live_layout(), true);
+        assert!(task.run(&io).unwrap().contains("已核实 1 轮，消耗 40/120"));
+        assert_eq!(
+            io.actions
+                .borrow()
+                .iter()
+                .filter(|action| *action == "click 0.64 0.7")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn until_daily_rechecks_completion_before_another_free_echo_round() {
+        let io = Screens::default();
+        let name = "声骸套装梦魇巢穴";
+        let task = Farm::Cultivation {
+            category: name.into(),
+            runs: 3,
+            waveplate_limit: 0,
+            until_daily: true,
+        };
+        pending_daily(&io);
+        io.twice(
+            cultivation_frame(name, vec![line("材料0/1", 0.57, 0.31)]),
+            false,
+        );
+        io.twice(boss_hud("Lv.90 残象", Some(line(name, 0.2, 0.2))), false);
+        io.twice(boss_hud(name, Some(line("F：吸收", 0.62, 0.5))), false);
+        io.twice(boss_hud(name, Some(line("获得声骸", 0.2, 0.45))), false);
+        io.twice(live_layout(), true);
+        assert!(task
+            .run(&io)
+            .unwrap()
+            .contains("已核实 1 轮，消耗 0/0 结晶波片，吸收 1 次"));
+        assert_eq!(
+            io.actions
+                .borrow()
+                .iter()
+                .filter(|action| *action == "key 70")
+                .count(),
+            1
+        );
     }
 }

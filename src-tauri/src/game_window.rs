@@ -1,3 +1,5 @@
+mod input_access;
+
 use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
@@ -49,18 +51,34 @@ const GAME_DIRECTORY: &str = "Wuthering Waves Game";
 const LAUNCHER: &str = "Wuthering Waves.exe";
 const CLIENT: &str = "Client-Win64-Shipping.exe";
 const CLIENT_PATH: &str = r"Client\Binaries\Win64\Client-Win64-Shipping.exe";
+const ZENLESS: &str = "ZenlessZoneZero.exe";
+const ZENLESS_PUBLISHER: &str = "miHoYo Co.,Ltd.";
 const PUBLISHER: &str = "广州库洛科技有限公司";
 const DRIVE_REMOVABLE: u32 = 2;
 const DRIVE_FIXED: u32 = 3;
 
 pub fn discover() -> String {
-    let mut candidates = registry_candidates();
+    discover_client(registry_candidates(), GAME_DIRECTORY, LAUNCHER, verify)
+}
+
+pub fn discover_zenless() -> String {
+    discover_client(Vec::new(), "ZenlessZoneZero Game", ZENLESS, |path| {
+        zenless_client(path).map(|_| ())
+    })
+}
+
+fn discover_client(
+    mut candidates: Vec<PathBuf>,
+    directory: &str,
+    name: &str,
+    validate: fn(&str) -> Result<(), String>,
+) -> String {
     let drives = unsafe { GetLogicalDrives() };
     for index in 0..26 {
         if drives & (1 << index) != 0 {
             let disk = b'A' + index;
             if drive_type(disk) == DRIVE_FIXED {
-                candidates.push(drive_root(disk).join(GAME_DIRECTORY).join(LAUNCHER));
+                candidates.push(drive_root(disk).join(directory).join(name));
             }
         }
     }
@@ -70,7 +88,7 @@ pub fn discover() -> String {
         .into_iter()
         .filter(|path| seen.insert(path.clone()))
         .filter_map(|path| path.into_os_string().into_string().ok())
-        .find(|path| verify(path).is_ok())
+        .find(|path| validate(path).is_ok())
         .unwrap_or_default()
 }
 
@@ -161,8 +179,8 @@ impl Installation {
 
     fn trusted_files(&self) -> Result<[File; 2], String> {
         Ok([
-            trusted_file(&self.launcher, LAUNCHER)?,
-            trusted_file(&self.client, CLIENT)?,
+            trusted_file(&self.launcher, LAUNCHER, PUBLISHER)?,
+            trusted_file(&self.client, CLIENT, PUBLISHER)?,
         ])
     }
 }
@@ -211,7 +229,7 @@ fn wide_nul(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain([0]).collect()
 }
 
-fn trusted_file(path: &Path, name: &str) -> Result<File, String> {
+fn trusted_file(path: &Path, name: &str, publisher: &str) -> Result<File, String> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
@@ -243,7 +261,7 @@ fn trusted_file(path: &Path, name: &str) -> Result<File, String> {
             (&mut trust as *mut WINTRUST_DATA).cast(),
         )
     };
-    let publisher_matches = status == 0 && signer_is_kuro(trust.hWVTStateData);
+    let publisher_matches = status == 0 && signer_matches(trust.hWVTStateData, publisher);
     trust.dwStateAction = WTD_STATEACTION_CLOSE;
     unsafe {
         WinVerifyTrust(
@@ -259,12 +277,12 @@ fn trusted_file(path: &Path, name: &str) -> Result<File, String> {
         ));
     }
     if !publisher_matches {
-        return Err(format!("{name} 的签名发行商必须为{PUBLISHER}。"));
+        return Err(format!("{name} 的签名发行商必须为{publisher}。"));
     }
     Ok(file)
 }
 
-fn signer_is_kuro(state: HANDLE) -> bool {
+fn signer_matches(state: HANDLE, publisher: &str) -> bool {
     // These pointers are owned by the verified WinTrust state and expire when it is closed.
     unsafe {
         let provider = WTHelperProvDataFromStateData(state);
@@ -294,14 +312,35 @@ fn signer_is_kuro(state: HANDLE) -> bool {
             && organization[..count - 1]
                 .iter()
                 .copied()
-                .eq(PUBLISHER.encode_utf16())
+                .eq(publisher.encode_utf16())
     }
 }
 
 pub fn find(path: &str) -> Result<GameWindow, String> {
     let installation = Installation::resolve(path)?;
+    let target = find_client(&installation.client, CLIENT)?;
+    installation.trusted_files()?;
+    target.check()?;
+    Ok(target)
+}
+
+fn zenless_client(path: &str) -> Result<(PathBuf, File), String> {
+    let client = local_executable(Path::new(path), ZENLESS)?;
+    let file = trusted_file(&client, ZENLESS, ZENLESS_PUBLISHER)?;
+    Ok((client, file))
+}
+
+pub fn find_zenless(path: &str) -> Result<GameWindow, String> {
+    let (client, _signed) = zenless_client(path)?;
+    let target = find_client(&client, ZENLESS)?;
+    target.check()?;
+    Ok(target)
+}
+
+fn find_client(client: &Path, filename: &str) -> Result<GameWindow, String> {
     let mut scan = WindowScan {
-        client: &installation.client,
+        client,
+        filename,
         session: session_id(unsafe { GetCurrentProcessId() })
             .filter(|id| *id != 0)
             .ok_or("无法确认当前 Windows 交互会话。")?,
@@ -318,18 +357,17 @@ pub fn find(path: &str) -> Result<GameWindow, String> {
     .map_err(|error| format!("无法枚举当前会话的窗口：{error}"))?;
 
     if scan.matches.len() > 1 {
-        return Err("检测到多个鸣潮窗口，无法确定唯一的游戏窗口。".into());
+        return Err("检测到多个游戏窗口，无法确定唯一的游戏窗口。".into());
     }
     let target = scan
         .matches
         .pop()
-        .ok_or("未找到本次登录内已打开的鸣潮窗口。请先启动游戏并切回其他应用。")?;
-    installation.trusted_files()?;
-    target.check()?;
+        .ok_or("未找到本次登录内已打开的游戏窗口。请先启动游戏并切回其他应用。")?;
     Ok(target)
 }
 
 struct WindowScan<'a> {
+    filename: &'a str,
     client: &'a Path,
     session: u32,
     image: Vec<u16>,
@@ -374,7 +412,7 @@ impl WindowScan<'_> {
         }
         .ok()?;
         let image = PathBuf::from(OsString::from_wide(&self.image[..length as usize]));
-        if local_executable(&image, CLIENT).ok()?.as_path() != self.client {
+        if local_executable(&image, self.filename).ok()?.as_path() != self.client {
             return None;
         }
         let window = GameWindow {
@@ -426,7 +464,7 @@ impl GameWindow {
             || unsafe { WaitForSingleObject(HANDLE(self.process.as_raw_handle()), 0) }
                 != WAIT_TIMEOUT
         {
-            return Err("鸣潮窗口或所属进程已变更。".into());
+            return Err("游戏窗口或所属进程已变更。".into());
         }
         Ok(())
     }
@@ -437,19 +475,26 @@ impl GameWindow {
         let mut foreground = 0;
         unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut foreground)) };
         if foreground == 0 || foreground == self.pid {
-            return Err("鸣潮在前台或系统正在切换窗口。请切回其他应用，不要最小化游戏。".into());
+            return Err("游戏在前台或系统正在切换窗口。请切回其他应用，不要最小化游戏。".into());
         }
         if unsafe { IsIconic(hwnd) }.as_bool() {
-            return Err("请还原已最小化的鸣潮窗口。".into());
+            return Err("请还原已最小化的游戏窗口。".into());
         }
         if !unsafe { IsWindowVisible(hwnd) }.as_bool()
             || !unsafe { IsWindowEnabled(hwnd) }.as_bool()
         {
-            return Err("鸣潮窗口当前无法交互。".into());
+            return Err("游戏窗口当前无法交互。".into());
         }
         crate::vision::check_visibility(hwnd)?;
 
         self.client_size().map(|_| ())
+    }
+
+    /// Check window identity and the Windows message integrity requirement without sending input.
+    pub fn check_input_access(&self) -> Result<(), String> {
+        self.check_owner()?;
+        input_access::check(HANDLE(self.process.as_raw_handle()))?;
+        self.check()
     }
 
     pub(crate) fn client_size(&self) -> Result<(i32, i32), String> {
@@ -457,15 +502,15 @@ impl GameWindow {
         // Match the game's DPI context when validating its client aspect ratio.
         let previous = unsafe { SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd)) };
         if previous.0.is_null() {
-            return Err("无法确认鸣潮窗口的 DPI 坐标系。".into());
+            return Err("无法确认游戏窗口的 DPI 坐标系。".into());
         }
         let mut rect = RECT::default();
         let result = unsafe { GetClientRect(hwnd, &mut rect) };
         unsafe { SetThreadDpiAwarenessContext(previous) };
-        result.map_err(|error| format!("无法读取鸣潮窗口客户区：{error}"))?;
+        result.map_err(|error| format!("无法读取游戏窗口客户区：{error}"))?;
         let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
         if !supported_size(width, height) {
-            return Err(format!("鸣潮客户区需为 16:9，当前为 {width} × {height}。"));
+            return Err(format!("游戏客户区需为 16:9，当前为 {width} × {height}。"));
         }
         Ok((width, height))
     }
@@ -506,6 +551,20 @@ mod tests {
     }
 
     #[test]
+    fn zenless_requires_its_own_executable_and_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(ZENLESS);
+        fs::write(&path, b"unsigned").unwrap();
+        assert!(zenless_client(path.to_str().unwrap())
+            .unwrap_err()
+            .contains("签名校验失败"));
+        assert!(zenless_client(LAUNCHER).unwrap_err().contains(ZENLESS));
+        assert!(verify(path.to_str().unwrap())
+            .unwrap_err()
+            .contains(LAUNCHER));
+    }
+
+    #[test]
     fn rejects_unsigned_programs_under_expected_names() {
         let root = tempfile::tempdir().unwrap();
         let launcher = root.path().join(LAUNCHER);
@@ -521,7 +580,7 @@ mod tests {
     #[ignore = "requires a local Wuthering Waves installation"]
     fn discovers_and_verifies_local_installation() {
         let path = discover();
-        assert!(!path.is_empty(), "未找到签名有效的鸣潮安装");
+        assert!(!path.is_empty(), "未找到签名有效的游戏安装");
         if let Ok(expected) = std::env::var("ONEMANAGER_TEST_GAME_INSTALLATION") {
             assert_eq!(
                 fs::canonicalize(&path).unwrap(),

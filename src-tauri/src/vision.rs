@@ -173,7 +173,7 @@ pub fn read_window(hwnd: isize, detail: Option<TextRegion>) -> Result<Vec<Line>,
 /// Inspect pixels from the very frame used for OCR, before any OCR downscaling.
 pub(crate) fn read_frame<T: Send + 'static>(
     hwnd: isize,
-    detail: Option<TextRegion>,
+    detail: impl IntoIterator<Item = TextRegion> + Send + 'static,
     inspect: fn(&Image) -> T,
 ) -> Result<(Vec<Line>, T), String> {
     if hwnd == 0 {
@@ -187,12 +187,13 @@ pub(crate) fn read_frame<T: Send + 'static>(
             let engine = chinese_ocr()?;
             let image = capture::read(HWND(hwnd as *mut _))?;
             let evidence = inspect(&image);
-            let extra = detail
-                .as_ref()
-                .map(|region| region.read(&engine, &image))
-                .transpose()?;
+            let mut regions = Vec::new();
+            for region in detail {
+                let digits = region.read(&engine, &image)?;
+                regions.push((region, digits));
+            }
             let mut lines = recognize(&engine, image)?;
-            if let (Some(region), Some(extra)) = (detail, extra) {
+            for (region, extra) in regions {
                 // Keep a single source of truth for the selected region.
                 lines.retain(|l| {
                     !(region.left..region.right).contains(&l.x)

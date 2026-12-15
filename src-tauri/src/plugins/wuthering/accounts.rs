@@ -468,6 +468,8 @@ fn login(lines: &[Line], hint: &str, after_select: bool) -> Option<State> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Route {
     BackFromGuide,
+    BackFromBenefit,
+    BackFromTerminal,
     LeaveChallenge,
     OpenTerminal,
     ReturnToLogin,
@@ -545,23 +547,41 @@ fn stable_action(previous: &State, current: &State) -> Option<(Route, Option<Poi
 }
 
 fn return_path(lines: &[Line]) -> Result<State, String> {
-    if modal_buttons(lines) {
+    if modal_buttons(lines)
+        || has(
+            lines,
+            &[
+                "挑战失败",
+                "挑战进行中",
+                "尚未完成",
+                "未获得奖励",
+                "放弃挑战",
+                "是否退出",
+                "消耗波片",
+                "确认消耗",
+            ],
+        )
+    {
         return Ok(State::Restricted);
     }
-    if has(
-        lines,
-        &[
-            "挑战成功",
-            "挑战完成",
-            "挑战达成",
-            "挑战胜利",
-            "挑战结束",
-            "击败成功",
-            "领取成功",
-            "获得奖励",
-            "获得物品",
-        ],
-    ) {
+    if !play_hud(lines)
+        && select_label(
+            lines,
+            &[
+                "挑战成功",
+                "挑战完成",
+                "挑战达成",
+                "挑战胜利",
+                "击败成功",
+                "领取成功",
+                "获得奖励",
+                "获得物品",
+            ],
+            0.16..0.84,
+            0.03..0.52,
+        )
+        .is_some()
+    {
         if let Some(exit) = select_label(
             lines,
             &["退出挑战", "离开挑战", "返回大世界"],
@@ -589,6 +609,15 @@ fn return_path(lines: &[Line]) -> Result<State, String> {
     if daily_page(lines) || known_guide {
         return Ok(State::Action(Route::BackFromGuide, None));
     }
+    if super::benefits::can_close(lines) {
+        let route = if select_label(lines, &["终端", "菜单"], 0.02..0.44, 0.02..0.23).is_some()
+        {
+            Route::BackFromTerminal
+        } else {
+            Route::BackFromBenefit
+        };
+        return Ok(State::Action(route, None));
+    }
     if play_hud(lines) {
         if !no_unknown_center(lines, |_| false) {
             return Ok(State::Restricted);
@@ -601,17 +630,30 @@ fn return_path(lines: &[Line]) -> Result<State, String> {
 }
 
 fn return_to_world(io: &impl Control, suffix: &str, seconds: u64) -> Result<(), String> {
+    restore_world(io, Some(suffix), seconds)
+}
+
+pub(super) fn restore_world(
+    io: &impl Control,
+    suffix: Option<&str>,
+    seconds: u64,
+) -> Result<(), String> {
     let started = Instant::now();
     let limit = Duration::from_secs(seconds);
     let interval = Duration::from_millis(INTERVAL_MS);
     let mut previous = State::Waiting;
     let mut left_challenge = false;
     let mut closed_guide = false;
+    let mut closed_benefit = false;
+    let mut closed_terminal = false;
     for _ in 0..=seconds * 1000 / INTERVAL_MS {
         if started.elapsed() >= limit {
             break;
         }
         let lines = io.read(false)?;
+        if restricted(&lines) {
+            return Err("返回大世界时遇到登录、更新或交易提示，已停止".into());
+        }
         let current = return_path(&lines)?;
         if matches!(current, State::Restricted) {
             return Err("返回大世界时遇到未核对的提示，已暂停后续任务".into());
@@ -620,7 +662,7 @@ fn return_to_world(io: &impl Control, suffix: &str, seconds: u64) -> Result<(), 
             break;
         }
         if let State::World(value) = &current {
-            if value != suffix {
+            if suffix.is_some_and(|expected| value != expected) {
                 return Err("返回大世界时核对到不同的 UID 尾号".into());
             }
             if matches!(&previous, State::World(old) if old == value) {
@@ -635,6 +677,14 @@ fn return_to_world(io: &impl Control, suffix: &str, seconds: u64) -> Result<(), 
             Some((Route::BackFromGuide, None)) if !closed_guide => {
                 io.key(0x1b)?;
                 closed_guide = true;
+            }
+            Some((Route::BackFromBenefit, None)) if !closed_benefit => {
+                io.key(0x1b)?;
+                closed_benefit = true;
+            }
+            Some((Route::BackFromTerminal, None)) if !closed_terminal => {
+                io.key(0x1b)?;
+                closed_terminal = true;
             }
             _ => {}
         }
@@ -726,6 +776,14 @@ impl<C: Control> Verified<'_, C> {
 }
 
 impl<C: Control> Control for Verified<'_, C> {
+    fn preflight(&self) -> Result<(), String> {
+        self.io.preflight()
+    }
+    fn read_combat(&self) -> Result<Vec<Line>, String> {
+        let lines = self.io.read_combat()?;
+        self.check(&lines)?;
+        Ok(lines)
+    }
     fn read(&self, score: bool) -> Result<Vec<Line>, String> {
         let lines = self.io.read(score)?;
         self.check(&lines)?;
@@ -752,6 +810,10 @@ impl<C: Control> Control for Verified<'_, C> {
 
     fn move_to(&self, point: Point) -> Result<(), String> {
         self.io.move_to(point)
+    }
+
+    fn scroll(&self, point: Point, detents: i16) -> Result<(), String> {
+        self.io.scroll(point, detents)
     }
 
     fn progress(&self, _: &str) {}
@@ -1088,6 +1150,20 @@ mod tests {
             .contains("独立运行"));
         boss["travelMode"] = json!("讨伐强敌");
         assert!(card("farm-echo", boss).is_ok());
+    }
+
+    #[test]
+    fn do_not_leave_unfinished_or_ambiguous_challenges() {
+        for caption in ["挑战完成后获得奖励", "尚未获得奖励", "挑战失败", "挑战结束"]
+        {
+            let io = Screens::default();
+            io.twice(
+                vec![line(caption, 0.50, 0.30), line("退出挑战", 0.22, 0.84)],
+                false,
+            );
+            assert!(restore_world(&io, None, 10).is_err());
+            assert!(io.actions.borrow().is_empty());
+        }
     }
 
     #[test]

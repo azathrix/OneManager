@@ -67,6 +67,7 @@ export interface Plugin {
   gameId: string
   name: string
   version: string
+  releaseNotes?: string
   description: string
   taskId: string
   defaultConfig: Record<string, unknown>

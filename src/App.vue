@@ -12,7 +12,7 @@ import RunPlan from './RunPlan.vue'
 import brand from './assets/maid.png'
 
 const { data, busy, cancelling, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins,
-  settings, repository, planned, installPackage, runManual, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
+  settings, repository, reloadNeeded, installPackage, runManual, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
   remove, run, runProfile, cancel } = useScheduler()
 const pages = [
   { id: 'dashboard', name: '控制台', icon: SquareTerminal },
@@ -79,6 +79,7 @@ onUnmounted(() => clearInterval(dayTimer))
 const main = ref<HTMLElement>()
 function navigate(id: typeof page.value) {
   error.value = ''
+  if (id === 'plugins' && page.value !== 'plugins' && !busy.value) void refreshPlugins()
   page.value = id
   main.value?.scrollTo(0, 0)
 }
@@ -190,8 +191,8 @@ async function confirmExecution() {
           :installed="installed" @manual="confirmManual" @create-table="createTable" @select="selected=$event" @games="locate('')" @schedule="navigate('groups')"
           @cancel="cancel" @locate="locate" @run="showConfirmation('run', $event)"/>
         <div v-show="page === 'plugins'">
-          <PluginView ref="pluginView" :planned="planned" :warnings="repository.warnings" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
-            :error="pluginsError || error" :disabled="!ready || busy" :save-profile="saveProfile" :active-run="!!active"
+          <PluginView ref="pluginView" :reload-needed="reloadNeeded" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
+            :error="error" :disabled="!ready || busy" :save-profile="saveProfile" :active-run="!!active"
             :settings="settings" :install-game="installGame" :disable-game="disableGame" :save-path="savePath"
             :order-profiles="orderProfiles" :delete-profile="deleteProfile" @refresh="refreshPlugins" @run-profile="confirmProfile"/>
         </div>

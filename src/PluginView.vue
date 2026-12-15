@@ -14,8 +14,7 @@ import { wutheringPresets, type TablePreset } from './plugins/wutheringPresets'
 
 const props = defineProps<{
   plugins: Plugin[]
-  planned: string[]
-  warnings: string[]
+  reloadNeeded: boolean
   profiles: Profile[]
   groups: Group[]
   settings: GameSettings[]
@@ -45,7 +44,6 @@ const gameId = ref('')
 const selectedGame = computed(() => game(gameId.value, plugin.value?.name))
 const cover = computed(() => coverFor(gameId.value))
 const installed = computed(() => props.plugins.filter(p => p.tasks.length && props.settings.some(s => s.gameId === p.gameId)).map(p => p.gameId))
-const available = computed(() => props.plugins.map(entry => entry.gameId))
 const plugin = computed(() => props.plugins.find(entry => entry.gameId === gameId.value))
 const gameSettings = computed(() => props.settings.find(entry => entry.gameId === gameId.value))
 const gameGroups = computed(() => props.groups.filter(group => group.items.some(item => item.gameId === gameId.value)))
@@ -178,6 +176,7 @@ function openGame(id: string) {
 function closeGame() {
   leaveDraft(() => {
     gameId.value = ''
+    emit('refresh')
     resetSettings()
     edit()
   }, true)
@@ -429,13 +428,9 @@ function requestDisable() {
   <section class="plugin-page" data-testid="plugin-catalog">
     <p v-if="(requestError || error) && !pending && !presetsOpen" class="failed operation-error" role="alert">{{ requestError || error }}</p>
     <template v-if="!gameId">
-      <GameCatalog :plugins="plugins" :planned="planned" :installed="installed" :available="available" :busy="busy || disabled" :active-run="activeRun" :loading="loading"
+      <GameCatalog :plugins="plugins" :installed="installed" :busy="busy || disabled" :installing="busy"
+        :active-run="activeRun" :loading="loading" :reload-needed="reloadNeeded" @reload="emit('refresh')"
         v-model:only-installed="onlyInstalled" v-model:icons="icons" @open="openGame" @install="installGame"/>
-      <p v-if="busy" class="feedback" role="status">正在下载并校验插件…</p>
-      <p v-for="warning in warnings" :key="warning" class="failed">{{ warning }}</p>
-      <p v-if="status" class="feedback success" role="status">{{ status }}</p>
-      <button v-if="(error || warnings.length) && !requestError" class="btn outline" type="button" :disabled="loading"
-        @click="emit('refresh')"><RotateCw :class="{ spin: loading }"/>重新检测插件</button>
     </template>
 
     <template v-else>

@@ -112,6 +112,19 @@ async function expectGameOrder(page, ids) {
   )).toEqual(ids);
 }
 
+function sha256(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+async function expectCatalogJpeg(image, hash) {
+  await expect(image).toBeVisible();
+  await expect(image).toHaveAttribute('src', /^data:image\/jpeg;base64,/);
+  const src = await image.getAttribute('src');
+  expect(sha256(Buffer.from(src.split(',')[1], 'base64'))).toBe(hash);
+  await expect.poll(() => image.evaluate(img => img.complete && img.naturalWidth > 0 && img.naturalHeight > 0))
+    .toBe(true);
+}
+
 async function openGame(page) {
   await page.getByTestId('plugins-nav').click();
   const card = page.getByTestId('plugin-wuthering-waves');
@@ -211,9 +224,26 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   await capture('welcome');
   await page.getByTestId('create-table-cta').click();
   await expect(page.getByTestId('plugin-zenless-zone-zero')).toHaveAccessibleName('安装插件 绝区零');
-  await expect(page.getByTestId('plugin-azur-promilia')).toBeDisabled();
   await expect(page.getByTestId('plugin-wuthering-waves')).toBeEnabled();
+  const catalog = page.getByTestId('plugin-catalog');
+  const cards = catalog.locator('.game-card');
+  await expect(cards).toHaveCount(2);
+  await expect(cards.locator('strong')).toHaveText(['鸣潮', '绝区零']);
+  await expect(catalog).not.toContainText(/规划中|配置已保留/);
+  await expect(page.getByTestId('catalog-reload')).toHaveCount(0);
+  const { plugins: releases } = JSON.parse(await readFile(join(root, 'registry', 'index.json'), 'utf8'));
+  for (const id of ['wuthering-waves', 'zenless-zone-zero']) {
+    const release = releases.find(plugin => plugin.id === id);
+    await expectCatalogJpeg(page.getByTestId('plugin-' + id).locator('.game-cover'), release.coverSha256);
+  }
   await capture('games');
+  await page.getByTestId('game-view-icons').click();
+  await expect(cards.locator('strong')).toHaveText(['鸣潮', '绝区零']);
+  for (const id of ['wuthering-waves', 'zenless-zone-zero']) {
+    const release = releases.find(plugin => plugin.id === id);
+    await expectCatalogJpeg(page.getByTestId('plugin-' + id).locator('.game-icon img'), release.iconSha256);
+  }
+  await page.getByTestId('game-view-cover').click();
   const invalidPath = join(data, 'invalid.exe');
   await createTable(page, standard, invalidPath);
   await expect(page.getByTestId('field-requireDailyPage')).not.toBeChecked();
@@ -535,9 +565,20 @@ test('旧版定时组关闭草稿跨页保存时保留最新任务表名称与�
   await copyFile(join(data, 'groups.sqlite3'), join(upgraded, 'groups.sqlite3'));
   const {page} = await launchDesktop(t,upgraded);
   const id = key => page.getByTestId(key);
-  await expect(page.getByRole('alert').filter({hasText:'相关定时任务在安装前无法执行'})).toContainText('鸣潮');
-  await page.getByRole('alert').getByRole('button', {name:'去游戏中心'}).click();
-  await page.getByRole('button', {name:'安装插件 鸣潮'}).click();
+  const warning = /定时任务在安装前无法执行/;
+  const dashboardWarning = page.getByRole('alert').filter({ hasText: warning });
+  await expect(dashboardWarning).toContainText('鸣潮');
+  await dashboardWarning.getByRole('button', { name: '去游戏中心' }).click();
+  const install = page.getByRole('button', { name: '安装插件 鸣潮' });
+  await expect(install).toBeEnabled();
+  await expect(id('plugin-catalog')).not.toContainText(/配置已保留|定时任务在安装前无法执行/);
+  await expect(id('catalog-reload')).toHaveCount(0);
+  await expect(dashboardWarning).toHaveCount(0);
+  await id('settings-nav').click();
+  await expect(id('repository-plugin-row').filter({ hasText: '鸣潮' })).toBeVisible();
+  await expect(id('repository-settings')).not.toContainText(warning);
+  await id('plugins-nav').click();
+  await install.click();
   await expect(id('plugin-wuthering-waves')).toHaveAccessibleName('进入 鸣潮');
   await id('groups-nav').click();
   await expect(id('schedule-enabled')).toBeChecked();
@@ -702,7 +743,7 @@ test('多游戏任务组可按键盘和拖拽排序，并可取消运行和定�
           value = catalog.map(({gameId}) => ({gameId, gamePath: '', launchOnDemand: false, paths: [], profileOrder: []}));
           break;
         case 'plugin_catalog':
-          value = { manifests: catalog, status: { warnings: [], app: null, plugins: [] }, planned: [] };
+          value = { manifests: catalog, refreshFailed: false, status: { warnings: [], app: null, plugins: [] } };
           break;
         case 'save_group':
           value = args.group;
@@ -999,7 +1040,7 @@ test('仓库设置校验应用内代理和来源，保存后按顺序刷新索�
   const save = id('repository-settings-save');
   const warnings = id('repository-warning');
   const localVersion = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
-  const { app: officialRelease } = JSON.parse(await readFile(join(root, 'registry', 'index.json'), 'utf8'));
+  const { app: officialRelease, plugins: officialPlugins } = JSON.parse(await readFile(join(root, 'registry', 'index.json'), 'utf8'));
   const first = 'test-owner/FirstRepo';
   const second = 'test-owner/SecondRepo';
   const official = 'azathrix/OneManager';
@@ -1055,23 +1096,59 @@ test('仓库设置校验应用内代理和来源，保存后按顺序刷新索�
   expect(JSON.parse(await readFile(join(data, 'repository', 'settings.json'), 'utf8')))
     .toEqual({ sources: [official, second], proxy: 'direct' });
 
-  // Exercise the offline cache and the third-party trust prompt without a runnable package.
-  const key = createHash('sha256').update(second).digest('hex');
-  await writeFile(join(data, 'repository', 'catalogs', key + '.json'), JSON.stringify({
-    protocol: 1,
-    plugins: [{id: 'other-game', name: '离线测试插件', version: '2.0.0', notes: '本地样本', sha256: 'a'.repeat(64)}],
-  }), { flag: 'wx' });
-  await id('repository-refresh').click();
-  await expect(warnings.filter({hasText: second})).toContainText('已使用上次索引');
   await id('plugins-nav').click();
-  await id('plugin-other-game').click();
+  const reload = id('catalog-reload');
+  await expect(reload).toHaveText('重新加载');
+  await expect(id('plugin-catalog').locator('.catalog-heading').getByTestId('catalog-reload')).toBeVisible();
+  await expect(id('plugin-catalog').getByRole('button', { name: /重新加载|重新检测插件/ })).toHaveCount(1);
+  await expect(id('plugin-catalog')).not.toContainText(second);
+  await expect(id('plugin-other-game')).toHaveCount(0);
+
+  // Build distinct hashes for the third-party image cache with legal JPEG comment segments.
+  const images = join(data, 'repository', 'images');
+  await mkdir(images, { recursive: true });
+  async function cacheJpeg(hash, label) {
+    const original = await readFile(join(root, 'registry', hash + '.jpg'));
+    const comment = Buffer.from(label, 'ascii');
+    const header = Buffer.alloc(4);
+    header.writeUInt16BE(0xfffe);
+    header.writeUInt16BE(comment.length + 2, 2);
+    const image = Buffer.concat([original.subarray(0, 2), header, comment, original.subarray(2)]);
+    const digest = sha256(image);
+    await writeFile(join(images, digest + '.jpg'), image, { flag: 'wx' });
+    return digest;
+  }
+  const known = officialPlugins.find(plugin => plugin.id === 'wuthering-waves');
+  const thirdParty = {
+    id: 'other-game', name: '离线测试插件', version: '2.0.0', notes: '本地样本', sha256: 'a'.repeat(64),
+    coverSha256: await cacheJpeg(known.coverSha256, 'test cover'),
+    iconSha256: await cacheJpeg(known.iconSha256, 'test icon'),
+  };
+  const cachedIndex = join(data, 'repository', 'catalogs', sha256(second) + '.json');
+  await writeFile(cachedIndex, JSON.stringify({ protocol: 1, plugins: [thirdParty] }), { flag: 'wx' });
+  await reload.click();
+  const cachedCard = id('plugin-other-game');
+  await expect(cachedCard).toHaveAccessibleName('安装插件 离线测试插件');
+  await expectCatalogJpeg(cachedCard.locator('.game-cover'), thirdParty.coverSha256);
+  await id('game-view-icons').click();
+  await expectCatalogJpeg(cachedCard.locator('.game-icon img'), thirdParty.iconSha256);
+
+  // Cancel the trust prompt so the fixture never requires an executable package.
+  await cachedCard.click();
   const trust = page.getByRole('dialog', {name:'确认第三方插件来源'});
   await expect(trust).toContainText(second);
   await expect(trust).toContainText('离线测试插件 v2.0.0');
   await trust.getByRole('button', {name:'取消'}).click();
   await expect(trust).toBeHidden();
-  await expect(id('plugin-other-game')).toHaveAccessibleName('安装插件 离线测试插件');
   await expect(id('plugin-catalog')).not.toContainText('安装插件失败');
+
+  await id('settings-nav').click();
+  await expect(warnings.filter({ hasText: second })).toContainText('已使用上次索引');
+  const renamed = { ...thirdParty, name: '已刷新的离线插件' };
+  await writeFile(cachedIndex, JSON.stringify({ protocol: 1, plugins: [renamed] }));
+  await id('plugins-nav').click();
+  await expect(cachedCard).toHaveAccessibleName('安装插件 已刷新的离线插件');
+  await expect(reload).toHaveText('重新加载');
 });
 
 test('缺表游戏可加入定时草稿，手动队列独立保存顺序并生成报告', {

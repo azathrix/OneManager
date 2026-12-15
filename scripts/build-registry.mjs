@@ -9,12 +9,13 @@ if (process.platform !== 'win32') throw new Error('请在 Windows 上构建仓�
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 const plugins = ['wuthering', 'zenless'].map(name => readJson('src-tauri/src/plugins/' + name + '.json'))
 const { version } = readJson('package.json')
+const previous = process.argv.includes('--reuse-plugins') ? readJson('registry/index.json') : null
 const release = 'src-tauri/target/release/'
 // Keep dependency source locations in panic messages without publishing the build user's home.
 const flags = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ?? process.env.RUSTFLAGS?.split(/\s+/).filter(Boolean) ?? []
 flags.push('--remap-path-prefix=' + homedir() + '=/build', '--remap-path-prefix=' + process.cwd() + '=/OneManager')
 process.env.CARGO_ENCODED_RUSTFLAGS = flags.join('\x1f')
-for (const plugin of plugins) {
+for (const plugin of previous ? [] : plugins) {
   // tauri-build also embeds Windows version information into example binaries.
   const config = { version: plugin.version, productName: 'OneManager ' + plugin.gameId }
   execFileSync('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--release', '--locked',
@@ -31,10 +32,27 @@ function bundle(id, name, version, notes, path) {
   writeFileSync('registry/' + id + '-' + version + '.exe', bytes)
   return { id, name, version, notes, sha256 }
 }
+function artwork(id, suffix) {
+  const bytes = readFileSync('src/assets/games/' + id + suffix + '.jpg')
+  if (bytes.length > 1024 * 1024 || bytes.readUInt16BE(0) !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) {
+    throw new Error('插件图片必须是 1 MiB 以内的 JPEG ' + id + suffix)
+  }
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  writeFileSync('registry/' + digest + '.jpg', bytes)
+  return digest
+}
+
+function pluginEntry({gameId: id, version, name, releaseNotes: notes}) {
+  const entry = previous ? previous.plugins.find(item => item.id === id && item.version === version)
+    : bundle(id, name, version, notes, 'examples/' + id + '.exe')
+  if (!entry || entry.name !== name || createHash('sha256').update(readFileSync('registry/' + id + '-' + version + '.exe')).digest('hex') !== entry.sha256) {
+    throw new Error('已有插件版本或摘要不匹配，请重新编译 ' + id)
+  }
+  return { ...entry, notes, coverSha256: artwork(id, ''), iconSha256: artwork(id, '-icon') }
+}
 const index = {
   protocol: 1,
-  app: bundle('onemanager', 'OneManager', version, '新增 GitHub 插件仓库、代理设置和手动调度。两款插件新安装时默认自动启动游戏。', 'onemanager.exe'),
-  plugins: plugins.map(plugin => bundle(plugin.gameId, plugin.name, plugin.version, plugin.releaseNotes, 'examples/' + plugin.gameId + '.exe')),
-  planned: ['azur-promilia', 'neverness-to-everness', 'endfield'],
+  app: bundle('onemanager', 'OneManager', version, '游戏中心自动刷新，仅展示可用插件。封面和图标由插件仓库提供，加载失败时可重新加载。', 'onemanager.exe'),
+  plugins: plugins.map(pluginEntry),
 }
 writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

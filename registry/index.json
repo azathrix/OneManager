@@ -3,9 +3,9 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.3.15",
-    "notes": "新增 GitHub 插件仓库、代理设置和手动调度。两款插件新安装时默认自动启动游戏。",
-    "sha256": "39ff4f09bb5460d5c35ff0b2ded38233114eb6435f36de2661f9e5c75e5e846a"
+    "version": "0.3.16",
+    "notes": "游戏中心自动刷新，仅展示可用插件。封面和图标由插件仓库提供，加载失败时可重新加载。",
+    "sha256": "160ad3e6b74dfd38e66a9f300bd18634b7259eb80c5682a572bcb6fdfe4916ea"
   },
   "plugins": [
     {
@@ -13,19 +13,18 @@
       "name": "鸣潮",
       "version": "0.3.15",
       "notes": "按需启动后，常规操作表自动使用客户端保留的登录状态进入游戏。只读表不发送输入。新增独立插件包。",
-      "sha256": "45c97a18a66975b5adb85e20105ff1db0dd42fef8447694a38a1d78e313616a3"
+      "sha256": "45c97a18a66975b5adb85e20105ff1db0dd42fef8447694a38a1d78e313616a3",
+      "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
+      "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },
     {
       "id": "zenless-zone-zero",
       "name": "绝区零",
       "version": "0.1.2",
       "notes": "支持按需启动国服客户端。日常表尝试用已登录账号进入街区，再打开快捷手册。纯检查不点击，实际响应待验收。",
-      "sha256": "a046bd199fe1ed2cc0715cf563fa8e5758b141f4bf8e1a3c580f04e7a6ec3ac3"
+      "sha256": "a046bd199fe1ed2cc0715cf563fa8e5758b141f4bf8e1a3c580f04e7a6ec3ac3",
+      "coverSha256": "3e1ed6118e3453357a2201ad3c55bbf8294c3e40cba3b4b1b4e51cf28b48e544",
+      "iconSha256": "cc74548eec9f4b63ba30178c2deef5280b9beaac178305d110c0e178f5dc748d"
     }
-  ],
-  "planned": [
-    "azur-promilia",
-    "neverness-to-everness",
-    "endfield"
   ]
 }

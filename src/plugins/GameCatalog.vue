@@ -1,41 +1,37 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ChevronRight, Plus } from '@lucide/vue'
+import { ChevronRight, Plus, RotateCw } from '@lucide/vue'
 import GameIcon from '../GameIcon.vue'
 import { coverFor, game, type Plugin } from '../model'
 
 const props = defineProps<{
   plugins: Plugin[]
-  planned: string[]
   installed: string[]
-  available: string[]
+  reloadNeeded: boolean
+  installing: boolean
   busy: boolean
   activeRun?: boolean
   loading: boolean
 }>()
-const emit = defineEmits<{ open: [id: string]; install: [id: string] }>()
+const emit = defineEmits<{ open: [id: string]; install: [id: string]; reload: [] }>()
 const onlyInstalled = defineModel<boolean>('onlyInstalled', { required: true })
 const icons = defineModel<boolean>('icons', { required: true })
-const visibleGames = computed(() => {
-  const entries = new Map<string, { title: string; version?: string; planned: boolean }>()
-  for (const plugin of props.plugins) entries.set(plugin.gameId, { title: plugin.name, version: plugin.version, planned: false })
-  for (const id of props.planned) {
-    if (!entries.has(id)) entries.set(id, { title: game(id).title, planned: true })
-  }
-  return Array.from(entries, ([id, entry]) => ({
-    ...game(id, entry.title),
-    version: entry.version,
-    planned: entry.planned,
-    installed: props.installed.includes(id),
-    available: props.available.includes(id),
-    cover: coverFor(id),
-  })).filter(entry => !onlyInstalled.value || entry.installed)
-})
+const visibleGames = computed(() => props.plugins
+  .filter(plugin => !onlyInstalled.value || props.installed.includes(plugin.gameId))
+  .map(plugin => ({
+    ...game(plugin.gameId, plugin.name),
+    version: plugin.version,
+    installed: props.installed.includes(plugin.gameId),
+    cover: coverFor(plugin.gameId),
+  })))
 </script>
 
 <template>
   <header class="catalog-heading">
     <h1>游戏中心</h1>
+    <span v-if="installing" class="muted" role="status">正在下载并校验插件…</span>
+    <button v-else-if="reloadNeeded && !loading" type="button" class="btn secondary" data-testid="catalog-reload"
+      title="部分内容加载失败，详情请查看设置" :disabled="busy" @click="emit('reload')"><RotateCw/>重新加载</button>
     <div class="choice" role="group" aria-label="游戏布局">
       <button type="button" :aria-pressed="!icons" data-testid="game-view-cover" @click="icons = false">封面</button>
       <button type="button" :aria-pressed="icons" data-testid="game-view-icons" @click="icons = true">图标</button>
@@ -51,10 +47,9 @@ const visibleGames = computed(() => {
     <li v-for="entry in visibleGames" :key="entry.id">
       <button class="game-card" :class="{ 'has-art': !icons && entry.cover }" type="button"
         :style="{ '--game-color': entry.color }" :data-testid="'plugin-' + entry.id"
-        :aria-label="entry.installed ? '进入 ' + entry.title : entry.available
-          ? '安装插件 ' + entry.title : entry.title + (entry.planned ? '，规划中' : '，暂不可安装')"
-        :disabled="busy || (!entry.installed && (activeRun || loading || !entry.available))"
-        :title="activeRun && entry.available && !entry.installed ? '运行结束后可安装插件' : undefined"
+        :aria-label="(entry.installed ? '进入 ' : '安装插件 ') + entry.title"
+        :disabled="busy || (!entry.installed && (activeRun || loading))"
+        :title="activeRun && !entry.installed ? '运行结束后可安装插件' : undefined"
         @click="entry.installed ? emit('open', entry.id) : emit('install', entry.id)">
         <GameIcon v-if="icons || !entry.cover" :id="entry.id" :title="entry.title"/>
         <img v-else class="game-cover" :src="entry.cover" alt="" draggable="false">
@@ -64,21 +59,20 @@ const visibleGames = computed(() => {
             <small v-if="!entry.installed && entry.version" data-testid="catalog-plugin-version">v{{ entry.version }}</small>
           </span>
           <ChevronRight v-if="entry.installed" :size="17" class="enter-icon" aria-hidden="true"/>
-          <span v-else-if="entry.available" class="card-status"><Plus :size="14"/>安装插件</span>
-          <span v-else-if="!loading" class="card-status planned">{{ entry.planned ? '规划中' : '暂不可安装' }}</span>
+          <span v-else class="card-status"><Plus :size="14"/>安装插件</span>
         </span>
       </button>
     </li>
   </ul>
   <div v-else class="catalog-empty">
-    <p>{{ loading ? '正在读取插件…' : onlyInstalled ? '还没有已安装的游戏。' : '游戏目录暂无插件。' }}</p>
+    <p>{{ loading ? '正在读取插件…' : onlyInstalled ? '还没有已安装的游戏。' : reloadNeeded ? '暂时无法加载插件。' : '游戏目录暂无插件。' }}</p>
     <button v-if="onlyInstalled" class="btn primary" type="button" @click="onlyInstalled = false"><Plus/>安装插件</button>
   </div>
 </template>
 
 <style scoped>
 .catalog-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 5px 0 16px; }
-h1 { color: var(--white); font-size: 25px; }
+h1 { color: var(--white); font-size: 25px; margin-right: auto; }
 .choice { display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px; background: #eef0f6; }
 .choice button { border-radius: 8px; min-height: 29px; padding: 4px 11px; color: #485675; font-size: 13px; }
 .choice button[aria-pressed=true] { color: var(--plugin-accent); background: #fff; box-shadow: 0 1px 4px #2930641c; font-weight: 600; }
@@ -114,7 +108,6 @@ h1 { color: var(--white); font-size: 25px; }
   display: inline-flex; align-items: center; gap: 3px; color: #fff; padding: 4px 7px; font-size: 12px; font-weight: 600;
   border: 1px solid #d5ddf380; border-radius: 7px; background: #101939a6; white-space: nowrap;
 }
-.card-status.planned { background: #131b32b8; border-color: #c6cfea55; }
 .enter-icon { margin-left: auto; }
 .game-cards.icons { grid-template-columns: repeat(auto-fill, minmax(min(145px, 100%), 1fr)); }
 .icons .game-card {
@@ -125,7 +118,6 @@ h1 { color: var(--white); font-size: 25px; }
 .icons .card-caption { flex-direction: column; text-align: center; }
 .icons .card-name small { color: var(--muted); }
 .icons .card-status { color: var(--plugin-accent); border-color: #d8ddfe; background: #f1f2ff; }
-.icons .planned { color: #59657d; border-color: #e1e5ee; background: #f1f3f7; }
 .icons .enter-icon { display: none; }
 .catalog-empty { display: grid; justify-items: center; padding: 45px 12px; color: var(--muted); }
 @container (max-width: 780px) {

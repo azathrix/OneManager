@@ -1,5 +1,6 @@
 //! Static GitHub repositories. Only an explicit install request may execute a downloaded package.
 use crate::plugins::{self, Manifest};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::{blocking::Client, redirect::Policy, Proxy, Url};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use std::{
 
 const PRIMARY: &str = "azathrix/OneManager";
 const INDEX_LIMIT: u64 = 512 * 1024;
+const IMAGE_LIMIT: u64 = 1024 * 1024;
 const FILE_LIMIT: u64 = 96 * 1024 * 1024;
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static TEST_REPO: OnceLock<PathBuf> = OnceLock::new();
@@ -159,6 +161,10 @@ struct Entry {
     version: String,
     notes: String,
     sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cover_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon_sha256: Option<String>,
     #[serde(default)]
     repo: String,
     #[serde(default)]
@@ -171,8 +177,10 @@ impl Entry {
             || self.name.len() > 150
             || self.version.len() > 40
             || Version::parse(&self.version).is_err()
-            || self.sha256.len() != 64
-            || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+            || std::iter::once(&self.sha256)
+                .chain(self.cover_sha256.iter())
+                .chain(self.icon_sha256.iter())
+                .any(|hash| hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Err("仓库条目的标识、版本或 SHA-256 无效。".into());
         }
@@ -208,8 +216,6 @@ struct Index {
     protocol: u32,
     app: Option<Entry>,
     plugins: Vec<Entry>,
-    #[serde(default)]
-    planned: Vec<String>,
 }
 #[derive(Serialize, Default, Clone)]
 pub struct Status {
@@ -221,21 +227,17 @@ pub struct Status {
 pub struct Catalog {
     manifests: Vec<Manifest>,
     status: Status,
-    planned: Vec<String>,
+    #[serde(rename = "refreshFailed")]
+    refresh_failed: bool,
 }
 
 fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
     let mut index: Index = serde_json::from_slice(bytes).map_err(err)?;
-    if index.protocol != 1
-        || index.plugins.len() > 128
-        || index.planned.len() > 128
-        || !index.planned.iter().all(|id| valid_id(id))
-    {
+    if index.protocol != 1 || index.plugins.len() > 128 {
         return Err("索引协议或游戏列表无效。".into());
     }
     if repo != PRIMARY {
         index.app = None;
-        index.planned.clear();
     }
     if let Some(app) = &mut index.app {
         app.validate()?;
@@ -249,6 +251,13 @@ fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
     for entry in &mut index.plugins {
         entry.validate()?;
         entry.sha256.make_ascii_lowercase();
+        for digest in entry
+            .cover_sha256
+            .iter_mut()
+            .chain(entry.icon_sha256.iter_mut())
+        {
+            digest.make_ascii_lowercase();
+        }
         if entry.id == "onemanager" || !ids.insert(&entry.id) {
             return Err("索引游戏标识重复或保留。".into());
         }
@@ -276,7 +285,7 @@ fn fetch(http: &Client, source: &str, file: &str, limit: u64) -> Result<Vec<u8>,
     }
     let url = format!("https://raw.githubusercontent.com/{source}/main/registry/{file}");
     let mut request = http.get(url);
-    if limit == INDEX_LIMIT {
+    if limit != FILE_LIMIT {
         request = request.timeout(Duration::from_secs(10));
     }
     let response = request
@@ -388,7 +397,7 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
     let settings = repository_settings()?;
     let http = client(&settings)?;
     let mut status = Status::default();
-    let mut planned = vec![];
+    let mut refresh_failed = false;
     let mut seen = HashSet::new();
     // Sources are independent. Keep their configured priority even when a later response arrives first.
     let indexes = std::thread::scope(|scope| {
@@ -411,11 +420,11 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
     let _guard = EDIT.lock().map_err(err)?;
     let enabled = engine.lock()?.game_settings()?;
     for (source, (index, warnings)) in settings.sources.iter().zip(indexes) {
+        refresh_failed |= !warnings.is_empty();
         status.warnings.extend(warnings);
         let Some(index) = index else { continue };
         if source == PRIMARY {
             status.app = index.app;
-            planned = index.planned;
         }
         for entry in index.plugins {
             if installed(&entry.id).is_ok_and(|local| local.repo != entry.repo) {
@@ -430,14 +439,6 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
     for game in enabled {
         let id = game.game_id;
         let Ok(local) = installed(&id) else {
-            let name = status
-                .plugins
-                .iter()
-                .find(|entry| entry.id == id)
-                .map_or(id.as_str(), |e| e.name.as_str());
-            status.warnings.push(format!(
-                "{name} 的配置已保留。请在游戏中心下载安装独立插件，关联定时任务在安装前无法执行。"
-            ));
             continue;
         };
         match plugins::describe_installed(&id) {
@@ -451,9 +452,12 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
                 }
                 manifests.push(manifest);
             }
-            _ => status
-                .warnings
-                .push(format!("{} 本地插件不可用，请重新下载。", local.name)),
+            _ => {
+                refresh_failed = true;
+                status
+                    .warnings
+                    .push(format!("{} 本地插件不可用，请重新下载。", local.name));
+            }
         }
     }
     for entry in &status.plugins {
@@ -469,8 +473,59 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
     Ok(Catalog {
         manifests,
         status,
-        planned,
+        refresh_failed,
     })
+}
+
+fn verify_jpeg(bytes: &[u8], digest: &str) -> Result<(), String> {
+    if !bytes.starts_with(&[0xff, 0xd8, 0xff])
+        || !bytes.ends_with(&[0xff, 0xd9])
+        || checksum(bytes) != digest
+    {
+        return Err("插件图片格式或校验值不匹配。".into());
+    }
+    Ok(())
+}
+
+fn read_image(game_id: &str, digest: &str) -> Result<String, String> {
+    // Only resolve an image advertised for this plugin, never a caller-supplied URL.
+    let entry = STATUS
+        .lock()
+        .map_err(err)?
+        .as_ref()
+        .and_then(|status| status.plugins.iter().find(|e| e.id == game_id))
+        .filter(|e| {
+            e.cover_sha256.as_deref() == Some(digest) || e.icon_sha256.as_deref() == Some(digest)
+        })
+        .cloned()
+        .ok_or("插件图片已变更，请刷新目录。")?;
+    entry.validate()?;
+    let filename = format!("{digest}.jpg");
+    let path = root().join("images").join(&filename);
+    let cached = fs::File::open(&path)
+        .ok()
+        .and_then(|file| read_limited(file, IMAGE_LIMIT).ok())
+        .filter(|bytes| verify_jpeg(bytes, digest).is_ok());
+    let bytes = if let Some(bytes) = cached {
+        bytes
+    } else {
+        let settings = repository_settings()?;
+        if !settings.sources.contains(&entry.repo) {
+            return Err("仓库已移除。".into());
+        }
+        let bytes = fetch(&client(&settings)?, &entry.repo, &filename, IMAGE_LIMIT)?;
+        verify_jpeg(&bytes, digest)?;
+        atomic_save(&path, &bytes)?;
+        bytes
+    };
+    Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+pub async fn plugin_image(game_id: String, digest: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || read_image(&game_id, &digest))
+        .await
+        .map_err(err)?
 }
 
 fn selected(id: &str, hash: &str) -> Result<Entry, String> {
@@ -606,7 +661,33 @@ mod tests {
             verify_file(&base.join(entry.filename()), entry).unwrap();
             let bytes = fetch(&http, PRIMARY, &entry.filename(), FILE_LIMIT).unwrap();
             assert_eq!(checksum(&bytes), entry.sha256, "{}", entry.filename());
+            for digest in entry.cover_sha256.iter().chain(&entry.icon_sha256) {
+                let file = format!("{digest}.jpg");
+                verify_jpeg(&fetch(&http, PRIMARY, &file, IMAGE_LIMIT).unwrap(), digest).unwrap();
+            }
         }
+    }
+
+    #[test]
+    fn artwork_requires_a_matching_digest_and_jpeg() {
+        let jpeg = include_bytes!("../../src/assets/games/wuthering-waves-icon.jpg");
+        assert!(verify_jpeg(jpeg, &checksum(jpeg)).is_ok());
+        assert!(verify_jpeg(jpeg, &checksum(b"changed")).is_err());
+        assert!(verify_jpeg(b"html", &checksum(b"html")).is_err());
+        let mut item = serde_json::json!({"id":"test-game","name":"test","version":"1.2.3","sha256":checksum(b"data"),"notes":"","coverSha256":"../cover.jpg"});
+        let decode = |item: &serde_json::Value| {
+            parse_index(
+                serde_json::json!({"protocol":1,"plugins":[item],"planned":["old"]})
+                    .to_string()
+                    .as_bytes(),
+                PRIMARY,
+            )
+        };
+        assert!(decode(&item).is_err());
+        item["coverSha256"] = checksum(jpeg).into();
+        let index = decode(&item).unwrap();
+        assert_eq!(index.plugins.len(), 1);
+        assert!(index.plugins[0].icon_sha256.is_none());
     }
     #[test]
     fn rejects_unsafe_ambiguous_or_duplicate_sources_and_proxies() {

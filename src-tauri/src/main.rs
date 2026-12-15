@@ -211,6 +211,7 @@ fn main() {
             save_game_path,
             order_profiles,
             plugin_catalog,
+            repository::plugin_image,
             repository::repository_settings,
             repository::save_repository_settings,
             repository::download_manager,

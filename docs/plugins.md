@@ -1,6 +1,6 @@
 # 游戏插件
 
-OneManager 0.3.15 从静态 GitHub 仓库安装独立 Rust 进程。鸣潮 0.3.15 和绝区零 0.1.2 保留各自的 Vue 配置页，其他提供兼容任务清单的插件使用通用编辑器。停用保留插件文件、任务表和路径。
+OneManager 0.3.16 从静态 GitHub 仓库安装独立 Rust 进程。鸣潮 0.3.15 和绝区零 0.1.2 保留各自的 Vue 配置页，其他提供兼容任务清单的插件使用通用编辑器。停用保留插件文件、任务表和路径。
 
 ## 静态仓库协议
 
@@ -11,9 +11,11 @@ OneManager 0.3.15 从静态 GitHub 仓库安装独立 Rust 进程。鸣潮 0.3.1
 | `protocol` | 当前为 `1` |
 | `app` | 可省略，官方源可提供 ID 为 `onemanager` 的管理器条目 |
 | `plugins` | 插件条目数组，同一来源中每个游戏 ID 唯一。跨来源出现相同 ID 时，按来源顺序选用条目，已安装插件绑定原来源 |
-| `planned` | 可省略，官方索引列出的规划游戏 ID 数组 |
+| `plugins[].coverSha256`、`plugins[].iconSha256` | 可选的封面和图标摘要。仓库在同一目录提供对应的 `<小写 SHA-256>.jpg`，每张 JPEG 不超过 1 MiB |
 
 每个包条目包含 `id`、`name`、语义化 `version`、更新说明 `notes` 和 `sha256`。管理器根据来源、ID 和版本从同一目录读取 `<id>-<version>.exe`。索引上限 512 KiB，包上限 96 MiB。`npm run build:registry` 编译 release 插件 examples 和内嵌前端的 release 管理器，生成索引和对应 EXE 到本地 `registry/`。
+
+游戏中心按插件条目生成卡片，忽略旧索引中的 `planned`。加载图片沿用仓库代理，校验后按摘要缓存，缺图时使用插件名称生成字标。旧插件的配置提醒只在控制台显示。官方插件打包时从 `src/assets/games/<gameId>.jpg` 和 `<gameId>-icon.jpg` 读取原图，管理器前端不打包这些资源。仅更新管理器或图片时，用 `npm run build:registry -- --reuse-plugins` 复用并校验上次发布的插件程序。
 
 ### 安装和更新的信任边界
 

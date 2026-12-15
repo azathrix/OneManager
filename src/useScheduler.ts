@@ -1,15 +1,17 @@
 import { ref, shallowRef, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { setGameDirectory } from './model'
 import type { GameSettings, Group, Item, Plugin, Profile, Snapshot } from './model'
 
 export interface FeedEntry {
   id: string; name: string; version: string; notes: string; repo: string; sha256: string
+  coverSha256?: string; iconSha256?: string
   installedVersion?: string | null
 }
 interface Catalog {
   manifests: Plugin[]
-  planned: string[]
+  refreshFailed: boolean
   status: { warnings: string[]; app: FeedEntry | null; plugins: FeedEntry[] }
 }
 
@@ -22,7 +24,48 @@ export function useScheduler() {
   const clockError = ref('')
   const plugins = shallowRef<Plugin[]>([])
   const repository = shallowRef<Catalog['status']>({ warnings: [], app: null, plugins: [] })
-  const planned = shallowRef<string[]>([])
+  const reloadNeeded = ref(false)
+  const images = new Map<string, string>()
+  let imageRevision = 0
+
+  async function loadArtwork(result: Catalog) {
+    const request = ++imageRevision
+    const jobs = new Map<string, string>()
+    for (const entry of result.status.plugins) {
+      for (const digest of [entry.coverSha256, entry.iconSha256]) {
+        if (digest) jobs.set(digest, entry.id)
+      }
+    }
+    for (const digest of images.keys()) if (!jobs.has(digest)) images.delete(digest)
+    function publish() {
+      const artwork = new Map(result.status.plugins.map(entry => [entry.id, {
+        cover: images.get(entry.coverSha256 ?? ''), icon: images.get(entry.iconSha256 ?? ''),
+      }]))
+      setGameDirectory(result.manifests, artwork)
+    }
+    publish()
+    // Populate visible cards progressively and limit concurrent requests to the repository.
+    const pending = [...jobs].filter(([digest]) => !images.has(digest))
+    async function loadNext() {
+      while (request === imageRevision && pending.length) {
+        const [digest, gameId] = pending.shift()!
+        try {
+          const url = await invoke<string>('plugin_image', { gameId, digest })
+          if (request !== imageRevision) return
+          images.set(digest, url)
+          publish()
+        } catch (e) {
+          if (request !== imageRevision) return
+          reloadNeeded.value = true
+          const message = gameId + ' · ' + String(e)
+          if (!repository.value.warnings.includes(message)) repository.value = {
+            ...repository.value, warnings: [...repository.value.warnings, message],
+          }
+        }
+      }
+    }
+    await Promise.all(Array.from({length: Math.min(4, pending.length)}, loadNext))
+  }
   const settings = shallowRef<GameSettings[]>([])
   const pluginsLoading = ref(false)
   const pluginsError = ref('')
@@ -49,9 +92,10 @@ export function useScheduler() {
       const result = await invoke<Catalog>('plugin_catalog', { cached })
       plugins.value = result.manifests
       repository.value = result.status
-      planned.value = result.planned
+      reloadNeeded.value = result.refreshFailed
+      void loadArtwork(result)
     }
-    catch (e) { pluginsError.value = String(e) }
+    catch (e) { pluginsError.value = String(e); reloadNeeded.value = true }
     finally { pluginsLoading.value = false }
   }
 
@@ -82,7 +126,7 @@ export function useScheduler() {
   onUnmounted(() => handlers.forEach(fn => fn()))
   return {
     data, ready, busy, cancelling, error, clockError, settings,
-    repository, planned,
+    repository, reloadNeeded,
     installPackage: async (entry: FeedEntry) => {
       if (!await change('install_game', { gameId: entry.id, sha256: entry.sha256 })) return false
       await refreshPlugins(true)

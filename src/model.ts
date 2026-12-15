@@ -1,3 +1,4 @@
+import { shallowRef } from 'vue'
 import { Moon, Sun, Sunrise, Sunset } from '@lucide/vue'
 
 export type ResultState = 'success' | 'failed' | 'running' | 'cancelled' | 'interrupted'
@@ -169,20 +170,17 @@ export function runLabel(run: Run) {
   return statusLabel(run.status)
 }
 
-export const games = [
-  { id: 'wuthering-waves', title: '鸣潮', en: 'Wuthering Waves', color: '#66dbc8' },
-  { id: 'zenless-zone-zero', title: '绝区零', en: 'Zenless Zone Zero', color: '#e1ed7e' },
-  { id: 'azur-promilia', title: '蓝色星原', en: 'Azur Promilia', color: '#79c7ff' },
-  { id: 'neverness-to-everness', title: '异环', en: 'Neverness to Everness', color: '#cf9aff' },
-  { id: 'endfield', title: '明日方舟：终末地', en: 'Arknights: Endfield', color: '#ffbe73' },
-]
+interface GameInfo { name: string; cover?: string; icon?: string }
+const directory = shallowRef(new Map<string, GameInfo>())
+
+export function setGameDirectory(plugins: Plugin[], artwork: Map<string, {cover?: string; icon?: string}>) {
+  directory.value = new Map(plugins.map(p => [p.gameId, { name: p.name, ...artwork.get(p.gameId) }]))
+}
 
 export function game(id: string, title?: string) {
-  const known = games.find(g => g.id === id)
-  if (known) return title ? { ...known, title } : known
   let hue = 225
   for (const char of id) hue = (hue * 31 + char.charCodeAt(0)) % 360
-  return { id, title: title || id, en: '', color: `hsl(${hue} 65% 69%)` }
+  return { id, title: title || directory.value.get(id)?.name || id, en: '', color: `hsl(${hue} 65% 69%)` }
 }
 
 export function gameMonogram(title: string) {
@@ -192,10 +190,9 @@ export function gameMonogram(title: string) {
     : Array.from(words[0]).slice(0, 2).join('').toUpperCase()
 }
 
-const artwork = import.meta.glob<string>('./assets/games/*.jpg', { eager: true, import: 'default' })
 export function coverFor(id: string) {
-  return artwork['./assets/games/' + id + '.jpg'] ?? ''
+  return directory.value.get(id)?.cover ?? ''
 }
 export function gameIconFor(id: string) {
-  return artwork['./assets/games/' + id + '-icon.jpg'] ?? coverFor(id)
+  return directory.value.get(id)?.icon ?? coverFor(id)
 }

@@ -87,8 +87,29 @@ fn compatible(check: &Check) -> bool {
                 ..
             },
         ) => true,
-        Check::Farm(Farm::Boss { travel_mode, .. }) => travel_mode != "当前位置",
-        Check::Farm(_) => true,
+        Check::Farm(Farm::Boss {
+            travel_mode,
+            approach_target,
+            ..
+        }) => !approach_target && travel_mode != "当前位置",
+        Check::Farm(
+            Farm::NightmareNest {
+                approach_target, ..
+            }
+            | Farm::Tacet {
+                approach_target, ..
+            }
+            | Farm::Forgery {
+                approach_target, ..
+            }
+            | Farm::Simulation {
+                approach_target, ..
+            }
+            | Farm::Cultivation {
+                approach_target, ..
+            },
+        ) => !approach_target,
+        Check::Farm(Farm::WeeklyGarden { .. }) => true,
         _ => false,
     }
 }

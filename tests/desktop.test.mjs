@@ -997,12 +997,34 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
       const team = page.getByTestId('field-teamCharacters');
       await team.fill('通用，未知');
       await expect(save).toBeDisabled();
+      await page.getByTestId('fill-team').click();
+      await expect(team).toHaveValue('安可，维里奈，散华');
+      await expect(page.getByTestId('field-healerSlot')).toHaveValue('2');
+      await expect(page.getByTestId('field-rotateTeam')).not.toBeChecked();
+      await expect(save).toBeEnabled();
       await team.fill('通用，通用，白芷');
       await page.getByTestId('field-rotateTeam').check();
       await page.getByTestId('field-healerSlot').fill('3');
       await page.getByTestId('field-healBelowPercent').fill('100');
       await expect(save).toBeDisabled();
       await page.getByTestId('field-healBelowPercent').fill('35');
+    }
+    if (['farm-echo', 'nightmare-nest'].includes(task.id)) {
+      const approach = page.getByTestId('field-approachTarget');
+      await expect(approach).not.toBeChecked();
+      await approach.check();
+      await expect(save).toBeDisabled();
+      await page.getByTestId('fill-route').click();
+      await expect(save).toBeEnabled();
+      if (task.id === 'farm-echo') {
+        await expect(page.getByTestId('field-boss')).toHaveValue('无冠者');
+        await expect(page.getByTestId('field-travelMode')).toHaveValue('讨伐强敌');
+        await page.getByTestId('field-bossLevel').fill('80');
+        await expect(save).toBeDisabled();
+        await page.getByTestId('field-bossLevel').fill('0');
+      } else {
+        await expect(page.getByTestId('field-nestNames')).toHaveValue('三王峰梦魇聚落');
+      }
     }
     if (task.id === 'enhance-echoes') {
       await expect(page.getByTestId('field-discardRejected')).not.toBeChecked();
@@ -1012,7 +1034,12 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
       await page.getByTestId('field-lockPassing').check();
     }
     if (task.id === 'tacet') {
+      await expect(page.getByTestId('field-approachTarget')).not.toBeChecked();
+      await page.getByTestId('field-approachTarget').check();
+      await expect(page.getByTestId('field-guideIndex')).toBeVisible();
       await page.getByTestId('combat-options').click();
+      await page.getByTestId('fill-team').click();
+      await expect(page.getByTestId('combat-teamCharacters')).toHaveValue('安可，维里奈，散华');
       await page.getByTestId('combat-rotateTeam').check();
       await page.getByTestId('combat-teamCharacters').fill('通用，白芷，通用');
       await page.getByTestId('combat-heavyAttackMs').fill('1501');
@@ -1056,7 +1083,11 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
   await expect(reopened.getByTestId('field-heavyAttackMs')).toHaveValue('450');
   await expect(reopened.getByTestId('field-teamCharacters')).toHaveValue('通用，通用，白芷');
   await expect(reopened.getByTestId('field-healBelowPercent')).toHaveValue('35');
+  await reopened.getByTestId('task-row').filter({ hasText: '刷取 4C 声骸' }).getByTestId('task-select').click();
+  await expect(reopened.getByTestId('field-approachTarget')).toBeChecked();
+  await expect(reopened.getByTestId('field-boss')).toHaveValue('无冠者');
   await reopened.getByTestId('task-row').filter({ hasText: '无音区' }).getByTestId('task-select').click();
+  await expect(reopened.getByTestId('field-approachTarget')).toBeChecked();
   await reopened.getByTestId('combat-options').click();
   await expect(reopened.getByTestId('combat-rotateTeam')).toBeChecked();
   await expect(reopened.getByTestId('combat-heavyAttackMs')).toHaveValue('600');

@@ -646,6 +646,49 @@ impl LiveCall {
     }
 }
 
+#[test]
+fn full_week_runs_daily_then_saturday_garden_before_next_game_at_six() {
+    let (_directory, mut scheduler, calls) = mock_live_scheduler();
+    let daily = save_profile(&mut scheduler, "game-1", "日常", 1);
+    let garden = save_profile(&mut scheduler, "game-1", "周常乐园", 2);
+    let next = save_profile(&mut scheduler, "game-2", "第二款", 3);
+    let mut group = live_group("at-six", 0);
+    group.enabled = true;
+    group.time = "06:00".into();
+    group.items = vec![
+        ruled_item("game-1", &[(&daily, 127), (&garden, 32)]),
+        ruled_item("game-2", &[(&next, 127)]),
+    ];
+    let week = resolve_week(&scheduler, &group);
+    scheduler.save_scheduled(group, &week).unwrap();
+    // 2031-05-12 到 18 为周一至周日。每次都等待真实调度线程交还执行权。
+    for day in 12..=18 {
+        tick(&mut scheduler, local_time(day, 5, 59)).unwrap();
+        assert!(calls.try_recv().is_err());
+        let now = local_time(day, 6, 0);
+        assert!(tick(&mut scheduler, now).unwrap());
+        let mut expected = vec![&daily];
+        if day == 17 {
+            expected.push(&garden);
+        }
+        expected.push(&next);
+        for (i, profile) in expected.iter().enumerate() {
+            let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+            assert_eq!(call.item.profile_id.as_ref(), Some(&profile.id));
+            assert!(calls.try_recv().is_err());
+            call.finish(&mut scheduler, true, false, "完成");
+            tick(&mut scheduler, now + i as i64 + 1).unwrap();
+        }
+        tick(&mut scheduler, now + 1000).unwrap();
+        let run = scheduler.snapshot().unwrap().runs.remove(0);
+        assert_eq!(run.status, RunStatus::Success);
+        assert_eq!(run.attempts.len(), expected.len());
+        assert_eq!(run.local_day, Some(format!("2031-05-{day}")));
+        assert!(calls.try_recv().is_err());
+    }
+    assert_eq!(scheduler.snapshot().unwrap().runs.len(), 7);
+}
+
 fn mock_live_scheduler() -> (TempDir, Scheduler, Receiver<LiveCall>) {
     let directory = tempfile::tempdir().unwrap();
     let (call, calls) = mpsc::channel();

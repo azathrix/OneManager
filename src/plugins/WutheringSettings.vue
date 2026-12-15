@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { Plugin, Profile } from '../model'
 import AccountCards, { cardIssue, type AccountCard } from './AccountCards.vue'
-import { fields, validField, optionIssue, selectedStats, stats } from './wutheringFields'
+import { echoRoutes, teamExample, fields, validField, optionIssue, selectedStats, stats } from './wutheringFields'
 
 type TaskRow = { id: string; taskId: string; enabled?: boolean; params: Record<string, unknown> }
 
@@ -32,6 +32,7 @@ const allowedExtras = new Set([
 ])
 
 function extraIssue({ taskId, params }: TaskRow) {
+  if (params.approachTarget) return '账号附加任务不支持自动接近。'
   if (!allowedExtras.has(taskId)) return '此任务需要手动准备页面，不能作为账号附加任务。'
   if (taskId === 'claim-daily' && !params.autoNavigate) return '账号附加任务需要开启自动导航。'
   if (taskId === 'farm-echo' && params.travelMode === '当前位置') return '账号附加任务须从指南进入首领挑战。'
@@ -45,7 +46,7 @@ function resolvedRow(row: TaskRow, plugin: Plugin): TaskRow {
   if (combat && typeof combat === 'object') {
     const current = row.params.combat
     if (current !== undefined && (!current || typeof current !== 'object' || Array.isArray(current))) return row
-    return { ...row, params: { ...row.params, combat: { ...combat, ...current } } }
+    return { ...row, params: { approachTarget: false, ...row.params, combat: { ...combat, ...current } } }
   }
   if (row.taskId === 'enhance-echoes') return { ...row, params: {
     maxEchoes: 1, lockPassing: false, discardRejected: false, requireFirstEffective: false, requireEffectiveBeforeCrit: false,
@@ -208,10 +209,25 @@ function toggleStat(stat: string) {
   assign('effectiveStats', (choice.includes(stat) ? choice.filter(s => s !== stat) : [...choice, stat]).join('、'))
 }
 
+function fillTeam() {
+  const slots = { teamCharacters: teamExample, healerSlot: 2 }
+  patchTask(combatSchema.value ? { combat: { ...combatValues.value, ...slots } } : slots)
+}
+
+function fillRoute(route: typeof echoRoutes[number]) {
+  patchTask(route.task === 'farm-echo'
+    ? { boss: route.target, travelMode: route.page, bossLevel: 0 }
+    : { nestNames: route.target })
+}
+
 function assign(key: string, value: unknown) {
+  patchTask({ [key]: value })
+}
+
+function patchTask(options: Record<string, unknown>) {
   const row = selected.value
   if (!row) return
-  const updated = { ...row, params: { ...row.params, [key]: value } }
+  const updated = { ...row, params: { ...row.params, ...options } }
   updateRows(rows.value.map(entry => entry.id === row.id ? updated : entry))
 }
 </script>
@@ -330,7 +346,8 @@ function assign(key: string, value: unknown) {
         <template v-else>
           <div class="task-parameters">
             <template v-for="(initial, key) in selectedType.defaults" :key="key">
-              <fieldset v-if="key === 'effectiveStats'" class="stats">
+              <template v-if="(key === 'approachTarget' && embedded) || (key === 'guideIndex' && selected.taskId === 'farm-echo' && selected.params.approachTarget)" />
+              <fieldset v-else-if="key === 'effectiveStats'" class="stats">
                 <legend>有效词条</legend>
                 <label v-for="stat in stats" :key="stat" class="check-control">
                   <input type="checkbox" :checked="selectedStats(selected.params[key]).includes(stat)" @change="toggleStat(stat)">{{ stat }}
@@ -354,6 +371,13 @@ function assign(key: string, value: unknown) {
               </label>
             </template>
           </div>
+          <aside v-if="!embedded && echoRoutes.some(r => r.task === selected.taskId)" class="task-advice">
+            <strong>接近路线 · 待实机验证</strong>
+            <button v-for="route in echoRoutes.filter(r => r.task === selected.taskId)" :key="route.target" type="button"
+              data-testid="fill-route" @click="fillRoute(route)">填入{{ route.page }} · {{ route.target }}</button>
+            <small>填入会替换目标，首领沿用当前等级。开启接近后按名称定位，只在传送后目标居中且能读到距离时短按前进，偏离即停。</small>
+          </aside>
+          <small v-else-if="!embedded && selected.params.approachTarget">只在挑战目标已核对、能读到场地入口或奖励标记与距离时直行。方向或距离异常时停止。</small>
           <details v-if="!embedded && combatSchema" class="combat-options">
             <summary data-testid="combat-options">战斗策略 · {{ combatValues.rotateTeam ? '队伍轮换' : '当前角色' }}</summary>
             <div class="task-parameters">
@@ -372,6 +396,11 @@ function assign(key: string, value: unknown) {
               </template>
             </div>
           </details>
+          <aside v-if="!embedded && (combatSchema || 'teamCharacters' in selectedType.defaults)" class="task-advice">
+            <strong>专属策略 · 安可、维里奈、散华、守岸人、白芷</strong>
+            <small>未适配的角色填「通用」。以游戏内队伍顺序为准，轮换、解放与重击需单独开启。</small>
+            <button type="button" data-testid="fill-team" @click="fillTeam">填入{{ teamExample }} · 治疗位 2</button>
+          </aside>
           <AccountCards v-if="!embedded && selected.taskId === 'multi-account-daily'"
             :cards="selected.params.accounts as AccountCard[]" :shared="selected.params" @change="assign('accounts', $event)">
             <template #default="{ rows: tasks, update }">
@@ -386,6 +415,9 @@ function assign(key: string, value: unknown) {
 </template>
 
 <style scoped>
+.task-advice { display: grid; gap: 7px; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 12px; line-height: 1.6; }
+.task-advice button { justify-self: start; text-align: left; color: #4856bf; background: #eff1ff; border: 0; padding: 6px 9px; border-radius: 7px; }
+.task-advice button:hover { background: #e3e7ff; }
 .wuthering-settings { display: grid; gap: 18px; align-items: start; min-width: 0; }
 .wuthering-settings.two-columns { grid-template-columns: minmax(0, 1.8fr) minmax(240px, 1fr); }
 .task-settings { min-width: 0; }

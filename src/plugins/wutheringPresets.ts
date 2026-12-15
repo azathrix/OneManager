@@ -76,9 +76,9 @@ export const wutheringPresets: TablePreset[] = [
     id: 'weekly',
     name: '周常',
     tasks: ['probe-window', 'weekly-garden'],
-    page: '从索拉指南的周期挑战或周常乐园开始。',
+    page: '从大世界或索拉指南开始，可接在日常复核后。',
     effects: '最多运行 10 分钟，可能进入乐园挑战及战斗，达到周积分上限时停止。默认关闭周奖励领取。',
-    limits: '已有离线覆盖，入口、祝福选择和实机战斗仍待验证。',
+    limits: '调度中心可设置每天日常、周六追加此表。入口、祝福和离场待实机验证。',
     review: '我已核对周常乐园的任务范围和运行上限',
   },
 ]

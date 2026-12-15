@@ -4,85 +4,21 @@ use super::{
 };
 use std::time::Duration;
 
+mod hud;
+mod rotation;
+pub(in crate::plugins::wuthering) use hud::{full_concerto, Element, Frame};
+use rotation::{Character, Move, Visit, VisitAction};
+use Move::{Attack, Echo, Liberation, Resonance};
+
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(6);
 const HUD_TIMEOUT: Duration = Duration::from_secs(10);
 const HEAL_INTERVAL: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy)]
-enum Move {
-    Attack,
-    Echo,
-    Liberation,
-    Resonance,
-    Jump,
-}
-
-use Move::{Attack, Echo, Jump, Liberation, Resonance};
-
-impl Move {
-    fn input(self) -> Input {
-        match self {
-            Attack => Input::Click((0.5, 0.5)),
-            Echo => Input::Key(b'Q'.into()),
-            Liberation => Input::Key(b'R'.into()),
-            Resonance => Input::Key(b'E'.into()),
-            Jump => Input::Key(0x20),
-        }
-    }
-
-    fn cooling_down(self, lines: &[Line]) -> bool {
-        // 16:9 skill cooldown cells measured by OK-WW's BaseCombatTask.
-        let cell = match self {
-            Resonance => 0.82..0.86,
-            Echo => 0.86..0.91,
-            Liberation => 0.91..0.97,
-            Attack | Jump => return false,
-        };
-        lines.iter().any(|line| {
-            if !(0.86..0.93).contains(&line.y)
-                || line.x + line.width / 2.0 <= cell.start
-                || line.x - line.width / 2.0 >= cell.end
-            {
-                return false;
-            }
-            let text = compact(line).replace('．', ".");
-            let number = text.trim_end_matches(['s', '秒']);
-            number.contains('.')
-                && number
-                    .parse::<f32>()
-                    .is_ok_and(|n| (0.0..=180.0).contains(&n) && n > 0.0)
-        })
-    }
-}
-
 fn attack_input(hold: Duration) -> Input {
     if hold.is_zero() {
-        Attack.input()
+        Input::Click((0.5, 0.5))
     } else {
         Input::HoldLeft((0.5, 0.5), hold)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Character {
-    Generic,
-    Verina,
-    Shorekeeper,
-    Baizhi,
-}
-
-impl Character {
-    fn sequence(self, healing: bool) -> &'static [Move] {
-        // Tap sequences based on OK-WW character scripts. Gauge-dependent holds are omitted.
-        match self {
-            Self::Generic if healing => &[Resonance, Liberation],
-            Self::Generic => &[Attack, Resonance, Attack, Echo, Attack, Liberation],
-            Self::Verina => &[
-                Attack, Attack, Attack, Liberation, Resonance, Echo, Jump, Attack, Attack,
-            ],
-            Self::Shorekeeper => &[Echo, Liberation, Resonance, Attack],
-            Self::Baizhi => &[Liberation, Resonance, Echo, Attack],
-        }
     }
 }
 
@@ -118,13 +54,7 @@ impl Settings {
         } else if roster.trim().is_empty() {
             None
         } else {
-            let characters = roster.split([',', '，']).map(|name| match name.trim() {
-                "通用" => Ok(Character::Generic),
-                "维里奈" => Ok(Character::Verina),
-                "守岸人" => Ok(Character::Shorekeeper),
-                "白芷" => Ok(Character::Baizhi),
-                _ => Err("队伍角色仅支持通用、维里奈、守岸人和白芷".to_owned()),
-            });
+            let characters = roster.split([',', '，']).map(Character::from_name);
             Some(
                 characters
                     .collect::<Result<Vec<_>, _>>()?
@@ -158,13 +88,14 @@ impl Settings {
             Resonance => self.skill,
             Liberation => self.liberation,
             Echo => self.echo,
-            Attack | Jump => true,
+            Move::Heavy => !self.heavy_attack.is_zero(),
+            Attack | Move::Jump => true,
         }
     }
 }
 
 fn enemy(lines: &[Line]) -> Option<&Line> {
-    if blocked(lines) || !play_hud(lines) || !clear_center(lines, &[]) {
+    if blocked(lines) || !play_hud(lines) || !clear_center(lines, &[]) || fault(lines).is_some() {
         return None;
     }
     unique(lines.iter().filter(|line| enemy_label(line)))
@@ -238,12 +169,24 @@ pub(super) fn basic_input(
         Attack
     };
     if action.cooling_down(previous) || action.cooling_down(current) {
-        Attack.input()
+        Attack.input(Duration::ZERO)
     } else if matches!(action, Attack) && turn % 6 == 3 {
         // 从第 4 拍起每 6 拍最多替换一个计划普攻，保留技能及冷却时的补位。
         attack_input(heavy_attack)
     } else {
-        action.input()
+        action.input(Duration::ZERO)
+    }
+}
+
+struct Sight<'a> {
+    previous: &'a [Line],
+    current: &'a [Line],
+    concerto: Option<Element>,
+}
+
+impl Sight<'_> {
+    fn cooling_down(&self, action: Move) -> bool {
+        action.cooling_down(self.previous) || action.cooling_down(self.current)
     }
 }
 
@@ -323,13 +266,7 @@ impl Party {
         Input::Key((b'0' + to).into())
     }
 
-    fn confirm_slot(
-        &mut self,
-        io: &impl Control,
-        previous: &[Line],
-        current: &[Line],
-        elapsed: Duration,
-    ) -> Result<Option<(u8, bool)>, String> {
+    fn check_timeout(&self, elapsed: Duration) -> Result<(), String> {
         if let Some(swap) = &self.pending {
             if elapsed.saturating_sub(swap.sent_at) >= SWITCH_TIMEOUT {
                 return Err(format!(
@@ -338,6 +275,16 @@ impl Party {
                 ));
             }
         }
+        Ok(())
+    }
+
+    fn confirm_slot(
+        &mut self,
+        io: &impl Control,
+        previous: &[Line],
+        current: &[Line],
+        elapsed: Duration,
+    ) -> Result<Option<(u8, bool)>, String> {
         let Some(slot) = active_slot(current).filter(|slot| active_slot(previous) == Some(*slot))
         else {
             let since = *self.missing_since.get_or_insert(elapsed);
@@ -354,6 +301,7 @@ impl Party {
             if slot != swap.to {
                 return Err("队伍栏位变化与切换请求不符，自动战斗已停止".into());
             }
+            io.progress(&format!("已核实队伍栏位 {} → {slot}", swap.from));
             self.pending = None;
             if let Some(heal) = self.healing.take_if(|heal| heal.wounded_slot == slot) {
                 self.last_heal = Some(elapsed);
@@ -383,6 +331,7 @@ pub(in crate::plugins::wuthering) struct State {
     engaged: bool,
     lost_since: Option<Duration>,
     party: Party,
+    visit: Visit,
 }
 
 impl State {
@@ -394,6 +343,7 @@ impl State {
             engaged: false,
             lost_since: None,
             party: Party::default(),
+            visit: Visit::default(),
         }
     }
 
@@ -420,6 +370,7 @@ impl State {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::plugins::wuthering) fn next(
         &mut self,
         io: &impl Control,
@@ -427,7 +378,46 @@ impl State {
         current: &[Line],
         elapsed: Duration,
     ) -> Result<Option<Input>, String> {
+        self.observe(
+            io,
+            Sight {
+                previous,
+                current,
+                concerto: None,
+            },
+            elapsed,
+        )
+    }
+
+    pub(in crate::plugins::wuthering) fn next_frame(
+        &mut self,
+        io: &impl Control,
+        previous: &Frame,
+        current: &Frame,
+        elapsed: Duration,
+    ) -> Result<Option<Input>, String> {
+        self.observe(
+            io,
+            Sight {
+                previous,
+                current,
+                concerto: current
+                    .concerto
+                    .filter(|found| previous.concerto == Some(*found)),
+            },
+            elapsed,
+        )
+    }
+
+    fn observe(
+        &mut self,
+        io: &impl Control,
+        sight: Sight<'_>,
+        elapsed: Duration,
+    ) -> Result<Option<Input>, String> {
+        let (previous, current) = (sight.previous, sight.current);
         check_fault(previous, current)?;
+        self.party.check_timeout(elapsed)?;
         if !enemy_confirmed(previous, current) {
             self.observe_end(previous, current, elapsed)?;
             return Ok(None);
@@ -435,7 +425,7 @@ impl State {
         self.engaged = true;
         self.lost_since = None;
         if self.uses_team() {
-            self.team_input(io, previous, current, elapsed)
+            self.team_input(io, &sight, elapsed)
         } else {
             let input = basic_input(
                 previous,
@@ -461,7 +451,11 @@ impl State {
             return Ok(());
         }
         let disengaged = |lines: &[Line]| {
-            (!blocked(lines) && play_hud(lines) && !lines.iter().any(enemy_label))
+            (!blocked(lines)
+                && play_hud(lines)
+                && fault(lines).is_none()
+                && clear_center(lines, &[])
+                && !lines.iter().any(enemy_label))
                 || has(lines, &["挑战成功", "挑战完成", "挑战通关"])
         };
         if disengaged(previous) && disengaged(current) {
@@ -470,6 +464,7 @@ impl State {
             self.turn = 0;
             self.rotation_attacks = 0;
             self.party = Party::default();
+            self.visit = Visit::default();
             self.lost_since = None;
         } else if elapsed.saturating_sub(*self.lost_since.get_or_insert(elapsed)) >= HUD_TIMEOUT {
             return Err("战斗画面持续不明确，自动战斗已停止".into());
@@ -480,53 +475,56 @@ impl State {
     fn team_input(
         &mut self,
         io: &impl Control,
-        previous: &[Line],
-        current: &[Line],
+        sight: &Sight<'_>,
         elapsed: Duration,
     ) -> Result<Option<Input>, String> {
+        let (previous, current) = (sight.previous, sight.current);
         let Some((slot, changed)) = self.party.confirm_slot(io, previous, current, elapsed)? else {
             return Ok(None);
         };
-        if changed {
-            self.turn = 0;
-        }
-        if let Some(input) = self.start_heal(io, previous, current, slot, elapsed) {
-            return Ok(Some(input));
-        }
         let character = self
             .settings
             .roster
             .map_or(Character::Generic, |team| team[slot as usize - 1]);
+        if changed {
+            self.visit = Visit::new(slot, character, elapsed);
+            io.progress(&format!("已识别 {slot} 号位，使用{}策略", character.name()));
+        }
+        if let Some(input) = self.start_heal(io, previous, current, slot, elapsed) {
+            return Ok(Some(input));
+        }
         let healing = self.party.healing.is_some();
-        let sequence = character.sequence(healing);
-        while let Some(&action) = sequence.get(self.turn) {
-            self.turn += 1;
-            if self.settings.allows(action)
-                && !action.cooling_down(previous)
-                && !action.cooling_down(current)
-            {
-                if matches!(action, Attack) && !healing {
-                    // 轮换中第三个计划普攻可换成重击，治疗和换人照常。
+        match self.visit.next(io, &self.settings, sight, elapsed, healing) {
+            VisitAction::Wait => Ok(None),
+            VisitAction::Send(action) => {
+                if matches!(action, Attack) && !healing && character.uses_periodic_heavy() {
                     self.rotation_attacks = (self.rotation_attacks + 1) % 3;
                     if self.rotation_attacks == 0 {
                         return Ok(Some(attack_input(self.settings.heavy_attack)));
                     }
                 }
-                return Ok(Some(action.input()));
+                Ok(Some(action.input(self.settings.heavy_attack)))
+            }
+            VisitAction::Complete(reason) => {
+                if let Some(healing) = &self.party.healing {
+                    let wounded = healing.wounded_slot;
+                    let detail = if self.visit.heal_attempted {
+                        "治疗动作结束"
+                    } else {
+                        "没有可尝试的治疗技能"
+                    };
+                    io.progress(&format!("{slot} 号位{detail}，尝试切回 {wounded} 号位"));
+                    Ok(Some(self.party.switch_to(slot, wounded, elapsed)))
+                } else if self.settings.rotate {
+                    let target = slot % 3 + 1;
+                    io.progress(&format!("{slot} 号位{reason}，尝试切至 {target} 号位"));
+                    Ok(Some(self.party.switch_to(slot, target, elapsed)))
+                } else {
+                    self.visit = Visit::new(slot, character, elapsed);
+                    Ok(Some(Attack.input(Duration::ZERO)))
+                }
             }
         }
-        if let Some(healing) = &self.party.healing {
-            return Ok(Some(self.party.switch_to(
-                slot,
-                healing.wounded_slot,
-                elapsed,
-            )));
-        }
-        if self.settings.rotate {
-            return Ok(Some(self.party.switch_to(slot, slot % 3 + 1, elapsed)));
-        }
-        self.turn = 0;
-        Ok(Some(Attack.input()))
     }
 
     fn start_heal(

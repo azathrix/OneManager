@@ -3,8 +3,8 @@
   "gameId": "wuthering-waves",
   "name": "鸣潮",
   "taskId": "daily-checks",
-  "version": "0.3.10",
-  "releaseNotes": "支持按需启动、单账号登录就绪检查和领奖回执核对。新增任务面板、复制、禁用和单表运行。战斗可选重击，刷取可配置三人队。实机效果待验收。",
+  "version": "0.3.14",
+  "releaseNotes": "新增安可和散华策略，补充材料挑战转场、结算和乐园离场。材料挑战和两条声骸路线可选短距离接近，默认关闭。游戏内表现待验收。",
   "description": "默认连接已打开的鸣潮窗口，可选按需启动。请逐项核对会消耗游戏资源的设置。",
   "tasks": [
     {
@@ -96,42 +96,42 @@
       "name": "无音区",
       "category": "刷取与养成",
       "description": "按指南列表顺序选择无音区，每次领取消耗 60 波片。",
-      "defaults": { "guideIndex": 1, "runs": 1, "waveplateLimit": 60, "untilDaily": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
+      "defaults": { "guideIndex": 1, "runs": 1, "waveplateLimit": 60, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "forgery",
       "name": "凝素领域",
       "category": "刷取与养成",
       "description": "按指南列表顺序选择凝素领域，每次领取消耗 40 波片。",
-      "defaults": { "guideIndex": 1, "runs": 1, "waveplateLimit": 40, "untilDaily": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
+      "defaults": { "guideIndex": 1, "runs": 1, "waveplateLimit": 40, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "simulation",
       "name": "模拟领域",
       "category": "刷取与养成",
       "description": "选择经验或贝币，每次领取消耗 40 波片。",
-      "defaults": { "material": "贝币", "runs": 1, "waveplateLimit": 40, "untilDaily": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
+      "defaults": { "material": "贝币", "runs": 1, "waveplateLimit": 40, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "cultivation",
       "name": "培养目标",
       "category": "刷取与养成",
       "description": "按指南缺口选择培养资源，检查周次数和单次消耗，不替换其他目标。",
-      "defaults": { "category": "共鸣者突破材料", "runs": 1, "waveplateLimit": 60, "untilDaily": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
+      "defaults": { "category": "共鸣者突破材料", "runs": 1, "waveplateLimit": 60, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "nightmare-nest",
       "name": "梦魇巢穴",
       "category": "刷取与养成",
       "description": "按列表名称逐处吸收声骸。只吸收一次时在首处核实吸收后结束。",
-      "defaults": { "nestNames": "", "firstEchoOnly": true, "useLiberation": false, "combat": { "useResonanceSkill": true, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
+      "defaults": { "nestNames": "", "approachTarget": false, "firstEchoOnly": true, "useLiberation": false, "combat": { "useResonanceSkill": true, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "farm-echo",
       "name": "刷取 4C 声骸",
       "category": "刷取与养成",
       "description": "从当前首领、讨伐强敌、周本或特殊梦魇入口刷取，不领取需消耗波片或周本次数的奖励。",
-      "defaults": { "boss": "", "travelMode": "当前位置", "guideIndex": 1, "bossLevel": 0, "runs": 1, "respawnSeconds": 15, "pickUpEchoes": true, "useLiberation": false, "combat": { "useResonanceSkill": true, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
+      "defaults": { "boss": "", "travelMode": "当前位置", "approachTarget": false, "guideIndex": 1, "bossLevel": 0, "runs": 1, "respawnSeconds": 15, "pickUpEchoes": true, "useLiberation": false, "combat": { "useResonanceSkill": true, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "weekly-garden",

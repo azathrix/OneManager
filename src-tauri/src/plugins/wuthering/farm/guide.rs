@@ -4,12 +4,12 @@ use super::{
 };
 use std::collections::HashSet;
 
-const ROW_ACTIONS: &[&str] = &["前往", "传送", "挑战", "前往挑战", "追踪"];
+const ROW_ACTIONS: &[&str] = &["前往", "传送", "挑战", "前往挑战", "直接挑战", "追踪"];
 const MAX_SCROLLS: usize = 30;
 
 pub(super) fn names(page: &str) -> &'static [&'static str] {
     match page {
-        "模拟领域" => &["模拟领域"],
+        "模拟领域" => &["模拟领域", "模拟训练"],
         "凝素领域" => &["凝素领域"],
         "无音区" => &["无音区", "无音清剿"],
         "培养目标" => &["培养目标"],
@@ -69,6 +69,18 @@ pub(super) struct Row {
 pub(super) enum Search {
     Found(Pair, Row),
     Missing(Pair),
+}
+
+pub(super) fn simulation_entry(screen: &Pair) -> Option<Point> {
+    if !screen.both(|lines| selected_page(lines, "模拟领域")) {
+        return None;
+    }
+    screen.target(|lines| {
+        let (x, y) = super::one(lines, |line| {
+            line.x > 0.62 && ROW_ACTIONS.contains(&compact(line).as_str())
+        })?;
+        (x > 0.87 && y > 0.81).then_some((x, y))
+    })
 }
 
 pub(super) fn other_nest_tab(screen: &Pair) -> Option<(&'static str, Point)> {
@@ -167,30 +179,29 @@ fn scroll(io: &impl Control, rows: &[Row], detents: i16) -> Result<Pair, String>
     Pair::read(io)
 }
 
-fn matching_row(rows: &[Row], wanted: Option<&str>) -> Option<usize> {
-    let name = wanted?;
-    rows.iter().position(|row| row.name == name)
-}
-
-fn verified_name(screen: &Pair, page: &str, wanted: &str) -> Option<Row> {
+fn verified_name(screen: &Pair, page: &str, matches: &impl Fn(&str) -> bool) -> Option<Row> {
     if !screen.both(|lines| selected_page(lines, page)) {
         return None;
     }
-    let point = screen.target(|lines| {
-        let (_, y) = super::one(lines, |line| {
-            (0.22..0.68).contains(&line.x) && compact(line) == wanted
+    let locate = |lines: &[Line]| {
+        let (x, y) = super::one(lines, |line| {
+            (0.22..0.8).contains(&line.x) && matches(&compact(line))
         })?;
-        super::one(lines, |line| {
+        let name = lines
+            .iter()
+            .find(|line| (line.x, line.y) == (x, y))
+            .map(compact)?;
+        let point = super::one(lines, |line| {
             line.x > 0.62
                 && (0.17..0.95).contains(&line.y)
-                && (line.y - y).abs() < 0.047
+                && (line.y - y).abs() < 0.06
                 && ROW_ACTIONS.contains(&compact(line).as_str())
-        })
-    })?;
-    Some(Row {
-        name: wanted.to_owned(),
-        point,
-    })
+        })?;
+        Some(Row { name, point })
+    };
+    let first = locate(&screen.0)?;
+    let last = locate(&screen.1)?;
+    (first.name == last.name && same(first.point, last.point)).then_some(last)
 }
 
 fn top(io: &impl Control, page: &str, mut rows: Vec<Row>) -> Result<(Pair, Vec<Row>), String> {
@@ -210,22 +221,47 @@ fn top(io: &impl Control, page: &str, mut rows: Vec<Row>) -> Result<(Pair, Vec<R
 
 pub(super) fn find_row(
     io: &impl Control,
-    mut screen: Pair,
+    screen: Pair,
     page: &str,
     wanted: Option<&str>,
     ordinal: Option<usize>,
 ) -> Result<Search, String> {
+    if let Some(ordinal) = ordinal {
+        return find(
+            io,
+            screen,
+            page,
+            |name| wanted.is_none_or(|w| name == w),
+            Some(ordinal),
+        );
+    }
+    find_matching_row(io, screen, page, |name| wanted == Some(name))
+}
+
+pub(super) fn find_matching_row(
+    io: &impl Control,
+    screen: Pair,
+    page: &str,
+    matches: impl Fn(&str) -> bool,
+) -> Result<Search, String> {
+    find(io, screen, page, matches, None)
+}
+
+fn find(
+    io: &impl Control,
+    mut screen: Pair,
+    page: &str,
+    matches: impl Fn(&str) -> bool,
+    ordinal: Option<usize>,
+) -> Result<Search, String> {
     if ordinal.is_none() {
-        if let Some(row) = wanted.and_then(|name| verified_name(&screen, page, name)) {
+        if let Some(row) = verified_name(&screen, page, &matches) {
             return Ok(Search::Found(screen, row));
         }
     }
     let mut rows = verified_rows(&screen, page)?;
     // A saved guide ordinal is relative to the visible list where the task starts.
     if ordinal.is_none() {
-        if let Some(index) = matching_row(&rows, wanted) {
-            return Ok(Search::Found(screen, rows.swap_remove(index)));
-        }
         (screen, rows) = top(io, page, rows)?;
     }
     let mut seen: HashSet<_> = rows.iter().map(|row| row.name.clone()).collect();
@@ -234,11 +270,19 @@ pub(super) fn find_row(
         let index = if let Some(ordinal) = ordinal {
             ordinal.checked_sub(first).filter(|&i| i < rows.len())
         } else {
-            matching_row(&rows, wanted)
+            let mut positions = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| matches(&row.name));
+            let first = positions.next().map(|(index, _)| index);
+            if positions.next().is_some() {
+                return Err("指南中有多个符合所选条件的目标，已停止。".into());
+            }
+            first
         };
         if let Some(index) = index {
             let row = rows.swap_remove(index);
-            if wanted.is_some_and(|name| row.name != name) {
+            if !matches(&row.name) {
                 return Err(format!(
                     "指南第 {} 行为「{}」，与指定首领名称不一致。",
                     first + index,

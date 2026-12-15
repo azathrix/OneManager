@@ -28,6 +28,10 @@ impl Control for Screens {
     fn wait(&self, _: u64) -> Result<(), String> {
         Ok(())
     }
+    fn walk_forward(&self, _: std::time::Instant) -> Result<(), String> {
+        self.actions.borrow_mut().push("walk".into());
+        Ok(())
+    }
     fn key(&self, key: u16) -> Result<(), String> {
         self.actions.borrow_mut().push(format!("key {key}"));
         Ok(())

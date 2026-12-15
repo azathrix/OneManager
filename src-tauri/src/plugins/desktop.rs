@@ -131,8 +131,8 @@ fn hold_with_release(
     match (result, release.finish()) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(reason), Ok(())) => Err(reason),
-        (Ok(()), Err(release)) => Err(format!("未能释放游戏窗口左键。{release}")),
-        (Err(reason), Err(release)) => Err(format!("{reason} 未能释放游戏窗口左键。{release}")),
+        (Ok(()), Err(release)) => Err(format!("未能释放游戏窗口按键。{release}")),
+        (Err(reason), Err(release)) => Err(format!("{reason} 未能释放游戏窗口按键。{release}")),
     }
 }
 
@@ -222,6 +222,12 @@ impl Session<'_> {
 
 impl Session<'_> {
     pub(super) fn send_key(&self, key: u16) -> Result<(), String> {
+        self.post_key(key, None)
+    }
+    pub(super) fn walk_forward_until(&self, release_at: Instant) -> Result<(), String> {
+        self.post_key(b'W'.into(), Some(release_at))
+    }
+    fn post_key(&self, key: u16, release_at: Option<Instant>) -> Result<(), String> {
         let hwnd = self.target()?;
         let scan = unsafe { MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC) };
         if !(1..=255).contains(&scan) {
@@ -239,9 +245,35 @@ impl Session<'_> {
             }
             .map_err(|e| denied(e.code().0 as u32 & 0xffff))
         };
-        post(WM_KEYDOWN, down)?;
-        self.1.check_owner()?;
-        post(WM_KEYUP, down | 0xc0000000)?;
+        let release = || {
+            self.1.check_owner()?;
+            post(WM_KEYUP, down | 0xc0000000)
+        };
+        if let Some(end) = release_at {
+            self.0.check()?;
+            self.1.check_owner()?;
+            if Instant::now() >= end {
+                return Err("移动前已超时。".into());
+            }
+            hold_with_release(
+                || post(WM_KEYDOWN, down),
+                || {
+                    while Instant::now() < end {
+                        self.0.check()?;
+                        self.1.check()?;
+                        thread::sleep(
+                            end.saturating_duration_since(Instant::now())
+                                .min(Duration::from_millis(25)),
+                        );
+                    }
+                    Ok(())
+                },
+                release,
+            )?;
+        } else {
+            post(WM_KEYDOWN, down)?;
+            release()?;
+        }
         self.0.check()
     }
     pub(super) fn wheel(&self, point: Point, detents: i16) -> Result<(), String> {

@@ -316,9 +316,9 @@ impl Assist {
         let team_ocr = combat.as_ref().is_some_and(combat::State::uses_team);
         let read = || {
             if team_ocr {
-                io.read_combat()
+                io.read_combat_frame()
             } else {
-                io.read(false)
+                io.read(false).map(combat::Frame::from)
             }
         };
         let mut counts = [0; Kind::NAMES.len()];
@@ -346,7 +346,7 @@ impl Assist {
             });
             let current = options.observe(&current_lines, skip_requested)?;
             let combat_input = match &mut combat {
-                Some(state) => state.next(io, &previous_lines, &current_lines, elapsed)?,
+                Some(state) => state.next_frame(io, &previous_lines, &current_lines, elapsed)?,
                 None => None,
             };
             if let Some(input) = combat_input {
@@ -901,7 +901,9 @@ mod tests {
     struct Fake {
         frames: RefCell<VecDeque<Vec<Line>>>,
         sent: RefCell<Vec<Input>>,
+        messages: RefCell<Vec<String>>,
         cancel_on_wait: bool,
+        cancel_during_hold: bool,
         held_frames: Vec<Vec<Line>>,
         released: std::cell::Cell<usize>,
     }
@@ -939,7 +941,11 @@ mod tests {
                 .push(Input::HoldLeft(point, duration));
             let result = self.held_frames.iter().try_for_each(|frame| observe(frame));
             self.released.set(self.released.get() + 1);
-            result
+            result?;
+            if self.cancel_during_hold {
+                return Err("任务已取消".into());
+            }
+            Ok(())
         }
 
         fn move_to(&self, point: Point) -> Result<(), String> {
@@ -947,7 +953,9 @@ mod tests {
             Ok(())
         }
 
-        fn progress(&self, _: &str) {}
+        fn progress(&self, message: &str) {
+            self.messages.borrow_mut().push(message.into());
+        }
     }
 
     fn line(text: &str, x: f32, y: f32) -> Line {
@@ -1419,6 +1427,16 @@ mod tests {
             .unwrap();
         assert!(matches!(io.sent.borrow().as_slice(), [Input::Click(_)]));
         assert_eq!(io.released.get(), 0);
+
+        let io = Fake {
+            cancel_during_hold: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            input.send_combat(&io, Instant::now() + Duration::from_secs(2)),
+            Err("任务已取消".into())
+        );
+        assert_eq!(io.released.get(), 1);
     }
 
     #[test]
@@ -1519,6 +1537,113 @@ mod tests {
     }
 
     #[test]
+    fn dedicated_team_rotates_from_encore_burst_to_verina_and_sanhua() {
+        use combat::{Element, Frame};
+
+        let io = Fake::default();
+        let settings = combat::Settings::new(true, true, true, true, "安可，维里奈，散华", 2, 40)
+            .unwrap()
+            .with_heavy_attack(900)
+            .unwrap();
+        let mut state = combat::State::new(settings);
+        let frame = |slot| Frame::from(fight(slot, "12000/12000"));
+        let encore = frame(1);
+        let mut burst = encore.clone();
+        burst.lines.push(line("16.4", 0.94, 0.90));
+        let verina = frame(2);
+        let verina_full = Frame {
+            concerto: Some(Element::Spectro),
+            ..verina.clone()
+        };
+        let sanhua = frame(3);
+        let mut ice = Frame {
+            concerto: Some(Element::Glacio),
+            ..sanhua.clone()
+        };
+        ice.lines.push(line("14.9", 0.94, 0.90));
+
+        let mut next = |before: &Frame, now: &Frame, millis| {
+            state
+                .next_frame(&io, before, now, Duration::from_millis(millis))
+                .unwrap()
+        };
+        assert!(matches!(next(&encore, &encore, 0), Some(Input::Key(82))));
+        assert!(next(&encore, &burst, 500).is_none());
+        assert!(matches!(next(&burst, &burst, 1000), Some(Input::Key(69))));
+        assert!(matches!(next(&burst, &burst, 1500), Some(Input::Click(_))));
+        assert!(matches!(next(&burst, &burst, 9500), Some(Input::Key(50))));
+
+        assert!(next(&burst, &verina_full, 10_000).is_none());
+        assert!(matches!(
+            next(&verina, &verina_full, 10_500),
+            Some(Input::Click(_))
+        ));
+        assert!(matches!(
+            next(&verina_full, &verina_full, 11_000),
+            Some(Input::Key(51))
+        ));
+
+        assert!(next(&verina_full, &sanhua, 11_500).is_none());
+        assert!(matches!(
+            next(&sanhua, &sanhua, 12_000),
+            Some(Input::Key(82))
+        ));
+        assert!(next(&sanhua, &ice, 12_500).is_none());
+        let heavy = next(&ice, &ice, 13_000).unwrap();
+        assert!(matches!(heavy, Input::HoldLeft(_, hold) if hold == Duration::from_millis(900)));
+        heavy
+            .send_combat(&io, Instant::now() + Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(io.released.get(), 1);
+
+        ice.lines.push(line("7.0", 0.84, 0.90));
+        assert!(matches!(next(&ice, &ice, 14_500), Some(Input::Key(81))));
+        assert!(matches!(next(&ice, &ice, 15_000), Some(Input::Click(_))));
+        assert!(matches!(next(&ice, &ice, 15_500), Some(Input::Key(49))));
+        assert!(next(&ice, &burst, 16_000).is_none());
+        assert!(matches!(next(&burst, &burst, 16_500), Some(Input::Key(69))));
+        assert!(state.confirm_exit().is_ok());
+        let messages = io.messages.borrow();
+        for expected in ["进入爆发窗口", "已确认协奏满", "尝试长按破冰", "栏位 3 → 1"]
+        {
+            assert!(messages.iter().any(|message| message.contains(expected)));
+        }
+    }
+
+    #[test]
+    fn missing_or_single_frame_cooldown_does_not_trigger_character_followup() {
+        for (slot, fallback) in [(1, b'E'), (3, b'E')] {
+            let io = Fake::default();
+            let settings =
+                combat::Settings::new(true, true, false, true, "安可,维里奈,散华", 0, 40)
+                    .unwrap()
+                    .with_heavy_attack(900)
+                    .unwrap();
+            let mut state = combat::State::new(settings);
+            let view = fight(slot, "12000/12000");
+            let mut spurious = view.clone();
+            spurious.push(line("7.6", 0.94, 0.90));
+            assert!(matches!(
+                state.next(&io, &view, &view, Duration::ZERO).unwrap(),
+                Some(Input::Key(82))
+            ));
+            assert!(state
+                .next(&io, &view, &spurious, Duration::from_millis(500))
+                .unwrap()
+                .is_none());
+            assert!(matches!(
+                state.next(&io, &spurious, &view, Duration::from_secs(4)).unwrap(),
+                Some(Input::Key(key)) if key == u16::from(fallback)
+            ));
+            assert!(io
+                .messages
+                .borrow()
+                .iter()
+                .any(|message| message.contains("未确认共鸣解放")));
+        }
+    }
+
+    #[test]
     fn combat_heals_only_stable_low_health_and_waits_for_a_verified_return() {
         let io = Fake::default();
         let settings = combat::Settings::new(true, true, false, false, "", 3, 40).unwrap();
@@ -1540,6 +1665,50 @@ mod tests {
         assert!(next(&healer, &restored).is_none());
         assert!(matches!(next(&restored, &restored), Some(Input::Click(_))));
         assert!(state.finish().is_ok());
+    }
+
+    #[test]
+    fn verina_treats_low_health_before_resuming_the_dedicated_rotation() {
+        use combat::{Element, Frame};
+
+        let io = Fake::default();
+        let settings =
+            combat::Settings::new(true, true, true, true, "安可,维里奈,散华", 2, 40).unwrap();
+        let mut state = combat::State::new(settings);
+        let healthy = Frame::from(fight(1, "12000/12000"));
+        let wounded = Frame::from(fight(1, "4000/12000"));
+        let restored = Frame::from(fight(1, "7200/12000"));
+        let mut healer = Frame {
+            concerto: Some(Element::Spectro),
+            ..fight(2, "16000/16000").into()
+        };
+        healer.lines.push(line("5.0", 0.94, 0.90));
+        let mut next = |before: &Frame, now: &Frame, tick: u64| {
+            state
+                .next_frame(&io, before, now, Duration::from_millis(tick * 500))
+                .unwrap()
+        };
+
+        assert!(matches!(next(&healthy, &healthy, 0), Some(Input::Key(82))));
+        assert!(next(&healthy, &wounded, 1).is_none());
+        assert!(matches!(next(&wounded, &wounded, 2), Some(Input::Key(50))));
+        assert!(next(&wounded, &healer, 3).is_none());
+        assert!(matches!(next(&healer, &healer, 4), Some(Input::Key(69))));
+        assert!(matches!(next(&healer, &healer, 5), Some(Input::Key(32))));
+        assert!(matches!(next(&healer, &healer, 6), Some(Input::Click(_))));
+        assert!(matches!(next(&healer, &healer, 7), Some(Input::Click(_))));
+        assert!(matches!(next(&healer, &healer, 8), Some(Input::Key(49))));
+        assert!(next(&healer, &restored, 9).is_none());
+        assert!(matches!(
+            next(&restored, &restored, 10),
+            Some(Input::Key(82))
+        ));
+        assert!(state.confirm_exit().is_ok());
+        assert!(io
+            .messages
+            .borrow()
+            .iter()
+            .any(|message| message.contains("血量 33% → 60%")));
     }
 
     #[test]

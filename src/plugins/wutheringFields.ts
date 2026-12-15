@@ -1,3 +1,9 @@
+import routes from '../../src-tauri/src/plugins/wuthering/routes.json'
+
+export const echoRoutes = routes
+export const teamExample = '安可，维里奈，散华'
+const specialists = ['安可', '维里奈', '散华', '守岸人', '白芷']
+
 interface Field {
   label: string
   min?: number
@@ -26,7 +32,7 @@ export const fields: Record<string, Field> = {
   useEchoSkill: { label: '使用声骸技能' },
   heavyAttackMs: { label: '重击时长（毫秒）', min: 0, max: 1500, hint: '0 关闭，启用时填 200–1500。仅在确认战斗画面后按住左键' },
   rotateTeam: { label: '轮换队伍成员' },
-  teamCharacters: { label: '队伍角色', hint: '按 1–3 号位填写，用逗号分隔。支持通用、维里奈、守岸人、白芷，留空使用通用策略' },
+  teamCharacters: { label: '队伍角色', hint: '按 1–3 号位填写，用逗号分隔。未适配的角色填「通用」，全队通用可留空' },
   healerSlot: { label: '治疗位', min: 0, max: 3, hint: '填 1–3 号位，0 关闭低血量切换' },
   healBelowPercent: { label: '治疗触发血量（%）', min: 1, max: 99 },
   autoLogin: { label: '自动登录' },
@@ -42,6 +48,7 @@ export const fields: Record<string, Field> = {
   material: { label: '材料', choices: ['共鸣者经验', '武器经验', '贝币'] },
   category: { label: '培养方向', choices: ['共鸣者突破材料', '技能升级材料', '声骸套装无音区', '声骸套装梦魇巢穴'] },
   nestNames: { label: '巢穴名称', min: 1, max: 200, hint: '与游戏中显示的一致，最多 10 处，用逗号分隔' },
+  approachTarget: { label: '短距离接近目标' },
   firstEchoOnly: { label: '只吸收一次' },
   boss: { label: '首领名称', min: 1, hint: '请填写游戏中显示的名称' },
   travelMode: { label: '首领入口', choices: ['当前位置', '讨伐强敌', '周本挑战', '特殊梦魇'] },
@@ -88,11 +95,20 @@ export function optionIssue(id: string, params: Record<string, unknown>) {
   if (Number(params.healerSlot) > 0 && !(params.useResonanceSkill || params.useLiberation)) return '启用治疗位需要开启共鸣技能或共鸣解放。'
   if (typeof params.teamCharacters === 'string' && params.teamCharacters.trim()) {
     const team = params.teamCharacters.split(/[,，]/).map(name => name.trim())
-    if (team.length !== 3 || team.some(name => !['通用', '维里奈', '守岸人', '白芷'].includes(name))) return '请按队伍顺序填写三个受支持的角色名，其他角色填通用。'
+    if (team.length !== 3 || team.some(name => name !== '通用' && !specialists.includes(name))) return '请按队伍顺序填写三个受支持的角色名，其他角色填通用。'
   }
   if (id === 'claim-daily' && !(params.claimGoals || params.claimMilestones)) return '请至少选择一类日常奖励。'
   if (id === 'continuous-assist' && !['autoLogin', 'skipDialog', 'fastTravel', 'autoPickup', 'autoCombat', 'resetMouse'].some(key => params[key])) return '请至少开启一项辅助。'
   if (Number(params.durationSeconds) * 1000 <= Number(params.sampleIntervalMs)) return '识别间隔须短于辅助时长。'
+  if (params.approachTarget && ['farm-echo', 'nightmare-nest'].includes(id)) {
+    const nest = id === 'nightmare-nest'
+    const page = nest ? '梦魇巢穴' : params.travelMode
+    const names = String(nest ? params.nestNames : params.boss).split(/[,，]/)
+    if ((!nest && (names.length !== 1 || params.bossLevel !== 0)) ||
+        !names.every(n => routes.some(r => r.task === id && r.page === page && r.target === n.trim()))) {
+      return '接近目标需要选择下方支持的路线，首领等级设为 0。'
+    }
+  }
   if (id === 'nightmare-nest') {
     const names = String(params.nestNames).split(/[,，]/).map(s => s.trim())
     if (names.some(n => !n || Array.from(n).length > 40) || new Set(names).size !== names.length || names.length > 10) return '请填写 1–10 个不重复的巢穴名称。'

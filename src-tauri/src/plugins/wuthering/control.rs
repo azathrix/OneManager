@@ -1,5 +1,8 @@
-use super::{Line, Point, Session};
-use std::{thread, time::Duration};
+use super::{assist::combat, Line, Point, Session};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 pub(super) trait Control {
     fn preflight(&self) -> Result<(), String> {
@@ -8,6 +11,12 @@ pub(super) trait Control {
     fn read(&self, score: bool) -> Result<Vec<Line>, String>;
     fn read_combat(&self) -> Result<Vec<Line>, String> {
         self.read(false)
+    }
+    fn read_combat_frame(&self) -> Result<combat::Frame, String> {
+        self.read_combat().map(Into::into)
+    }
+    fn walk_forward(&self, _until: Instant) -> Result<(), String> {
+        Err("当前控制器不支持定向移动。".into())
     }
     fn wait(&self, ms: u64) -> Result<(), String>;
     fn key(&self, key: u16) -> Result<(), String>;
@@ -35,6 +44,12 @@ impl Control for Session<'_> {
         self.target().map(|_| ())
     }
     fn read_combat(&self) -> Result<Vec<Line>, String> {
+        Ok(self.read_combat_frame()?.lines)
+    }
+    fn walk_forward(&self, until: Instant) -> Result<(), String> {
+        self.walk_forward_until(until)
+    }
+    fn read_combat_frame(&self) -> Result<combat::Frame, String> {
         self.0.check()?;
         self.1.check()?;
         let slots = [0.206, 0.328, 0.450].map(|y| crate::vision::TextRegion {
@@ -44,10 +59,11 @@ impl Control for Session<'_> {
             bottom: y + 0.022,
             foreground_rgb: |r, g, b| r.min(g).min(b) >= 210,
         });
-        let (lines, ()) = crate::vision::read_frame(self.1.hwnd(), slots, |_| ())?;
+        let (lines, concerto) =
+            crate::vision::read_frame(self.1.hwnd(), slots, combat::full_concerto)?;
         self.0.check()?;
         self.1.check()?;
-        Ok(lines)
+        Ok(combat::Frame { lines, concerto })
     }
     fn read(&self, score: bool) -> Result<Vec<Line>, String> {
         self.0.read(self.1, score.then(super::score_region))

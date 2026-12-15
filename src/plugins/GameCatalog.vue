@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { ChevronRight, Plus, RotateCw } from '@lucide/vue'
+import { ChevronRight, LoaderCircle, Plus, RotateCw } from '@lucide/vue'
+import type { FeedEntry } from '../useScheduler'
 import GameIcon from '../GameIcon.vue'
 import { coverFor, game, type Plugin } from '../model'
 
@@ -12,10 +13,15 @@ const props = defineProps<{
   busy: boolean
   activeRun?: boolean
   loading: boolean
+  checking: boolean
+  loadingArtwork: Set<string>
+  feed: FeedEntry[]
 }>()
 const emit = defineEmits<{ open: [id: string]; install: [id: string]; reload: [] }>()
 const onlyInstalled = defineModel<boolean>('onlyInstalled', { required: true })
 const icons = defineModel<boolean>('icons', { required: true })
+const artwork = computed(() => new Map(props.feed.map(entry => [entry.id,
+  icons.value ? entry.iconSha256 ?? entry.coverSha256 : entry.coverSha256 ?? entry.iconSha256])))
 const visibleGames = computed(() => props.plugins
   .filter(plugin => !onlyInstalled.value || props.installed.includes(plugin.gameId))
   .map(plugin => ({
@@ -23,14 +29,18 @@ const visibleGames = computed(() => props.plugins
     version: plugin.version,
     installed: props.installed.includes(plugin.gameId),
     cover: coverFor(plugin.gameId),
+    pending: props.loadingArtwork.has(artwork.value.get(plugin.gameId) ?? ''),
   })))
 </script>
 
 <template>
   <header class="catalog-heading">
     <h1>游戏中心</h1>
-    <span v-if="installing" class="muted" role="status">正在下载并校验插件…</span>
-    <button v-else-if="reloadNeeded && !loading" type="button" class="btn secondary" data-testid="catalog-reload"
+    <span v-if="installing" class="catalog-progress" role="status"><LoaderCircle class="spin" :size="16"/>正在下载并校验插件</span>
+    <span v-else-if="checking && plugins.length" class="catalog-progress" role="status" data-testid="catalog-checking">
+      <LoaderCircle class="spin" :size="16"/>正在检查更新
+    </span>
+    <button v-else-if="reloadNeeded && !loading && !checking" type="button" class="btn secondary" data-testid="catalog-reload"
       title="部分内容加载失败，详情请查看设置" :disabled="busy" @click="emit('reload')"><RotateCw/>重新加载</button>
     <div class="choice" role="group" aria-label="游戏布局">
       <button type="button" :aria-pressed="!icons" data-testid="game-view-cover" @click="icons = false">封面</button>
@@ -51,7 +61,8 @@ const visibleGames = computed(() => props.plugins
         :disabled="busy || (!entry.installed && (activeRun || loading))"
         :title="activeRun && !entry.installed ? '运行结束后可安装插件' : undefined"
         @click="entry.installed ? emit('open', entry.id) : emit('install', entry.id)">
-        <GameIcon v-if="icons || !entry.cover" :id="entry.id" :title="entry.title"/>
+        <LoaderCircle v-if="entry.pending" class="spin art-spinner" aria-label="正在加载图片" :size="24"/>
+        <GameIcon v-else-if="icons || !entry.cover" :id="entry.id" :title="entry.title"/>
         <img v-else class="game-cover" :src="entry.cover" alt="" draggable="false">
         <span class="card-caption">
           <span class="card-name">
@@ -64,14 +75,22 @@ const visibleGames = computed(() => props.plugins
       </button>
     </li>
   </ul>
+  <div v-else-if="loading || (checking && !plugins.length)" class="catalog-empty catalog-wait" role="status" data-testid="catalog-loading">
+    <LoaderCircle class="spin" :size="28" aria-hidden="true"/>
+    <span>正在加载插件</span>
+  </div>
   <div v-else class="catalog-empty">
-    <p>{{ loading ? '正在读取插件…' : onlyInstalled ? '还没有已安装的游戏。' : reloadNeeded ? '暂时无法加载插件。' : '游戏目录暂无插件。' }}</p>
+    <p>{{ onlyInstalled ? '还没有已安装的游戏。' : reloadNeeded ? '暂时无法加载插件。' : '游戏目录暂无插件。' }}</p>
     <button v-if="onlyInstalled" class="btn primary" type="button" @click="onlyInstalled = false"><Plus/>安装插件</button>
   </div>
 </template>
 
 <style scoped>
 .catalog-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 5px 0 16px; }
+.catalog-progress { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+.catalog-wait { align-content: center; gap: 12px; min-height: 220px; font-size: 13px; }
+.catalog-progress svg, .catalog-wait svg { color: var(--plugin-accent); }
+.art-spinner { margin: auto; }
 h1 { color: var(--white); font-size: 25px; margin-right: auto; }
 .choice { display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px; background: #eef0f6; }
 .choice button { border-radius: 8px; min-height: 29px; padding: 4px 11px; color: #485675; font-size: 13px; }

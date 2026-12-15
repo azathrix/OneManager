@@ -12,7 +12,7 @@ import RunPlan from './RunPlan.vue'
 import brand from './assets/maid.png'
 
 const { data, busy, cancelling, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins,
-  settings, repository, reloadNeeded, installPackage, runManual, startResident, saveWorkspace, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
+  settings, repository, reloadNeeded, checkingUpdates, loadingArtwork, installPackage, runManual, startResident, saveWorkspace, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
   remove, run, runProfile, cancel } = useScheduler()
 const pages = [
   { id: 'dashboard', name: '控制台', icon: SquareTerminal },
@@ -195,6 +195,7 @@ async function confirmExecution() {
           @cancel="cancel" @locate="locate" @run="showConfirmation('run', $event)"/>
         <div v-show="page === 'plugins'">
           <PluginView ref="pluginView" :reload-needed="reloadNeeded" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
+            :checking="checkingUpdates" :loading-artwork="loadingArtwork"
             :error="error" :disabled="!ready || busy" :save-profile="saveProfile" :active-run="!!active"
             :settings="settings" :start-resident="startResident" :save-workspace="saveWorkspace"
             :active="active" :feed="repository.plugins" @stop="cancel" :install-game="installGame" :disable-game="disableGame" :save-path="savePath"
@@ -207,7 +208,7 @@ async function confirmExecution() {
         </div>
         <div v-show="page === 'settings'">
           <p v-if="error || pluginsError" class="warning" role="alert">{{ error || pluginsError }}</p>
-          <RepositorySettings :status="repository" :loading="pluginsLoading" :busy="busy || !!active"
+          <RepositorySettings :status="repository" :loading="pluginsLoading || checkingUpdates" :busy="busy || !!active"
             @refresh="refreshPlugins" @update="installGame"/>
         </div>
       </div>

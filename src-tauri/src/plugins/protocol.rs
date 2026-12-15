@@ -39,7 +39,7 @@ pub(crate) struct Task {
 }
 
 impl Manifest {
-    pub(super) fn check(&self, game_id: &str) -> Result<(), String> {
+    pub(crate) fn check(&self, game_id: &str) -> Result<(), String> {
         if self.protocol != VERSION
             || self.game_id != game_id
             || self.task_id.is_empty()

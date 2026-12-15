@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { access, copyFile, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -252,37 +252,56 @@ async function dashboard(page, name = '鸣潮任务') {
   await expect(page.getByTestId('group-title')).toHaveText(name);
 }
 
+async function traceCatalogRequests(page, { pauseRemote = false } = {}) {
+  // 只暂停远端目录请求，其他 IPC 和目录响应均交给真实后端。
+  await page.addInitScript(({ pauseRemote }) => {
+    const original = window.fetch.bind(window);
+    const calls = [];
+    let gate;
+    let release;
+    const pause = () => { gate = new Promise(resolve => { release = resolve; }); };
+    const resume = () => { release(); gate = undefined; };
+    window.catalogTrace = { calls, pause, resume };
+    if (pauseRemote) pause();
+    window.fetch = async (input, options) => {
+      const url = typeof input === 'string' ? new URL(input, location.href) : null;
+      if (url?.hostname === 'ipc.localhost') {
+        if (url.pathname === '/local_plugin_catalog') calls.push('local_plugin_catalog');
+        if (url.pathname === '/plugin_catalog') {
+          const { cached } = JSON.parse(options.body);
+          calls.push(cached);
+          if (cached === false && gate) await gate;
+        }
+      }
+      return original(input, options);
+    };
+  }, { pauseRemote });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  return {
+    calls: () => page.evaluate(() => window.catalogTrace.calls),
+    pause: () => page.evaluate(() => window.catalogTrace.pause()),
+    resume: () => page.evaluate(() => window.catalogTrace.resume()),
+  };
+}
+
 test('启动只自动刷新一次，切页和详情返回复用目录，检测路径只读本地', {
   skip: process.platform !== 'win32' && '需要 Windows WebView2',
   timeout: 45_000,
 }, async t => {
-  const local = join(root, '.local');
-  await mkdir(local, {recursive: true});
-  const data = await mkdtemp(join(local, 'desktop-catalog-'));
+  const data = await desktopData('desktop-catalog');
   const {page} = await launchDesktop(t, data);
   const id = key => page.getByTestId(key);
-  // Count actual IPC requests in a fresh document. Leave all responses to the real backend.
-  await page.addInitScript(() => {
-    const original = window.fetch.bind(window);
-    window.catalogCalls = [];
-    window.fetch = (input, options) => {
-      const url = typeof input === 'string' ? new URL(input, location.href) : null;
-      if (url?.hostname === 'ipc.localhost' && url.pathname === '/plugin_catalog') {
-        window.catalogCalls.push(JSON.parse(options.body).cached);
-      }
-      return original(input, options);
-    };
-  });
-  await page.reload({waitUntil: 'domcontentloaded'});
-  const calls = () => page.evaluate(() => window.catalogCalls);
+  const {calls} = await traceCatalogRequests(page);
+  const startup = ['local_plugin_catalog', false];
   await expect(id('repository-plugin-row')).toHaveCount(2);
-  expect(await calls()).toEqual([false]);
+  await expect.poll(calls).toEqual(startup);
+  await expect(id('repository-refresh')).toBeEnabled();
   for (let i = 0; i < 3; i++) {
     await id('plugins-nav').click();
     await expect(id('plugin-wuthering-waves')).toBeEnabled();
     await id('dashboard-nav').click();
   }
-  expect(await calls()).toEqual([false]);
+  expect(await calls()).toEqual(startup);
   await id('plugins-nav').click();
   await id('plugin-wuthering-waves').click();
   await openGame(page);
@@ -291,11 +310,141 @@ test('启动只自动刷新一次，切页和详情返回复用目录，检测�
   await expect(id('game-detect')).toBeEnabled();
   await id('game-center-back').click();
   await expect(id('plugin-wuthering-waves')).toHaveAccessibleName('进入 鸣潮');
-  expect(await calls()).toEqual([false, true, true]);
+  expect(await calls()).toEqual([...startup, true, true]);
   await id('settings-nav').click();
   await id('repository-refresh').click();
   await expect(id('repository-refresh')).toBeEnabled();
-  expect(await calls()).toEqual([false, true, true, false]);
+  expect(await calls()).toEqual([...startup, true, true, false]);
+});
+
+test('游戏中心首次启动等待目录，重启先显示缓存，离线与重试保留编辑', {
+  skip: process.platform !== 'win32' && '需要 Windows WebView2',
+  timeout: 90_000,
+}, async t => {
+  const data = await desktopData('desktop-catalog-cache');
+  const source = join(root, 'registry');
+  const { app, plugins } = JSON.parse(await readFile(join(source, 'index.json'), 'utf8'));
+  const plugin = plugins.find(entry => entry.id === 'wuthering-waves');
+  const index = { protocol: 1, app, plugins: [plugin] };
+  const cachedIndex = join(data, 'repository', 'catalogs', sha256('azathrix/OneManager') + '.json');
+  const repositoryDirectory = join(data, 'empty-registry');
+  const offlineRepository = join(data, 'offline-registry');
+  await Promise.all([mkdir(repositoryDirectory), mkdir(offlineRepository)]);
+  const first = await launchDesktop(t, data, { repositoryDirectory });
+  let page = first.page;
+  const id = key => page.getByTestId(key);
+  const startup = ['local_plugin_catalog', false];
+  const card = () => id('plugin-wuthering-waves');
+  const expectCover = () => expectCatalogJpeg(card().locator('.game-cover'), plugin.coverSha256);
+  async function expectSpinning(indicator) {
+    await expect(indicator).toBeVisible();
+    expect(await indicator.evaluate(node => node.matches('.spin') || !!node.querySelector('.spin'))).toBe(true);
+  }
+
+  // WebView2 接入调试端口前可能已发出启动请求。空仓库确保这次请求不会预填磁盘缓存。
+  await id('settings-nav').click();
+  await expect(id('repository-warning')).toContainText('没有可用缓存');
+  const cold = await traceCatalogRequests(page, { pauseRemote: true });
+  await expect.poll(cold.calls).toEqual(startup);
+  await expect(access(cachedIndex)).rejects.toMatchObject({ code: 'ENOENT' });
+  await id('plugins-nav').click();
+  await expectSpinning(id('catalog-loading'));
+  await expect(id('catalog-reload')).toHaveCount(0);
+  if (process.env.ONEMANAGER_SCREENSHOTS) await page.screenshot({ path: join(data, 'loading.png') });
+  await expect(id('catalog-checking')).toHaveCount(0);
+  await expect(card()).toHaveCount(0);
+  await id('groups-nav').click();
+  await expect(page.getByRole('heading', { name: '还没有调度表' })).toBeVisible();
+  await id('plugins-nav').click();
+  await expect(id('catalog-loading')).toBeVisible();
+
+  const artwork = [plugin.coverSha256 + '.jpg', plugin.iconSha256 + '.jpg'];
+  await Promise.all([...artwork, `${plugin.id}-${plugin.version}.exe`, plugin.uiSha256 + '.js'].map(file =>
+    copyFile(join(source, file), join(repositoryDirectory, file))));
+  await writeFile(join(repositoryDirectory, 'index.json'), JSON.stringify(index));
+  await cold.resume();
+  await expect(id('catalog-loading')).toHaveCount(0);
+  await expectCover();
+  await access(cachedIndex);
+  await installWuthering(page);
+  const savedPath = join(data, 'saved.exe');
+  const editedPath = join(data, 'edited-offline.exe');
+  const table = '缓存回归任务表';
+  const editedTable = '离线修改任务表';
+  await id('game-settings-tab').click();
+  await saveGamePath(page, savedPath);
+  await id('game-tasks-tab').click();
+  await id('profile-new').click();
+  await id('profile-name').fill(table);
+  await addTask(page, 'claim-daily');
+  await saveTable(page, table);
+  await first.stop();
+
+  // 新进程继续使用同一个数据目录，第二个仓库没有索引，触发真实的磁盘回退。
+  const cachedPackage = join(data, 'repository', 'packages', plugin.id, plugin.sha256);
+  const cacheTimes = () => Promise.all(['manifest.json', 'plugin.exe', plugin.uiSha256 + '.js']
+    .map(async name => (await stat(join(cachedPackage, name), { bigint: true })).mtimeNs));
+  const installedAt = await cacheTimes();
+  page = (await launchDesktop(t, data, { repositoryDirectory: offlineRepository })).page;
+  const warm = await traceCatalogRequests(page, { pauseRemote: true });
+  await expect.poll(warm.calls).toEqual(startup);
+  await id('plugins-nav').click();
+  const heading = id('plugin-catalog').locator('.catalog-heading');
+  await expectSpinning(heading.getByTestId('catalog-checking'));
+  await expect(id('catalog-loading')).toHaveCount(0);
+  await expect(card()).toHaveAccessibleName('进入 鸣潮');
+  await expectCover();
+  if (process.env.ONEMANAGER_SCREENSHOTS) await page.screenshot({ path: join(data, 'checking.png') });
+  await card().click();
+  await id('game-settings-tab').click();
+  await expect(id('field-gamePath')).toHaveValue(savedPath);
+  await id('field-gamePath').fill(editedPath);
+  await expect(id('game-settings-save')).toBeEnabled();
+  await id('game-tasks-tab').click();
+  await id('profile-option').filter({ hasText: table }).click();
+  await expect(id('profile-name')).toHaveValue(table);
+  await expect(id('task-row')).toHaveAttribute('data-task-type', 'claim-daily');
+  await id('profile-name').fill(editedTable);
+  await expect(id('profile-save')).toBeEnabled();
+  expect(await warm.calls()).toEqual(startup);
+
+  await warm.resume();
+  await expect(id('repository-refresh')).toBeEnabled();
+  await expect(id('repository-warning').filter({ hasText: '已使用上次索引' })).toHaveCount(1);
+  await expect(id('profile-name')).toHaveValue(editedTable);
+  await expect(id('task-row')).toHaveAttribute('data-task-type', 'claim-daily');
+  await id('game-settings-tab').click();
+  await expect(id('field-gamePath')).toHaveValue(editedPath);
+  await saveGamePath(page, editedPath);
+  await id('game-tasks-tab').click();
+  await saveTable(page, editedTable);
+  await id('game-center-back').click();
+  await expectCover();
+  await expect(id('catalog-checking')).toHaveCount(0);
+
+  const retry = heading.getByTestId('catalog-reload');
+  await expect(retry).toBeVisible();
+  const notes = '恢复连接后的更新说明';
+  const restored = { ...index, app: { ...app, notes } };
+  await Promise.all(artwork.map(file => copyFile(join(source, file), join(offlineRepository, file))));
+  await writeFile(join(offlineRepository, 'index.json'), JSON.stringify(restored));
+  await warm.pause();
+  await retry.click();
+  await expect.poll(warm.calls).toEqual([...startup, false]);
+  await expectSpinning(heading.getByTestId('catalog-checking'));
+  await card().click();
+  await expect(id('profile-name')).toHaveValue(editedTable);
+  const retryDraft = '重新连接时编辑的草稿';
+  await id('profile-name').fill(retryDraft);
+  await warm.resume();
+  await expect(id('repository-app-notes')).toHaveText(notes);
+  await expect(id('repository-warning')).toHaveCount(0);
+  await expect(id('profile-name')).toHaveValue(retryDraft);
+  await saveTable(page, retryDraft);
+  await id('game-center-back').click();
+  await expect(retry).toHaveCount(0);
+  await expectCover();
+  expect(await cacheTimes()).toEqual(installedAt);
 });
 
 test('无界面包的旧安装可升级，损坏的界面可修复，停用后卸载样式并拒绝读取', {
@@ -918,6 +1067,7 @@ test('多游戏任务组可按键盘和拖拽排序，并可取消运行和定�
   await page.addInitScript(({ catalog, snapshot }) => {
     const fetchOriginal = window.fetch.bind(window);
     const calls = [];
+    let catalogRevision = 0;
     window.testCommands = calls;
     window.fetch = async (input, options) => {
       const url = typeof input === 'string' ? new URL(input, location.href) : null;
@@ -932,8 +1082,9 @@ test('多游戏任务组可按键盘和拖拽排序，并可取消运行和定�
         case 'game_settings':
           value = catalog.map(({gameId}) => ({gameId, gamePath: '', launchOnDemand: false, paths: [], profileOrder: []}));
           break;
+        case 'local_plugin_catalog':
         case 'plugin_catalog':
-          value = { manifests: catalog, refreshFailed: false, status: { warnings: [], app: null, plugins: [] } };
+          value = { revision: ++catalogRevision, manifests: catalog, refreshFailed: false, status: { warnings: [], app: null, plugins: [] } };
           break;
         case 'save_group':
           value = args.group;

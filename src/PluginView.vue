@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onErrorCaptured, ref, shallowRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { ChevronLeft } from '@lucide/vue'
+import { ChevronLeft, LoaderCircle } from '@lucide/vue'
 import { coverFor, type GameSettings, type Item, type Run, type Group, type Plugin, type Profile } from './model'
 import type { FeedEntry } from './useScheduler'
 import type { DetailHandle, DetailProps, GameApi } from './game-plugins/sdk/types'
@@ -17,6 +17,8 @@ const props = defineProps<{
   groups: Group[]
   settings: GameSettings[]
   loading: boolean
+  checking: boolean
+  loadingArtwork: Set<string>
   error: string
   disabled: boolean
   activeRun?: boolean
@@ -182,6 +184,7 @@ onErrorCaptured(error => {
   <section class="plugin-page" data-testid="plugin-catalog">
     <p v-if="requestError || (!gameId && error)" class="failed operation-error" role="alert">{{ requestError || error }}</p>
     <GameCatalog v-if="!context" :plugins="plugins" :installed="installed" :busy="busy || disabled" :installing="busy"
+      :checking="checking" :loading-artwork="loadingArtwork" :feed="props.feed"
       :active-run="activeRun" :loading="loading" :reload-needed="reloadNeeded" @reload="emit('refresh')"
       v-model:only-installed="onlyInstalled" v-model:icons="icons" @open="openGame" @install="installGame"/>
     <template v-else>
@@ -195,7 +198,7 @@ onErrorCaptured(error => {
         <span v-if="failure" class="failed" role="alert">{{ failure }}</span>
         <span v-else-if="update">新版 v{{ update.version }} · {{ update.notes }}</span>
         <button v-if="feed" class="btn outline" type="button" :disabled="busy || disabled || activeRun || dirty"
-          @click="installGame(gameId)">{{ failure ? '修复插件' : '更新插件' }}</button>
+          @click="installGame(gameId)"><LoaderCircle v-if="busy" class="spin"/>{{ busy ? '正在安装' : failure ? '修复插件' : '更新插件' }}</button>
       </div>
       <div v-if="unavailable" class="update-plugin">
         <span v-if="activeRun">请在调度结束后停用插件。</span>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { Download, GitFork, Package, Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import { Download, GitFork, LoaderCircle, Package, Plus, RefreshCw, Trash2 } from '@lucide/vue'
 import packageInfo from '../package.json'
 
 interface Release {
@@ -228,7 +228,7 @@ onMounted(load)
           <p v-else class="muted">{{ loading ? '正在读取更新索引…' : managerRelease ? '暂无更新说明。' : '暂无远程版本信息。' }}</p>
           <button type="button" class="btn secondary download" data-testid="repository-download-manager"
             :disabled="!managerUpdate || downloading || loading || busy" @click="downloadManager">
-            <Download :size="15"/>{{ downloading ? '正在下载' : '下载更新包' }}
+            <LoaderCircle v-if="downloading" class="spin" :size="15"/><Download v-else :size="15"/>{{ downloading ? '正在下载' : '下载更新包' }}
           </button>
           <p v-if="downloadError" class="form-error" role="alert">{{ downloadError }}</p>
           <div v-if="downloadPath" class="download-result" role="status">
@@ -261,7 +261,8 @@ onMounted(load)
           </div>
         </li>
       </ul>
-      <p v-else class="muted no-plugins" role="status">{{ loading ? '正在读取插件索引…' : '暂无远程插件。' }}</p>
+      <p v-else class="muted no-plugins flex" role="status"><LoaderCircle v-if="loading" class="spin" :size="16"/>
+        {{ loading ? '正在读取插件索引…' : '暂无远程插件。' }}</p>
     </section>
   </section>
 </template>

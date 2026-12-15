@@ -169,13 +169,29 @@ fn run_group(
 }
 
 #[tauri::command]
+async fn local_plugin_catalog(engine: State<'_, Engine>) -> Result<repository::Catalog, String> {
+    let shared = engine.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        repository::catalog(&Engine(shared), repository::CatalogMode::Local)
+    })
+    .await
+    .map_err(|_| "读取本地插件失败".to_string())?
+}
+
+#[tauri::command]
 async fn plugin_catalog(
     engine: State<'_, Engine>,
     cached: Option<bool>,
+    detect: Option<bool>,
 ) -> Result<repository::Catalog, String> {
     let shared = engine.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        repository::catalog(&Engine(shared), cached.unwrap_or(false))
+        let mode = match (cached, detect) {
+            (Some(true), Some(true)) => repository::CatalogMode::Detect,
+            (Some(true), _) => repository::CatalogMode::Local,
+            _ => repository::CatalogMode::Online,
+        };
+        repository::catalog(&Engine(shared), mode)
     })
     .await
     .map_err(|_| "读取插件清单失败".to_string())?
@@ -242,6 +258,7 @@ fn main() {
             disable_game,
             save_game_path,
             order_profiles,
+            local_plugin_catalog,
             plugin_catalog,
             plugin_ui,
             repository::plugin_image,

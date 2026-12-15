@@ -249,6 +249,7 @@ struct CatalogState {
 }
 #[derive(Serialize)]
 pub struct Catalog {
+    revision: u32,
     manifests: Vec<CatalogManifest>,
     status: Status,
     #[serde(rename = "refreshFailed")]
@@ -386,10 +387,19 @@ pub fn executable(id: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn load_index(http: &Client, source: &str, warnings: &mut Vec<String>) -> Option<Index> {
-    let path = root()
+fn index_path(source: &str) -> PathBuf {
+    root()
         .join("catalogs")
-        .join(format!("{}.json", checksum(source.as_bytes())));
+        .join(format!("{}.json", checksum(source.as_bytes())))
+}
+
+fn cached_index(source: &str) -> Option<Index> {
+    let bytes = read_limited(fs::File::open(index_path(source)).ok()?, INDEX_LIMIT).ok()?;
+    parse_index(&bytes, source).ok()
+}
+
+fn load_index(http: &Client, source: &str, warnings: &mut Vec<String>) -> Option<Index> {
+    let path = index_path(source);
     let live = fetch(http, source, "index.json", INDEX_LIMIT).and_then(|raw| {
         let index = parse_index(&raw, source)?;
         if let Err(reason) = atomic_save(&path, &raw) {
@@ -400,9 +410,7 @@ fn load_index(http: &Client, source: &str, warnings: &mut Vec<String>) -> Option
     match live {
         Ok(index) => Some(index),
         Err(reason) => {
-            let cached = fs::read(path)
-                .ok()
-                .and_then(|bytes| parse_index(&bytes, source).ok());
+            let cached = cached_index(source);
             let fallback = if cached.is_some() {
                 "已使用上次索引"
             } else {
@@ -416,8 +424,6 @@ fn load_index(http: &Client, source: &str, warnings: &mut Vec<String>) -> Option
 
 fn refresh_index(settings: &Settings) -> Result<Status, String> {
     let http = client(settings)?;
-    let mut status = Status::default();
-    let mut seen = HashSet::new();
     // Sources are independent. Keep their configured priority even when a later response arrives first.
     let indexes = std::thread::scope(|scope| {
         let jobs: Vec<_> = settings
@@ -436,6 +442,15 @@ fn refresh_index(settings: &Settings) -> Result<Status, String> {
             .map(|job| job.join().map_err(|_| "仓库刷新失败。"))
             .collect::<Result<Vec<_>, _>>()
     })?;
+    Ok(merge_indexes(settings, indexes))
+}
+
+fn merge_indexes(
+    settings: &Settings,
+    indexes: impl IntoIterator<Item = (Option<Index>, Vec<String>)>,
+) -> Status {
+    let mut status = Status::default();
+    let mut seen = HashSet::new();
     for (source, (index, warnings)) in settings.sources.iter().zip(indexes) {
         status.warnings.extend(warnings);
         let Some(index) = index else { continue };
@@ -451,15 +466,64 @@ fn refresh_index(settings: &Settings) -> Result<Status, String> {
             }
         }
     }
-    Ok(status)
+    status
 }
 
-pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> {
+pub enum CatalogMode {
+    Local,
+    Online,
+    Detect,
+}
+
+// The descriptor is scoped to the verified executable's content-addressed directory.
+// Only a path rescan or a missing/invalid descriptor needs a plugin process.
+fn cached_manifest(path: &Path, entry: &Entry) -> Option<Manifest> {
+    let bytes = read_limited(fs::File::open(path).ok()?, 1024 * 1024).ok()?;
+    let (digest, manifest): (String, Manifest) = serde_json::from_slice(&bytes).ok()?;
+    manifest.check(&entry.id).ok()?;
+    (manifest.version == entry.version
+        && manifest.name == entry.name
+        && digest == checksum(&serde_json::to_vec(&manifest).ok()?))
+    .then_some(manifest)
+}
+
+fn save_manifest(path: &Path, manifest: &Manifest) -> Result<(), String> {
+    let digest = checksum(&serde_json::to_vec(manifest).map_err(err)?);
+    atomic_save(path, &serde_json::to_vec(&(digest, manifest)).map_err(err)?)
+}
+
+fn local_manifest(
+    entry: &Entry,
+    detect: bool,
+    warnings: &mut Vec<String>,
+) -> Result<Manifest, String> {
+    let executable = entry.local();
+    let path = executable.with_file_name("manifest.json");
+    if !detect {
+        if let Some(manifest) = cached_manifest(&path, entry) {
+            verify_file(&executable, entry)?;
+            return Ok(manifest);
+        }
+    }
+    let manifest = plugins::describe_installed(&entry.id)?;
+    if manifest.version != entry.version || manifest.name != entry.name {
+        return Err("本地插件清单与安装记录不符。".into());
+    }
+    if let Err(reason) = save_manifest(&path, &manifest) {
+        warnings.push(format!("{} 清单缓存未保存，{reason}", entry.name));
+    }
+    Ok(manifest)
+}
+
+pub fn catalog(engine: &crate::Engine, mode: CatalogMode) -> Result<Catalog, String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static REVISION: AtomicU32 = AtomicU32::new(0);
     let settings = repository_settings()?;
-    let fetched = if cached {
-        None
-    } else {
+    // Network access must never hold the repository or scheduler locks.
+    let fetched = if matches!(mode, CatalogMode::Online) {
         Some(refresh_index(&settings)?)
+    } else {
+        None
     };
     let _guard = EDIT.lock().map_err(err)?;
     let index = match fetched {
@@ -468,9 +532,16 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
             .lock()
             .map_err(err)?
             .as_ref()
-            .ok_or("请先刷新仓库索引。")?
-            .index
-            .clone(),
+            .map(|state| state.index.clone())
+            .unwrap_or_else(|| {
+                merge_indexes(
+                    &settings,
+                    settings
+                        .sources
+                        .iter()
+                        .map(|source| (cached_index(source), vec![])),
+                )
+            }),
     };
     let mut status = index.clone();
     let mut refresh_failed = !status.warnings.is_empty();
@@ -481,8 +552,12 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
         let Ok(local) = installed(&id) else {
             continue;
         };
-        match plugins::describe_installed(&id) {
-            Ok(manifest) if manifest.version == local.version => {
+        match local_manifest(
+            &local,
+            matches!(mode, CatalogMode::Detect),
+            &mut status.warnings,
+        ) {
+            Ok(manifest) => {
                 let mut added = local.clone();
                 added.installed_version = Some(local.version.clone());
                 if let Some(entry) = status.plugins.iter_mut().find(|e| e.id == id) {
@@ -520,6 +595,7 @@ pub fn catalog(engine: &crate::Engine, cached: bool) -> Result<Catalog, String> 
         current: status.clone(),
     });
     Ok(Catalog {
+        revision: REVISION.fetch_add(1, Ordering::Relaxed) + 1,
         manifests,
         status,
         refresh_failed,
@@ -779,6 +855,36 @@ pub async fn download_manager(sha256: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_manifest_cache_requires_valid_protocol_identity_and_contents() {
+        let bytes = include_bytes!("plugins/zenless.json");
+        let mut manifest: Manifest = serde_json::from_slice(bytes).unwrap();
+        manifest.default_config = serde_json::json!({"gamePath": "saved.exe"});
+        let entry: Entry = serde_json::from_value(serde_json::json!({
+            "id": manifest.game_id, "name": manifest.name, "version": manifest.version,
+            "sha256":checksum(b"test"), "notes":""
+        }))
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("manifest.json");
+        assert!(cached_manifest(&file, &entry).is_none());
+        save_manifest(&file, &manifest).unwrap();
+        assert_eq!(
+            cached_manifest(&file, &entry).unwrap().default_config,
+            manifest.default_config
+        );
+        let mut changed = entry.clone();
+        changed.version = "99.0.0".into();
+        assert!(cached_manifest(&file, &changed).is_none());
+        let mut value: serde_json::Value = read_json(&file).unwrap();
+        value[1]["defaultConfig"]["gamePath"] = "changed.exe".into();
+        atomic_save(&file, &serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(cached_manifest(&file, &entry).is_none());
+        manifest.protocol += 1;
+        save_manifest(&file, &manifest).unwrap();
+        assert!(cached_manifest(&file, &entry).is_none());
+    }
 
     #[test]
     #[ignore = "推送仓库后手动核对 GitHub Raw，只下载到内存，不运行程序"]

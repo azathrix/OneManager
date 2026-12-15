@@ -11,6 +11,7 @@ export interface FeedEntry {
   installedVersion?: string | null
 }
 interface Catalog {
+  revision: number
   manifests: Plugin[]
   refreshFailed: boolean
   status: { warnings: string[]; app: FeedEntry | null; plugins: FeedEntry[] }
@@ -27,6 +28,8 @@ export function useScheduler() {
   const repository = shallowRef<Catalog['status']>({ warnings: [], app: null, plugins: [] })
   const reloadNeeded = ref(false)
   const images = new Map<string, string>()
+  const imageRequests = new Map<string, Promise<string>>()
+  const loadingArtwork = ref(new Set<string>())
   const imageWarnings = new Set<string>()
   let imageRevision = 0
 
@@ -48,11 +51,17 @@ export function useScheduler() {
     publish()
     // Populate visible cards progressively and limit concurrent requests to the repository.
     const pending = [...jobs].filter(([digest]) => !images.has(digest))
+    loadingArtwork.value = new Set(pending.map(([digest]) => digest))
     async function loadNext() {
       while (request === imageRevision && pending.length) {
         const [digest, gameId] = pending.shift()!
         try {
-          const url = await invoke<string>('plugin_image', { gameId, digest })
+          let promise = imageRequests.get(digest)
+          if (!promise) {
+            promise = invoke<string>('plugin_image', { gameId, digest }).finally(() => imageRequests.delete(digest))
+            imageRequests.set(digest, promise)
+          }
+          const url = await promise
           if (request !== imageRevision) return
           images.set(digest, url)
           publish()
@@ -64,13 +73,16 @@ export function useScheduler() {
           if (!repository.value.warnings.includes(message)) repository.value = {
             ...repository.value, warnings: [...repository.value.warnings, message],
           }
+        } finally {
+          if (request === imageRevision) loadingArtwork.value.delete(digest)
         }
       }
     }
     await Promise.all(Array.from({length: Math.min(4, pending.length)}, loadNext))
   }
   const settings = shallowRef<GameSettings[]>([])
-  const pluginsLoading = ref(false)
+  const pluginsLoading = ref(true)
+  const checkingUpdates = ref(false)
   const pluginsError = ref('')
   let revision = 0
   async function refresh() {
@@ -87,22 +99,56 @@ export function useScheduler() {
     } catch (e) { error.value = String(e) }
   }
 
-  async function refreshPlugins(cached = false) {
-    if (pluginsLoading.value) return
-    pluginsLoading.value = true
-    pluginsError.value = ''
-    try {
-      const result = await invoke<Catalog>('plugin_catalog', { cached })
+  // A local install or rescan can finish while an update check is in flight.
+  // Apply snapshots in repository order and never race UI mounts or removals.
+  let catalogRevision = 0
+  let publishing = Promise.resolve()
+  function publishCatalog(result: Catalog, localChange = false) {
+    const next = publishing.then(async () => {
+      if (result.revision && result.revision <= catalogRevision) return
       await syncInterfaces(result.manifests)
+      catalogRevision = result.revision
+      pluginsError.value = ''
       plugins.value = result.manifests
-      // Local plugin changes keep the same artwork and any in-flight downloads.
-      if (!cached) imageWarnings.clear()
+      if (!localChange) imageWarnings.clear()
       repository.value = { ...result.status, warnings: [...result.status.warnings, ...imageWarnings] }
       reloadNeeded.value = result.refreshFailed || imageWarnings.size > 0
-      if (!cached) void loadArtwork(result)
+      if (!localChange) void loadArtwork(result)
+    })
+    publishing = next.catch(() => { /* The caller reports this failure. Keep the next refresh usable. */ })
+    return next
+  }
+
+  function catalogError(error: unknown) {
+    const message = String(error)
+    if (!plugins.value.length) pluginsError.value = message
+    else repository.value = { ...repository.value, warnings: [...new Set([...repository.value.warnings, message])] }
+    reloadNeeded.value = true
+  }
+
+  async function refreshPlugins(cached = false, detect = cached) {
+    const loading = cached ? pluginsLoading : checkingUpdates
+    if (!cached && loading.value) return
+    loading.value = true
+    try {
+      const result = await invoke<Catalog>('plugin_catalog', { cached, detect })
+      await publishCatalog(result, cached)
+      return true
+    } catch (error) {
+      catalogError(error)
+      return false
+    } finally { loading.value = false }
+  }
+
+  async function startCatalog() {
+    try {
+      await publishCatalog(await invoke<Catalog>('local_plugin_catalog'))
+    } catch (error) {
+      catalogError(error)
+    } finally {
+      pluginsLoading.value = false
     }
-    catch (e) { pluginsError.value = String(e); reloadNeeded.value = true }
-    finally { pluginsLoading.value = false }
+    await refreshPlugins()
   }
 
   async function change<T>(command: string, payload: Record<string, unknown>) {
@@ -119,7 +165,7 @@ export function useScheduler() {
 
   const handlers: UnlistenFn[] = []
   onMounted(async () => {
-    void refreshPlugins()
+    void startCatalog()
     try {
       handlers.push(await listen('scheduler-changed', () => {
         clockError.value = ''
@@ -132,16 +178,14 @@ export function useScheduler() {
   onUnmounted(() => handlers.forEach(fn => fn()))
   return {
     data, ready, busy, cancelling, error, clockError, settings,
-    repository, reloadNeeded,
+    repository, reloadNeeded, checkingUpdates, loadingArtwork,
     installPackage: async (entry: FeedEntry) => {
       if (!await change('install_game', { gameId: entry.id, sha256: entry.sha256, uiSha256: entry.uiSha256 ?? null })) return false
-      await refreshPlugins(true)
-      return !pluginsError.value
+      return !!await refreshPlugins(true, false)
     },
     disableGame: async (gameId: string) => {
       if (!await change('disable_game', { gameId })) return false
-      await refreshPlugins(true)
-      return true
+      return !!await refreshPlugins(true, false)
     },
     runManual: (confirmedItems: Item[]) => change('run_manual', { confirmedItems }),
     startResident: async (item: Item) => Boolean(await change('start_resident', { item })),

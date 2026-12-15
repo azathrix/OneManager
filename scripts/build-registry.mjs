@@ -67,7 +67,7 @@ function pluginEntry({gameId: id, version, name, releaseNotes: notes}) {
 }
 const index = {
   protocol: 1,
-  app: bundle('onemanager', 'OneManager', version, '游戏详情和设置随插件独立更新。请同时更新鸣潮和绝区零插件，原有任务表和调度继续保留。', 'onemanager.exe'),
+  app: bundle('onemanager', 'OneManager', version, '启动时先显示本地插件和上次目录，后台检查更新。首次加载显示进度，网络慢时仍可打开已安装的游戏。', 'onemanager.exe'),
   plugins: plugins.map(pluginEntry),
 }
 writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

@@ -1,11 +1,8 @@
 import { Moon, Sun, Sunrise, Sunset } from '@lucide/vue'
 
-export type Outcome = 'success' | 'failOnce' | 'fail'
 export type ResultState = 'success' | 'failed' | 'running' | 'cancelled' | 'interrupted'
-export type Mode = 'rehearsal' | 'live'
 export interface Item {
   gameId: string
-  outcome: Outcome
   taskId?: string
   profileId?: string
   profileName?: string
@@ -19,7 +16,7 @@ export interface Group {
   time: string
   retries: number
   items: Item[]
-  mode?: Mode
+  mode: 'live'
 }
 export interface Attempt {
   gameId: string
@@ -32,7 +29,7 @@ export interface Attempt {
 export interface Run {
   id: string
   group: Group
-  mode?: Mode
+  mode: 'live'
   trigger: 'manual' | 'scheduled'
   status: ResultState | 'queued'
   createdAt: number
@@ -47,7 +44,13 @@ export interface Profile {
   config: Record<string, unknown>
 }
 export interface Snapshot { groups: Group[]; runs: Run[]; profiles: Profile[] }
-export interface PluginTask { id: string; name: string; description: string; defaults: Record<string, unknown> }
+export interface PluginTask {
+  id: string
+  name: string
+  description: string
+  defaults: Record<string, unknown>
+  category?: string
+}
 export interface Plugin {
   protocol: 1
   gameId: string
@@ -62,7 +65,7 @@ export interface Plugin {
 export function profileItem(profile: Profile): Item {
   return {
     gameId: profile.gameId, profileId: profile.id, profileName: profile.name,
-    taskId: profile.taskId, config: profile.config, outcome: 'success',
+    taskId: profile.taskId, config: profile.config,
   }
 }
 
@@ -100,17 +103,17 @@ export function period(time: string) {
 }
 
 const labels = {
-  queued: '排队中', success: '已成功', failed: '失败', running: '演练中',
+  queued: '排队中', success: '已成功', failed: '失败', running: '执行中',
   cancelled: '已取消', interrupted: '已中断',
 }
 
-export function statusLabel(status: keyof typeof labels, mode?: Mode) {
-  return status === 'running' && mode === 'live' ? '执行中' : labels[status]
+export function statusLabel(status: keyof typeof labels) {
+  return labels[status]
 }
 
 export function runLabel(run: Run) {
   if (run.status === 'failed' && run.attempts.some(a => a.status === 'success')) return '部分失败'
-  return statusLabel(run.status, run.mode)
+  return statusLabel(run.status)
 }
 
 export const games = [

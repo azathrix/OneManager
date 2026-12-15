@@ -19,7 +19,7 @@ use windows_future::AsyncOperationCompletedHandler;
 const OCR_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The line center and dimensions are fractions of the window client area.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Line {
     pub text: String,
     pub x: f32,
@@ -167,6 +167,15 @@ fn clear_border_components(bgra: &mut [u8], width: usize, height: usize) {
 
 /// Synchronous window capture and OCR. Call from a background task.
 pub fn read_window(hwnd: isize, detail: Option<TextRegion>) -> Result<Vec<Line>, String> {
+    read_frame(hwnd, detail, |_| ()).map(|(lines, ())| lines)
+}
+
+/// Inspect pixels from the very frame used for OCR, before any OCR downscaling.
+pub(crate) fn read_frame<T: Send + 'static>(
+    hwnd: isize,
+    detail: Option<TextRegion>,
+    inspect: fn(&Image) -> T,
+) -> Result<(Vec<Line>, T), String> {
     if hwnd == 0 {
         return Err("目标窗口句柄无效".into());
     }
@@ -177,6 +186,7 @@ pub fn read_window(hwnd: isize, detail: Option<TextRegion>) -> Result<Vec<Line>,
             let _runtime = Runtime::initialize()?;
             let engine = chinese_ocr()?;
             let image = capture::read(HWND(hwnd as *mut _))?;
+            let evidence = inspect(&image);
             let extra = detail
                 .as_ref()
                 .map(|region| region.read(&engine, &image))
@@ -190,7 +200,7 @@ pub fn read_window(hwnd: isize, detail: Option<TextRegion>) -> Result<Vec<Line>,
                 });
                 lines.extend(extra);
             }
-            Ok(lines)
+            Ok((lines, evidence))
         })
         .map_err(|error| format!("无法启动窗口识别线程（{error}）"))?
         .join()
@@ -220,10 +230,10 @@ fn win<T>(result: windows::core::Result<T>, context: &str) -> Result<T, String> 
 }
 
 #[derive(Clone)]
-struct Image {
-    width: usize,
-    height: usize,
-    bgra: Vec<u8>,
+pub(crate) struct Image {
+    pub width: usize,
+    pub height: usize,
+    pub bgra: Vec<u8>,
 }
 
 impl Image {

@@ -7,7 +7,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
     sync::Arc,
-    time::{Duration, Instant},
 };
 
 use chrono::{Datelike, Local, TimeZone, Weekday};
@@ -19,7 +18,6 @@ use uuid::Uuid;
 use live::{LiveLaunch, LiveWorker, TaskExecutor};
 pub use profiles::Profile;
 
-const ATTEMPT_DURATION: Duration = Duration::from_millis(2_200);
 const MAX_RETRIES: u8 = 5;
 
 type Result<T> = std::result::Result<T, String>;
@@ -70,9 +68,6 @@ impl Group {
     }
 
     fn invalid_live_item(&self, validate: fn(&Item) -> Result<()>) -> Option<(usize, String)> {
-        if self.mode == RunMode::Rehearsal {
-            return None;
-        }
         self.items
             .iter()
             .enumerate()
@@ -100,7 +95,6 @@ fn valid_time(time: &str) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub game_id: String,
-    pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     #[serde(default = "empty_config")]
@@ -115,14 +109,6 @@ pub struct Item {
 
 fn empty_config() -> Value {
     Value::Object(Default::default())
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Outcome {
-    Success,
-    FailOnce,
-    Fail,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -145,7 +131,6 @@ pub struct Run {
     id: String,
     group: Group,
     trigger: Trigger,
-    #[serde(default)]
     mode: RunMode,
     status: RunStatus,
     created_at: i64,
@@ -157,7 +142,7 @@ impl Run {
     fn new(group: Group, trigger: Trigger, now: i64) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
-            mode: group.mode,
+            mode: RunMode::Live,
             group,
             trigger,
             status: RunStatus::Queued,
@@ -165,26 +150,6 @@ impl Run {
             finished_at: None,
             attempts: Vec::new(),
         }
-    }
-
-    fn advance_rehearsal(&mut self, now: i64) -> Result<()> {
-        let now = self.event_time(now);
-        let Some(attempt) = self.attempts.last() else {
-            return self.start_attempt(0, 1, now).map(|_| ());
-        };
-        let failed = match self.group.items[self.current_item_index()?].outcome {
-            Outcome::Success => false,
-            Outcome::FailOnce => attempt.number == 1,
-            Outcome::Fail => true,
-        };
-        self.advance_after_result(
-            &TaskResult {
-                success: !failed,
-                retryable: failed,
-                message: String::new(),
-            },
-            now,
-        )
     }
 
     fn start_live(&mut self, validate: fn(&Item) -> Result<()>, now: i64) -> Result<()> {
@@ -200,7 +165,6 @@ impl Run {
                     retryable: false,
                     message,
                 },
-                RunMode::Live,
                 now,
             );
             self.status = RunStatus::Failed;
@@ -246,7 +210,7 @@ impl Run {
         let now = self.event_time(now);
         let item_index = self.current_item_index()?;
         let attempt = self.attempts.last_mut().unwrap();
-        attempt.complete(result, self.mode, now);
+        attempt.complete(result, now);
         if !result.success && result.retryable && attempt.number <= self.group.retries {
             let number = attempt.number + 1;
             self.start_attempt(item_index, number, now)?;
@@ -280,13 +244,11 @@ impl Run {
             if attempt.status == AttemptStatus::Running {
                 attempt.status = attempt_status;
                 attempt.finished_at = Some(now);
-                if self.mode == RunMode::Live {
-                    attempt.message = match reason {
-                        StopReason::Cancelled => "真实任务已取消。",
-                        StopReason::Interrupted => "真实任务因应用退出而中断。",
-                    }
-                    .into();
+                attempt.message = match reason {
+                    StopReason::Cancelled => "真实任务已取消。",
+                    StopReason::Interrupted => "真实任务因应用退出而中断。",
                 }
+                .into();
             }
         }
         self.status = run_status;
@@ -317,6 +279,7 @@ enum Trigger {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RunMode {
+    // 旧任务组和缺省模式的请求只用于识别和拒绝。
     #[default]
     Rehearsal,
     Live,
@@ -365,7 +328,7 @@ struct Attempt {
 }
 
 impl Attempt {
-    fn complete(&mut self, result: &TaskResult, mode: RunMode, now: i64) {
+    fn complete(&mut self, result: &TaskResult, now: i64) {
         self.status = if result.success {
             AttemptStatus::Success
         } else {
@@ -373,7 +336,7 @@ impl Attempt {
         };
         self.finished_at = Some(now);
         self.message.clone_from(&result.message);
-        self.retryable = (mode == RunMode::Live && !result.success).then_some(result.retryable);
+        self.retryable = (!result.success).then_some(result.retryable);
     }
 }
 
@@ -389,8 +352,6 @@ enum AttemptStatus {
 
 pub struct Scheduler {
     db: Connection,
-    clock_origin: Instant,
-    rehearsal_started: Option<Duration>,
     live_worker: Option<LiveWorker>,
     validate_task: fn(&Item) -> Result<()>,
     execute_task: Arc<TaskExecutor>,
@@ -417,6 +378,7 @@ impl Scheduler {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error_message)?;
+        store::archive_rehearsal_runs(&tx, now)?;
         for mut run in store::active_runs(&tx)? {
             run.stop(StopReason::Interrupted, now);
             store::update_run(&tx, &run)?;
@@ -424,8 +386,6 @@ impl Scheduler {
         tx.commit().map_err(error_message)?;
         Ok(Self {
             db,
-            clock_origin: Instant::now(),
-            rehearsal_started: None,
             live_worker: None,
             validate_task,
             execute_task,
@@ -434,10 +394,6 @@ impl Scheduler {
     }
 
     pub fn tick(&mut self, now: i64) -> Result<bool> {
-        self.tick_at(now, self.clock_origin.elapsed())
-    }
-
-    fn tick_at(&mut self, now: i64, elapsed: Duration) -> Result<bool> {
         if self.shutting_down.get() {
             return Ok(false);
         }
@@ -464,9 +420,7 @@ impl Scheduler {
 
         let mut event_time = now;
         let mut launch = None;
-        let mut rehearsal_started = self.rehearsal_started;
-        let mut waiting = rehearsal_started
-            .is_some_and(|started| elapsed.saturating_sub(started) < ATTEMPT_DURATION);
+        let mut waiting = false;
         if let Some(worker) = &self.live_worker {
             waiting = worker.result.is_none();
             if let Some(mut run) =
@@ -492,25 +446,17 @@ impl Scheduler {
         }
         if !waiting && launch.is_none() {
             while let Some(mut run) = store::next_run(&tx)? {
-                match run.mode {
-                    RunMode::Rehearsal => run.advance_rehearsal(event_time)?,
-                    RunMode::Live => run.start_live(self.validate_task, event_time)?,
-                }
+                run.start_live(self.validate_task, event_time)?;
                 store::update_run(&tx, &run)?;
                 changed = true;
-                rehearsal_started = None;
                 if run.status == RunStatus::Running {
-                    match run.mode {
-                        RunMode::Rehearsal => rehearsal_started = Some(elapsed),
-                        RunMode::Live => launch = Some(LiveLaunch::for_run(&run)?),
-                    }
+                    launch = Some(LiveLaunch::for_run(&run)?);
                     break;
                 }
                 event_time = run.finished_at.unwrap_or(event_time);
             }
         }
         tx.commit().map_err(error_message)?;
-        self.rehearsal_started = rehearsal_started;
         if self
             .live_worker
             .as_ref()
@@ -551,6 +497,9 @@ impl Scheduler {
         mut group: Group,
         confirmed_week: &[Group],
     ) -> Result<Group> {
+        if group.mode != RunMode::Live {
+            return Err("任务组须明确使用真实运行模式。".into());
+        }
         let confirm_new_group = group.id.is_empty();
         let submitted_name = group.name.clone();
         if confirm_new_group {
@@ -563,8 +512,8 @@ impl Scheduler {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error_message)?;
         let saved = store::group(&tx, &group.id)?;
-        if saved.as_ref().is_some_and(|saved| saved.mode != group.mode) {
-            return Err("已有任务组的运行模式不可修改，请新建任务组。".into());
+        if saved.is_none() && store::group_exists(&tx, &group.id)? {
+            return Err("此任务组已归档，不能用于真实运行。".into());
         }
         profiles::validate_group(&tx, &group, saved.as_ref())?;
         if let Some((_, message)) = group.invalid_live_item(self.validate_task) {
@@ -580,7 +529,7 @@ impl Scheduler {
                 return Err(message);
             }
         }
-        if group.mode == RunMode::Live && group.enabled {
+        if group.enabled {
             let weekdays = [
                 Weekday::Mon,
                 Weekday::Tue,
@@ -656,26 +605,21 @@ impl Scheduler {
             .map_err(error_message)?;
         let group = store::group(&tx, id)?.ok_or_else(|| "任务组不存在。".to_owned())?;
         // 分组和当天的实际配置分别校验，覆盖项内容修改后分组本身可能完全相同。
-        if group.mode == RunMode::Live && confirmed != Some(&group) {
+        if confirmed != Some(&group) {
             return Err("真实任务未确认或分组设置已变化，请刷新后重新确认。".into());
         }
         if store::has_active_run(&tx, id)? {
             return Err("此任务组已排队或正在运行。".into());
         }
-        let selection = if group.mode == RunMode::Live {
-            let weekday = Local
-                .timestamp_millis_opt(now)
-                .single()
-                .ok_or_else(|| "当前时间超出可用范围。".to_owned())?
-                .weekday();
-            let selection = profiles::select_for_day(&tx, group, weekday)?;
-            if confirmed_selection != Some(&selection) {
-                return Err("当天的实际任务表已变化或尚未确认，请刷新后重新确认。".into());
-            }
-            selection
-        } else {
-            group
-        };
+        let weekday = Local
+            .timestamp_millis_opt(now)
+            .single()
+            .ok_or_else(|| "当前时间超出可用范围。".to_owned())?
+            .weekday();
+        let selection = profiles::select_for_day(&tx, group, weekday)?;
+        if confirmed_selection != Some(&selection) {
+            return Err("当天的实际任务表已变化或尚未确认，请刷新后重新确认。".into());
+        }
         if let Some((_, message)) = selection.invalid_live_item(self.validate_task) {
             return Err(message);
         }
@@ -692,13 +636,9 @@ impl Scheduler {
         if !run.status.is_active() {
             return Err("此运行已经结束。".into());
         }
-        let was_running = run.status == RunStatus::Running;
         run.stop(StopReason::Cancelled, now);
         store::update_run(&tx, &run)?;
         tx.commit().map_err(error_message)?;
-        if was_running {
-            self.rehearsal_started = None;
-        }
         if let Some(worker) = self
             .live_worker
             .as_ref()

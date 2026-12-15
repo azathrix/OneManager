@@ -1,0 +1,89 @@
+interface Field {
+  label: string
+  min?: number
+  max?: number
+  choices?: string[]
+  hint?: string
+}
+
+export const fields: Record<string, Field> = {
+  gamePath: { label: '游戏客户端路径' },
+  requireDailyPage: { label: '要求活跃度页' },
+  minimumScore: { label: '最低活跃度', min: 0, max: 999 },
+  sampleIntervalMs: { label: '识别间隔（毫秒）', min: 300, max: 3000 },
+  requireExplicitStatus: { label: '仅接受明确领取状态' },
+  autoNavigate: { label: '从大世界或指南自动导航' },
+  claimGoals: { label: '领取已完成任务的活跃度' },
+  claimMilestones: { label: '领取已达成的里程碑奖励' },
+  durationSeconds: { label: '辅助时长（秒）', min: 2, max: 3600 },
+  destination: { label: '目的地', hint: '留空时允许当前已选信标' },
+  pickUpEchoes: { label: '吸收声骸' },
+  allowList: { label: '拾取白名单', max: 200, hint: '物品名以逗号分隔，留空不限制' },
+  blockList: { label: '拾取黑名单', max: 200, hint: '优先排除，以逗号分隔' },
+  useResonanceSkill: { label: '使用共鸣技能' },
+  useLiberation: { label: '使用共鸣解放' },
+  autoLogin: { label: '自动登录' },
+  skipDialog: { label: '跳过对话' },
+  fastTravel: { label: '快速旅行' },
+  autoPickup: { label: '自动拾取' },
+  autoCombat: { label: '自动战斗' },
+  resetMouse: { label: '鼠标复位' },
+  guideIndex: { label: '可见列表序号', min: 1, max: 30, hint: '从上往下，从 1 开始' },
+  runs: { label: '挑战次数上限', min: 1, max: 20 },
+  waveplateLimit: { label: '波片总上限', min: 0, max: 240 },
+  untilDaily: { label: '按日常进度补足，已达标时跳过' },
+  material: { label: '材料', choices: ['共鸣者经验', '武器经验', '贝币'] },
+  category: { label: '培养方向', choices: ['共鸣者突破材料', '技能升级材料', '声骸套装无音区', '声骸套装梦魇巢穴'] },
+  nestNames: { label: '巢穴名称', min: 1, max: 200, hint: '与游戏中显示的一致，最多 10 处，用逗号分隔' },
+  firstEchoOnly: { label: '只吸收一次' },
+  boss: { label: '首领名称', min: 1, hint: '请填写游戏中显示的名称' },
+  travelMode: { label: '首领入口', choices: ['当前位置', '讨伐强敌', '周本挑战'] },
+  bossLevel: { label: '挑战等级', min: 0, max: 100, hint: '0 表示沿用当前等级' },
+  respawnSeconds: { label: '两次间隔（秒）', min: 0, max: 300 },
+  maxMinutes: { label: '最长运行（分钟）', min: 1, max: 60 },
+  claimRewards: { label: '领取每周奖励' },
+  blessing: { label: '祝福偏好', choices: ['金色', '紫色', '第一项'] },
+  minimumDiscarded: { label: '最低弃置数量', min: 100, max: 9999 },
+  maxBatches: { label: '最多融合批数', min: 1, max: 10 },
+  maxStages: { label: '最多强化阶段', min: 1, max: 5 },
+  minimumEffectiveStats: { label: '最低有效词条数', min: 1, max: 5 },
+  effectiveStats: { label: '有效词条', min: 1, max: 180 },
+  requireDoubleCrit: { label: '要求同时有暴击和暴击伤害' },
+  minimumCombinedCritTenths: { label: '双暴最低分（十分位）', min: 0, max: 1000, hint: '暴击 + 暴伤的一半，138 表示 13.8' },
+  minimumFirstCritTenths: { label: '首条最低分（十分位）', min: 0, max: 1000, hint: '69 表示 6.9' },
+  targetPrimaryStat: { label: '目标主属性', choices: ['攻击', '暴击伤害', '暴击', '生命', '防御', '共鸣效率', '冷凝伤害加成', '热熔伤害加成', '导电伤害加成', '气动伤害加成', '衍射伤害加成', '湮灭伤害加成', '治疗效果加成'] },
+  maxAttempts: { label: '单次重构件数上限', min: 1, max: 5 },
+  mailSubject: { label: '邮件标题', min: 1, max: 80, hint: '请填写完整标题，仅领取当前邮件' },
+  boxName: { label: '声骸箱名称', min: 1, max: 80, hint: '含「声骸」和「箱」的道具全名' },
+  switchTimeoutSeconds: { label: '切换时限（秒）', min: 20, max: 120 },
+  accounts: { label: '账号卡' },
+}
+
+export function validField(key: string, value: unknown, initial: unknown) {
+  const field = fields[key]
+  if (!field || typeof initial !== typeof value) return false
+  if (typeof value === 'boolean') return true
+  if (typeof value === 'number') return Number.isInteger(value) && value >= (field.min ?? 0) && value <= (field.max ?? 999)
+  if (typeof value !== 'string' || /\p{Cc}/u.test(value)) return false
+  if (field.choices) return field.choices.includes(value)
+  const size = Array.from(value.trim()).length
+  return size >= (field.min ?? 0) && Array.from(value).length <= (field.max ?? 40)
+}
+
+export function optionIssue(id: string, params: Record<string, unknown>) {
+  if (id === 'claim-daily' && !(params.claimGoals || params.claimMilestones)) return '请至少选择一类日常奖励。'
+  if (id === 'continuous-assist' && !['autoLogin', 'skipDialog', 'fastTravel', 'autoPickup', 'autoCombat', 'resetMouse'].some(key => params[key])) return '请至少开启一项辅助。'
+  if (Number(params.durationSeconds) * 1000 <= Number(params.sampleIntervalMs)) return '识别间隔须短于辅助时长。'
+  if (id === 'nightmare-nest') {
+    const names = String(params.nestNames).split(/[,，]/).map(s => s.trim())
+    if (names.some(n => !n || Array.from(n).length > 40) || new Set(names).size !== names.length || names.length > 10) return '请填写 1–10 个不重复的巢穴名称。'
+  }
+  if (id === 'use-daily-echo-box' && !['声骸', '箱'].every(t => String(params.boxName).includes(t))) return '请填写包含「声骸」和「箱」的道具名。'
+  if (id === 'enhance-echoes' && selectedStats(params.effectiveStats).length < Number(params.minimumEffectiveStats)) return '请选择足够的有效词条。'
+  if (Number(params.waveplateLimit) < (id === 'tacet' ? 60 : params.category === '声骸套装梦魇巢穴' ? 0 : 40)) return '波片上限不足以领取一次奖励。'
+  return ''
+}
+export const stats = ['暴击', '暴击伤害', '攻击百分比', '生命百分比', '防御百分比', '攻击', '生命', '防御', '共鸣效率', '普攻伤害加成', '重击伤害加成', '共鸣解放伤害加成', '共鸣技能伤害加成']
+export function selectedStats(value: unknown) {
+  return String(value).split(/[、,，]/).map(s => s.trim()).filter(s => stats.includes(s))
+}

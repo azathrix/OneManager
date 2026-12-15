@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ArrowDown, ArrowUp, ChevronDown, CircleCheck, CircleDashed, CircleX, GripVertical, LoaderCircle, ListOrdered, MessageSquare, RotateCcw } from '@lucide/vue'
-import { game, isActive, taskSummary, weekdays, runLabel, statusLabel, type Group, type Item, type Outcome, type Plugin, type Run } from './model'
+import { ArrowDown, ArrowUp, CircleCheck, CircleDashed, CircleX, GripVertical, LoaderCircle, ListOrdered, MessageSquare, RotateCcw } from '@lucide/vue'
+import { game, isActive, taskSummary, weekdays, runLabel, statusLabel, type Group, type Item, type Plugin, type Run } from './model'
 import GameIcon from './GameIcon.vue'
 
 const props = defineProps<{ group: Group; weekday: number; plugins: Plugin[]; run?: Run; disabled: boolean }>()
 const emit = defineEmits<{ save: [group: Group] }>()
 const drag = ref(-1)
 const over = ref(-1)
-const live = computed(() => props.group.mode === 'live')
 const latestAttempt = computed(() => props.run?.attempts.at(-1))
 const latestTaskName = computed(() => {
   const item = snapshotItem(latestAttempt.value?.gameId)
@@ -26,26 +25,20 @@ function onDrop(to: number) {
   move(drag.value, to)
   drag.value = over.value = -1
 }
-function setOutcome(index: number, e: Event) {
-  const outcome = (e.target as HTMLSelectElement).value as Outcome
-  const items = props.group.items.slice()
-  items[index] = { ...items[index], outcome }
-  emit('save', { ...props.group, items })
-}
 function snapshotItem(gameId?: string) {
   return props.run?.group.items.find(item => item.gameId === gameId)
 }
 function lastAttempt(item: Item) {
   const previous = snapshotItem(item.gameId)
-  if (live.value && (!item.profileId || previous?.profileId !== item.profileId ||
-      JSON.stringify(previous.config) !== JSON.stringify(item.config))) return
+  if (!item.profileId || previous?.profileId !== item.profileId ||
+      JSON.stringify(previous.config) !== JSON.stringify(item.config)) return
   return props.run?.attempts.filter(attempt => attempt.gameId === item.gameId).at(-1)
 }
 </script>
 
 <template>
   <section class="queue">
-    <div v-if="live && run" class="progress" role="status" aria-atomic="true">
+    <div v-if="run" class="progress" role="status" aria-atomic="true">
       <div class="flex progress-title">
         <LoaderCircle v-if="isActive(run)" class="spin"/>
         <MessageSquare v-else/>
@@ -61,12 +54,12 @@ function lastAttempt(item: Item) {
       <small class="push">{{ disabled ? '按已保存的顺序执行' : '拖动序号排序，前一款结束后自动开始下一款' }}</small>
     </header>
     <div class="grid thead">
-      <span>序号</span><span>游戏</span><span>{{ live ? isActive(run) ? '本轮任务表' : weekdays[weekday - 1] + '任务表' : '模拟情形' }}</span><span>{{ run?.finishedAt ? '上次结果' : '运行状态' }}</span><span>排序</span>
+      <span>序号</span><span>游戏</span><span>{{ isActive(run) ? '本轮任务表' : weekdays[weekday - 1] + '任务表' }}</span><span>{{ run?.finishedAt ? '上次结果' : '运行状态' }}</span><span>排序</span>
     </div>
     <TransitionGroup tag="div" name="row">
       <div v-for="({ item, attempt }, i) in rows" :key="item.gameId"
         data-testid="game-row" :data-game-id="item.gameId" class="grid row"
-        :class="{ over: over === i && drag !== i, dragging: drag === i, live: attempt?.status === 'running' }"
+        :class="{ over: over === i && drag !== i, dragging: drag === i, running: attempt?.status === 'running' }"
         @dragover.prevent="over = drag >= 0 ? i : -1" @drop.prevent="onDrop(i)">
         <div class="grip flex" :draggable="!disabled" :title="disabled ? '' : '拖动排序'"
           @dragstart="drag = i; $event.dataTransfer?.setData('text/plain', item.gameId)"
@@ -79,24 +72,16 @@ function lastAttempt(item: Item) {
             <small class="truncate">{{ game(item.gameId).en }}</small>
           </div>
         </div>
-        <div v-if="live" class="task-title truncate" data-testid="queue-task" :title="taskSummary(plugins, item)">
+        <div class="task-title truncate" data-testid="queue-task" :title="taskSummary(plugins, item)">
           {{ item.profileName ?? '请选择任务表' }}
           <small class="truncate">{{ taskSummary(plugins, item) }}</small>
-        </div>
-        <div v-else class="scenario">
-          <select :value="item.outcome" data-testid="outcome" :disabled="disabled"
-            :aria-label="game(item.gameId).title + '模拟情形'" @change="setOutcome(i, $event)">
-            <option value="success">正常完成</option>
-            <option value="failOnce">首次失败</option>
-            <option value="fail">持续失败</option>
-          </select><ChevronDown :size="14"/>
         </div>
         <div class="state flex" :class="attempt?.status" data-testid="queue-result">
           <template v-if="attempt">
             <LoaderCircle v-if="attempt.status === 'running'" class="spin"/>
             <CircleCheck v-else-if="attempt.status === 'success'"/>
             <CircleX v-else/>
-            {{ statusLabel(attempt.status, group.mode) }}
+            {{ statusLabel(attempt.status) }}
             <small v-if="attempt.number > 1" class="flex" title="已重试次数">
               <RotateCcw :size="12"/>{{ attempt.number - 1 }}
             </small>
@@ -134,7 +119,7 @@ header > svg { color: var(--lavender); }
 }
 .row:hover { background: #f8fafe; }
 .row-move { transition: transform .19s ease; }
-.row.live, .row.over { background: #eaf5ff; box-shadow: inset 0 0 0 1px #69b1ff; }
+.row.running, .row.over { background: #eaf5ff; box-shadow: inset 0 0 0 1px #69b1ff; }
 .dragging { opacity: .45; }
 .grip { font-weight: 500; gap: 7px; color: #63718a; height: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
 .grip[draggable=true] { cursor: grab; }
@@ -142,13 +127,6 @@ header > svg { color: var(--lavender); }
 .identity { gap: 12px; padding-right: 10px; }
 .identity b { font-weight: 600; }
 .identity small { display: block; font-size: 11px; margin-top: 2px; letter-spacing: .1px; }
-.scenario { width: 112px; position: relative; }
-.scenario select {
-  border: 1px solid #d6dce5; width: 100%; border-radius: 7px; background: #fff; color: #34445b;
-  height: 32px; font-size: 13px; appearance: none; padding: 0 11px;
-}
-.scenario select:not(:disabled):hover { border-color: #1677ff; }
-.scenario svg { position: absolute; right: 9px; top: 9px; pointer-events: none; color: #7988a0; }
 .task-title { padding-right: 9px; font-size: 13px; color: #34445b; }
 .state { gap: 7px; font-size: 13px; }
 .state small { gap: 3px; color: inherit; }

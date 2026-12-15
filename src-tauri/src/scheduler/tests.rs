@@ -1,16 +1,19 @@
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    mpsc::{self, Receiver, Sender},
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
+    time::{Duration, Instant},
 };
 
+use rusqlite::params;
+use serde_json::json;
 use tempfile::TempDir;
 
 use super::*;
 
-const ATTEMPT_DURATION_MS: i64 = ATTEMPT_DURATION.as_millis() as i64;
-
 fn tick(scheduler: &mut Scheduler, now: i64) -> Result<bool> {
-    scheduler.tick_at(now, Duration::from_millis(now.try_into().unwrap()))
+    scheduler.tick(now)
 }
 
 fn local_time(day: u32, hour: u32, minute: u32) -> i64 {
@@ -21,22 +24,19 @@ fn local_time(day: u32, hour: u32, minute: u32) -> i64 {
         .timestamp_millis()
 }
 
-fn group(id: &str, outcomes: &[Outcome]) -> Group {
+fn live_group(id: &str, game_count: usize) -> Group {
     Group {
         id: id.to_owned(),
-        name: "演练组".to_owned(),
+        name: "日常组".to_owned(),
         time: "13:00".to_owned(),
         enabled: false,
         retries: 1,
-        mode: RunMode::Rehearsal,
-        items: outcomes
-            .iter()
-            .enumerate()
-            .map(|(index, outcome)| Item {
-                game_id: format!("game-{}", index + 1),
-                outcome: *outcome,
-                task_id: None,
-                config: empty_config(),
+        mode: RunMode::Live,
+        items: (1..=game_count)
+            .map(|index| Item {
+                game_id: format!("game-{index}"),
+                task_id: Some("test-task".into()),
+                config: json!({"value": 1}),
                 profile_id: None,
                 profile_name: None,
                 overrides: Default::default(),
@@ -45,16 +45,54 @@ fn group(id: &str, outcomes: &[Outcome]) -> Group {
     }
 }
 
-fn scheduler() -> (TempDir, Scheduler) {
-    let directory = tempfile::tempdir().unwrap();
-    let scheduler =
-        Scheduler::open(&directory.path().join("test.db"), local_time(10, 12, 0)).unwrap();
-    (directory, scheduler)
+fn starter() -> Value {
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/starter.json"
+    )))
+    .unwrap()
+}
+
+fn insert_group_fixture(db: &Connection, group: &Value) {
+    db.execute(
+        "INSERT INTO groups (id, enabled, start_time, data) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            group["id"].as_str().unwrap(),
+            group["enabled"].as_bool().unwrap(),
+            group["time"].as_str().unwrap(),
+            group.to_string()
+        ],
+    )
+    .unwrap();
+}
+
+fn insert_run_fixture(db: &Connection, run: &Value) {
+    db.execute(
+        "INSERT INTO runs (id, group_id, status, data) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            run["id"].as_str().unwrap(),
+            run["group"]["id"].as_str().unwrap(),
+            run["status"].as_str().unwrap(),
+            run.to_string()
+        ],
+    )
+    .unwrap();
+}
+
+fn stored_json(db: &Connection, table: &str, id: &str) -> Value {
+    let record: String = db
+        .query_row(
+            &format!("SELECT data FROM {table} WHERE id = ?1"),
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    serde_json::from_str(&record).unwrap()
 }
 
 #[test]
 fn validates_group_inputs() {
-    let valid = group("known-group", &[Outcome::Success]);
+    let valid = live_group("known-group", 1);
     assert!(valid.validate().is_ok());
     for time in ["24:00", "12:60", "9:00", "12:00:00", "１:00"] {
         let mut invalid = valid.clone();
@@ -87,43 +125,40 @@ fn validates_group_inputs() {
 }
 
 #[test]
-fn persists_groups_and_seeds_only_once() {
-    let (directory, mut scheduler) = scheduler();
-    let seed: Group = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/starter.json"
-    )))
-    .unwrap();
-    assert_eq!(scheduler.snapshot().unwrap().groups, vec![seed.clone()]);
-    scheduler.delete_group(&seed.id).unwrap();
-    let mut created = group("", &[Outcome::Success, Outcome::FailOnce]);
-    created.name = "  晚间演练  ".into();
+fn starts_empty_and_persists_created_edited_and_deleted_groups() {
+    let (directory, mut scheduler, _calls) = mock_live_scheduler();
+    let snapshot = scheduler.snapshot().unwrap();
+    assert!(snapshot.groups.is_empty());
+    assert!(snapshot.runs.is_empty());
+    assert!(snapshot.profiles.is_empty());
+    assert!(!store::group_exists(&scheduler.db, "morning").unwrap());
+    assert!(!tick(&mut scheduler, local_time(10, 6, 0)).unwrap());
+    let mut created = profiled_group(&mut scheduler, "evening", 2);
+    created.id.clear();
+    created.name = "  晚间任务  ".into();
     let mut saved = scheduler.save_group(created).unwrap();
     assert!(Uuid::parse_str(&saved.id).is_ok());
-    assert_eq!(saved.name, "晚间演练");
+    assert_eq!(saved.name, "晚间任务");
     saved.items.reverse();
     scheduler.save_group(saved.clone()).unwrap();
-    drop(scheduler);
 
-    let mut scheduler =
-        Scheduler::open(&directory.path().join("test.db"), local_time(10, 12, 1)).unwrap();
+    let path = directory.path().join("test.db");
+    let mut scheduler = reopen_mock_scheduler(scheduler, &path, local_time(10, 12, 1));
     assert_eq!(scheduler.snapshot().unwrap().groups, vec![saved.clone()]);
     scheduler.delete_group(&saved.id).unwrap();
     drop(scheduler);
-    let scheduler =
-        Scheduler::open(&directory.path().join("test.db"), local_time(10, 12, 2)).unwrap();
+    let scheduler = Scheduler::open(&path, local_time(10, 12, 2)).unwrap();
     assert!(scheduler.snapshot().unwrap().groups.is_empty());
+    assert!(!store::group_exists(&scheduler.db, "morning").unwrap());
 }
 
 #[test]
 fn exhausts_retries_and_continues_in_queue_order_using_run_snapshot() {
-    let (_directory, mut scheduler) = scheduler();
-    let first = scheduler
-        .save_group(group("first", &[Outcome::Fail, Outcome::Success]))
-        .unwrap();
-    scheduler
-        .save_group(group("second", &[Outcome::FailOnce]))
-        .unwrap();
+    let (_directory, mut scheduler, calls) = mock_live_scheduler();
+    let first = profiled_group(&mut scheduler, "first", 2);
+    let first = scheduler.save_group(first).unwrap();
+    let second = profiled_group(&mut scheduler, "second", 1);
+    scheduler.save_group(second.clone()).unwrap();
     let now = local_time(10, 12, 0);
     scheduler.run_group("first", now).unwrap();
     assert!(scheduler.run_group("first", now).is_err());
@@ -136,14 +171,23 @@ fn exhausts_retries_and_continues_in_queue_order_using_run_snapshot() {
     scheduler.save_group(edited).unwrap();
 
     assert!(tick(&mut scheduler, now).unwrap());
-    assert!(!tick(&mut scheduler, now + ATTEMPT_DURATION_MS - 1).unwrap());
+    let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert!(!tick(&mut scheduler, now + 10_000).unwrap());
     assert_eq!(
         scheduler.snapshot().unwrap().runs[0].status,
         RunStatus::Queued
     );
-    for step in 1..=3 {
-        assert!(tick(&mut scheduler, now + step * ATTEMPT_DURATION_MS).unwrap());
-    }
+    assert_eq!(call.item, first.items[0]);
+    call.finish(&mut scheduler, false, true, "失败");
+    assert!(tick(&mut scheduler, now + 10_001).unwrap());
+    let retry = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert_eq!(retry.item, first.items[0]);
+    retry.finish(&mut scheduler, false, true, "重试后仍失败");
+    assert!(tick(&mut scheduler, now + 10_002).unwrap());
+    let next = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert_eq!(next.item, first.items[1]);
+    next.finish(&mut scheduler, true, false, "完成");
+    assert!(tick(&mut scheduler, now + 10_003).unwrap());
     let snapshot = scheduler.snapshot().unwrap();
     let first_run = &snapshot.runs[1];
     assert_eq!(first_run.group, first);
@@ -167,8 +211,14 @@ fn exhausts_retries_and_continues_in_queue_order_using_run_snapshot() {
         Some(second_run.attempts[0].started_at),
         first_run.finished_at
     );
-    assert!(tick(&mut scheduler, now + 4 * ATTEMPT_DURATION_MS).unwrap());
-    assert!(tick(&mut scheduler, now + 5 * ATTEMPT_DURATION_MS).unwrap());
+    let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert_eq!(call.item, second.items[0]);
+    call.finish(&mut scheduler, false, true, "临时失败");
+    assert!(tick(&mut scheduler, now + 10_004).unwrap());
+    let retry = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert_eq!(retry.item, second.items[0]);
+    retry.finish(&mut scheduler, true, false, "完成");
+    assert!(tick(&mut scheduler, now + 10_005).unwrap());
     assert_eq!(
         scheduler.snapshot().unwrap().runs[0].status,
         RunStatus::Success
@@ -177,24 +227,27 @@ fn exhausts_retries_and_continues_in_queue_order_using_run_snapshot() {
 
 #[test]
 fn cancels_queued_and_running_records_without_starting_more_attempts() {
-    let (_directory, mut scheduler) = scheduler();
-    scheduler
-        .save_group(group("first", &[Outcome::Fail, Outcome::Success]))
-        .unwrap();
-    scheduler
-        .save_group(group("second", &[Outcome::Success]))
-        .unwrap();
+    let (_directory, mut scheduler, calls) = mock_live_scheduler();
+    let first = profiled_group(&mut scheduler, "first", 2);
+    let second = profiled_group(&mut scheduler, "second", 1);
+    scheduler.save_group(first).unwrap();
+    scheduler.save_group(second).unwrap();
     let now = local_time(10, 12, 0);
     scheduler.run_group("first", now).unwrap();
     scheduler.run_group("second", now).unwrap();
     tick(&mut scheduler, now).unwrap();
+    let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
     let snapshot = scheduler.snapshot().unwrap();
     let queued = &snapshot.runs[0].id;
     let running = &snapshot.runs[1].id;
     scheduler.cancel_run(queued, now + 100).unwrap();
     scheduler.cancel_run(running, now + 200).unwrap();
     assert!(scheduler.cancel_run(running, now + 300).is_err());
-    assert!(!tick(&mut scheduler, now + ATTEMPT_DURATION_MS).unwrap());
+    assert!(call.cancel.load(Ordering::Acquire));
+    assert!(!tick(&mut scheduler, now + 10_000).unwrap());
+    call.finish(&mut scheduler, true, false, "迟到的成功结果");
+    assert!(!tick(&mut scheduler, now + 10_001).unwrap());
+    assert!(calls.try_recv().is_err());
     scheduler.delete_group("first").unwrap();
     let snapshot = scheduler.snapshot().unwrap();
     assert_eq!(snapshot.runs[0].status, RunStatus::Cancelled);
@@ -210,25 +263,36 @@ fn cancels_queued_and_running_records_without_starting_more_attempts() {
 
 #[test]
 fn local_minute_schedules_once_per_day_even_after_reopening() {
-    let (directory, mut scheduler) = scheduler();
-    let mut enabled = group("enabled", &[Outcome::Success]);
+    let (directory, mut scheduler, calls) = mock_live_scheduler();
+    let mut enabled = profiled_group(&mut scheduler, "enabled", 1);
     enabled.enabled = true;
-    scheduler.save_group(enabled).unwrap();
     scheduler
-        .save_group(group("disabled", &[Outcome::Success]))
+        .save_scheduled(enabled.clone(), &vec![enabled; 7])
         .unwrap();
+    let disabled = profiled_group(&mut scheduler, "disabled", 1);
+    scheduler.save_group(disabled).unwrap();
     assert!(!tick(&mut scheduler, local_time(10, 13, 1)).unwrap());
     assert!(!tick(&mut scheduler, local_time(11, 12, 59)).unwrap());
 
     let due = local_time(11, 13, 0);
     assert!(tick(&mut scheduler, due).unwrap());
-    assert!(tick(&mut scheduler, due + ATTEMPT_DURATION_MS).unwrap());
+    calls
+        .recv_timeout(LIVE_TEST_TIMEOUT)
+        .unwrap()
+        .finish(&mut scheduler, true, false, "完成");
+    assert!(tick(&mut scheduler, due + 1).unwrap());
     assert!(!tick(&mut scheduler, due + 10_000).unwrap());
-    drop(scheduler);
 
-    let mut scheduler = Scheduler::open(&directory.path().join("test.db"), due + 11_000).unwrap();
+    let mut scheduler =
+        reopen_mock_scheduler(scheduler, &directory.path().join("test.db"), due + 11_000);
     assert!(!tick(&mut scheduler, due + 11_000).unwrap());
-    assert!(tick(&mut scheduler, local_time(12, 13, 0)).unwrap());
+    let next_due = local_time(12, 13, 0);
+    assert!(tick(&mut scheduler, next_due).unwrap());
+    calls
+        .recv_timeout(LIVE_TEST_TIMEOUT)
+        .unwrap()
+        .finish(&mut scheduler, true, false, "完成");
+    assert!(tick(&mut scheduler, next_due + 1).unwrap());
     let runs = scheduler.snapshot().unwrap().runs;
     assert_eq!(runs.len(), 2);
     assert!(runs
@@ -238,14 +302,20 @@ fn local_minute_schedules_once_per_day_even_after_reopening() {
 
 #[test]
 fn overlapping_manual_run_consumes_the_daily_slot() {
-    let (_directory, mut scheduler) = scheduler();
-    let mut enabled = group("enabled", &[Outcome::Success]);
+    let (_directory, mut scheduler, calls) = mock_live_scheduler();
+    let mut enabled = profiled_group(&mut scheduler, "enabled", 1);
     enabled.enabled = true;
-    scheduler.save_group(enabled).unwrap();
+    scheduler
+        .save_scheduled(enabled.clone(), &vec![enabled; 7])
+        .unwrap();
     let due = local_time(10, 13, 0);
     scheduler.run_group("enabled", due - 1).unwrap();
     assert!(tick(&mut scheduler, due).unwrap());
-    assert!(tick(&mut scheduler, due + ATTEMPT_DURATION_MS).unwrap());
+    calls
+        .recv_timeout(LIVE_TEST_TIMEOUT)
+        .unwrap()
+        .finish(&mut scheduler, true, false, "完成");
+    assert!(tick(&mut scheduler, due + 1).unwrap());
     assert!(!tick(&mut scheduler, due + 3_000).unwrap());
     let runs = scheduler.snapshot().unwrap().runs;
     assert_eq!(runs.len(), 1);
@@ -254,22 +324,33 @@ fn overlapping_manual_run_consumes_the_daily_slot() {
 
 #[test]
 fn reopening_interrupts_pending_records_and_keeps_attempt_results() {
-    let (directory, mut scheduler) = scheduler();
-    scheduler
-        .save_group(group("first", &[Outcome::FailOnce]))
-        .unwrap();
-    scheduler
-        .save_group(group("second", &[Outcome::Success]))
-        .unwrap();
+    let (directory, mut scheduler, calls) = mock_live_scheduler();
+    let first = profiled_group(&mut scheduler, "first", 1);
+    let second = profiled_group(&mut scheduler, "second", 1);
+    scheduler.save_group(first).unwrap();
+    scheduler.save_group(second).unwrap();
     let now = local_time(10, 12, 0);
     scheduler.run_group("first", now).unwrap();
     scheduler.run_group("second", now).unwrap();
     tick(&mut scheduler, now).unwrap();
-    tick(&mut scheduler, now + ATTEMPT_DURATION_MS).unwrap();
-    drop(scheduler);
-
+    calls
+        .recv_timeout(LIVE_TEST_TIMEOUT)
+        .unwrap()
+        .finish(&mut scheduler, false, true, "临时失败");
+    tick(&mut scheduler, now + 1).unwrap();
+    let running = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
     let reopened = now + 3_000;
-    let mut scheduler = Scheduler::open(&directory.path().join("test.db"), reopened).unwrap();
+    let mut scheduler =
+        reopen_mock_scheduler(scheduler, &directory.path().join("test.db"), reopened);
+    assert!(running.cancel.load(Ordering::Acquire));
+    running
+        .complete
+        .send(TaskResult {
+            success: true,
+            retryable: false,
+            message: "退出后的结果".into(),
+        })
+        .unwrap();
     let snapshot = scheduler.snapshot().unwrap();
     assert_eq!(snapshot.runs[0].status, RunStatus::Interrupted);
     assert!(snapshot.runs[0].attempts.is_empty());
@@ -285,10 +366,9 @@ fn reopening_interrupts_pending_records_and_keeps_attempt_results() {
 
 #[test]
 fn snapshot_limits_finished_runs_without_discarding_stored_history() {
-    let (_directory, mut scheduler) = scheduler();
-    scheduler
-        .save_group(group("first", &[Outcome::Success]))
-        .unwrap();
+    let (_directory, mut scheduler, _calls) = mock_live_scheduler();
+    let first = profiled_group(&mut scheduler, "first", 1);
+    scheduler.save_group(first).unwrap();
     let now = local_time(10, 12, 0);
     let mut ids = Vec::new();
     for offset in 0..34 {
@@ -300,6 +380,20 @@ fn snapshot_limits_finished_runs_without_discarding_stored_history() {
                 .unwrap();
         }
     }
+    for offset in 0..31 {
+        insert_run_fixture(
+            &scheduler.db,
+            &json!({
+                "id": format!("rehearsal-{offset}"),
+                "group": starter(),
+                "status": "cancelled",
+                "createdAt": now,
+                "finishedAt": now,
+                "trigger": "manual",
+                "attempts": [],
+            }),
+        );
+    }
     let snapshot = scheduler.snapshot().unwrap();
     assert_eq!(snapshot.runs.len(), 31);
     assert_eq!(snapshot.runs[0].status, RunStatus::Queued);
@@ -309,76 +403,183 @@ fn snapshot_limits_finished_runs_without_discarding_stored_history() {
 }
 
 #[test]
-fn run_mode_is_explicit_and_legacy_rows_remain_readable() {
-    let (directory, mut scheduler) = scheduler();
-    scheduler
-        .save_group(group("legacy", &[Outcome::Success]))
-        .unwrap();
-    let now = local_time(10, 12, 0);
-    scheduler.run_group("legacy", now).unwrap();
-    assert!(tick(&mut scheduler, now).unwrap());
-    let running = &scheduler.snapshot().unwrap().runs[0].id;
-    scheduler.cancel_run(running, now).unwrap();
-    let mut snapshot = serde_json::to_value(scheduler.snapshot().unwrap()).unwrap();
-    let record = &mut snapshot["runs"][0];
-    assert_eq!(record["mode"], "rehearsal");
+fn retired_groups_and_runs_are_hidden_and_archived_without_erasing_legacy_data() {
+    let (directory, mut scheduler, calls) = mock_live_scheduler();
+    let now = local_time(10, 6, 0);
+    let legacy_group = starter();
+    let mut rehearsal_group = legacy_group.clone();
+    rehearsal_group["id"] = json!("rehearsal");
+    rehearsal_group["mode"] = json!("rehearsal");
+    insert_group_fixture(&scheduler.db, &legacy_group);
+    insert_group_fixture(&scheduler.db, &rehearsal_group);
 
-    record.as_object_mut().unwrap().remove("mode");
-    record["attempts"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("message");
-    let legacy_group = &mut record["group"];
-    legacy_group.as_object_mut().unwrap().remove("mode");
-    legacy_group["items"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("config");
-    legacy_group["enabled"] = serde_json::json!(true);
-    scheduler
-        .db
-        .execute(
-            "UPDATE groups SET enabled = 1, data = ?1 WHERE id = 'legacy'",
-            [legacy_group.to_string()],
-        )
-        .unwrap();
-    scheduler
-        .db
-        .execute(
-            "UPDATE runs SET status = 'cancelled', data = ?1",
-            [record.to_string()],
-        )
-        .unwrap();
-    drop(scheduler);
+    let parsed: Group = serde_json::from_value(legacy_group.clone()).unwrap();
+    assert_eq!(parsed.mode, RunMode::Rehearsal);
+    assert_eq!(parsed.items[0].config, empty_config());
+    assert_eq!(parsed.items[0].task_id, None);
+    assert!(scheduler.save_group(parsed).is_err());
+    assert!(scheduler
+        .save_group(serde_json::from_value(rehearsal_group.clone()).unwrap())
+        .is_err());
 
-    let mut scheduler = Scheduler::open(&directory.path().join("test.db"), now).unwrap();
-    let snapshot = serde_json::to_value(scheduler.snapshot().unwrap()).unwrap();
-    assert_eq!(snapshot["runs"][0]["mode"], "rehearsal");
-    assert_eq!(snapshot["runs"][0]["status"], "cancelled");
-    assert_eq!(snapshot["runs"][0]["attempts"][0]["message"], "");
-    let saved = scheduler.group("legacy").unwrap();
-    assert_eq!(saved.mode, RunMode::Rehearsal);
-    assert_eq!(saved.items[0].config, empty_config());
-    assert_eq!(saved.items[0].task_id, None);
-    assert!(tick(&mut scheduler, local_time(10, 13, 0)).unwrap());
+    let mut running = json!({
+        "id": "legacy-running",
+        "group": legacy_group,
+        "trigger": "scheduled",
+        "status": "running",
+        "createdAt": now - 10,
+        "finishedAt": null,
+        "attempts": [
+            { "gameId": "wuthering-waves", "number": 1, "status": "failed",
+              "startedAt": now - 10, "finishedAt": now + 10 },
+            { "gameId": "wuthering-waves", "number": 2, "status": "running",
+              "startedAt": now + 10, "finishedAt": null }
+        ]
+    });
+    let mut queued = json!({
+        "id": "rehearsal-queued",
+        "group": rehearsal_group,
+        "mode": "rehearsal",
+        "trigger": "manual",
+        "status": "queued",
+        "createdAt": now - 1,
+        "finishedAt": null,
+        "attempts": []
+    });
+    let finished = json!({
+        "id": "rehearsal-finished",
+        "group": rehearsal_group,
+        "mode": "rehearsal",
+        "trigger": "scheduled",
+        "status": "success",
+        "createdAt": now - 1,
+        "finishedAt": now,
+        "attempts": []
+    });
+    for record in [&running, &queued, &finished] {
+        insert_run_fixture(&scheduler.db, record);
+    }
+    for id in ["morning", "rehearsal"] {
+        assert!(scheduler.group(id).is_err());
+        assert!(scheduler.delete_group(id).is_err());
+        assert!(scheduler.enqueue_for_day(id, now, None, None).is_err());
+        let replacement = profiled_group(&mut scheduler, id, 1);
+        assert_eq!(
+            scheduler.save_group(replacement).unwrap_err(),
+            "此任务组已归档，不能用于真实运行。"
+        );
+    }
+    let mut has_wrong_snapshot_mode = finished.clone();
+    has_wrong_snapshot_mode["id"] = json!("mismatched-mode");
+    has_wrong_snapshot_mode["mode"] = json!("live");
+    insert_run_fixture(&scheduler.db, &has_wrong_snapshot_mode);
+
+    assert!(scheduler.cancel_run("legacy-running", now).is_err());
+    assert!(!tick(&mut scheduler, now).unwrap());
+    assert!(calls.try_recv().is_err());
     let snapshot = scheduler.snapshot().unwrap();
-    assert_eq!(snapshot.runs[0].mode, RunMode::Rehearsal);
-    assert_eq!(snapshot.runs[0].trigger, Trigger::Scheduled);
+    assert!(snapshot.groups.is_empty());
+    assert!(snapshot.runs.is_empty());
+    let scheduled_count: i64 = scheduler
+        .db
+        .query_row("SELECT count(*) FROM scheduled_days", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(scheduled_count, 0);
+    assert_eq!(
+        stored_json(&scheduler.db, "runs", "legacy-running"),
+        running
+    );
+    assert_eq!(
+        stored_json(&scheduler.db, "runs", "rehearsal-queued"),
+        queued
+    );
+
+    let mut scheduler = reopen_mock_scheduler(scheduler, &directory.path().join("test.db"), now);
+    assert!(scheduler.snapshot().unwrap().runs.is_empty());
+    assert!(scheduler.cancel_run("rehearsal-queued", now).is_err());
+    assert_eq!(
+        stored_json(&scheduler.db, "groups", "morning"),
+        legacy_group
+    );
+    assert_eq!(
+        stored_json(&scheduler.db, "groups", "rehearsal"),
+        rehearsal_group
+    );
+    assert_eq!(
+        stored_json(&scheduler.db, "runs", "rehearsal-finished"),
+        finished
+    );
+    running["status"] = json!("interrupted");
+    running["finishedAt"] = json!(now + 10);
+    running["attempts"][1]["status"] = json!("interrupted");
+    running["attempts"][1]["finishedAt"] = json!(now + 10);
+    queued["status"] = json!("interrupted");
+    queued["finishedAt"] = json!(now);
+    assert_eq!(
+        stored_json(&scheduler.db, "runs", "legacy-running"),
+        running
+    );
+    assert_eq!(
+        stored_json(&scheduler.db, "runs", "rehearsal-queued"),
+        queued
+    );
+    let archived: i64 = scheduler
+        .db
+        .query_row(
+            "SELECT count(*) FROM runs WHERE status = 'interrupted'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(archived, 2);
+
+    let mut live = profiled_group(&mut scheduler, "live", 1);
+    live.enabled = true;
+    live.time = "06:00".into();
+    scheduler
+        .save_scheduled(live.clone(), &vec![live; 7])
+        .unwrap();
+    assert!(tick(&mut scheduler, now).unwrap());
+    calls
+        .recv_timeout(LIVE_TEST_TIMEOUT)
+        .unwrap()
+        .finish(&mut scheduler, true, false, "完成");
+    assert!(tick(&mut scheduler, now + 1).unwrap());
+    let snapshot = serde_json::to_value(scheduler.snapshot().unwrap()).unwrap();
+    assert_eq!(snapshot["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["groups"][0]["mode"], "live");
+    assert_eq!(snapshot["runs"][0]["mode"], "live");
+    assert_eq!(snapshot["runs"][0]["trigger"], "scheduled");
+    assert_eq!(snapshot["runs"][0]["status"], "success");
+    assert!(snapshot["groups"][0]["items"][0].get("outcome").is_none());
+    assert!(snapshot["runs"][0]["group"]["items"][0]
+        .get("outcome")
+        .is_none());
+    let run_id = snapshot["runs"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        stored_json(&scheduler.db, "groups", "live")["items"][0]["outcome"],
+        "success"
+    );
+    assert_eq!(
+        stored_json(&scheduler.db, "runs", run_id)["group"]["items"][0]["outcome"],
+        "success"
+    );
 }
 
 #[test]
-fn wall_clock_jumps_do_not_change_attempt_duration() {
-    let (_directory, mut scheduler) = scheduler();
-    scheduler
-        .save_group(group("retry", &[Outcome::FailOnce]))
-        .unwrap();
+fn wall_clock_jumps_do_not_complete_attempts_or_reorder_timestamps() {
+    let (_directory, mut scheduler, calls) = mock_live_scheduler();
+    let group = profiled_group(&mut scheduler, "retry", 1);
+    scheduler.save_group(group).unwrap();
     let now = local_time(10, 12, 0);
     scheduler.run_group("retry", now).unwrap();
-    assert!(scheduler.tick_at(now, Duration::ZERO).unwrap());
-
-    let almost_due = ATTEMPT_DURATION - Duration::from_millis(1);
-    assert!(!scheduler.tick_at(now + 60_000, almost_due).unwrap());
-    assert!(scheduler.tick_at(now - 60_000, ATTEMPT_DURATION).unwrap());
+    assert!(tick(&mut scheduler, now).unwrap());
+    let first = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert!(!tick(&mut scheduler, now + 60_000).unwrap());
+    assert!(!tick(&mut scheduler, now - 60_000).unwrap());
+    first.finish(&mut scheduler, false, true, "临时失败");
+    assert!(tick(&mut scheduler, now - 60_000).unwrap());
     let snapshot = scheduler.snapshot().unwrap();
     let attempts = &snapshot.runs[0].attempts;
     assert_eq!(attempts[0].status, AttemptStatus::Failed);
@@ -386,12 +587,10 @@ fn wall_clock_jumps_do_not_change_attempt_duration() {
     assert_eq!(attempts[1].started_at, now);
     assert_eq!(attempts[1].status, AttemptStatus::Running);
 
-    assert!(!scheduler
-        .tick_at(now - 59_000, ATTEMPT_DURATION + almost_due)
-        .unwrap());
-    assert!(scheduler
-        .tick_at(now - 58_000, ATTEMPT_DURATION * 2)
-        .unwrap());
+    let retry = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert!(!tick(&mut scheduler, now - 59_000).unwrap());
+    retry.finish(&mut scheduler, true, false, "完成");
+    assert!(tick(&mut scheduler, now - 58_000).unwrap());
     let snapshot = scheduler.snapshot().unwrap();
     assert_eq!(snapshot.runs[0].status, RunStatus::Success);
     assert_eq!(snapshot.runs[0].finished_at, Some(now));
@@ -452,14 +651,11 @@ fn mock_live_scheduler() -> (TempDir, Scheduler, Receiver<LiveCall>) {
     (directory, scheduler, calls)
 }
 
-fn live_group(id: &str, game_count: usize) -> Group {
-    let mut group = group(id, &vec![Outcome::Fail; game_count]);
-    group.mode = RunMode::Live;
-    for item in &mut group.items {
-        item.task_id = Some("test-task".into());
-        item.config = serde_json::json!({"value": 1});
-    }
-    group
+fn reopen_mock_scheduler(scheduler: Scheduler, path: &Path, now: i64) -> Scheduler {
+    let validate_task = scheduler.validate_task;
+    let execute_task = Arc::clone(&scheduler.execute_task);
+    drop(scheduler);
+    Scheduler::open_with_plugins(path, now, validate_task, execute_task).unwrap()
 }
 
 fn save_profile(scheduler: &mut Scheduler, game_id: &str, name: &str, value: u32) -> Profile {
@@ -496,25 +692,41 @@ fn profiled_group(scheduler: &mut Scheduler, id: &str, game_count: usize) -> Gro
 #[test]
 fn profiles_preserve_legacy_groups_and_runs_and_protect_the_upgraded_schema() {
     for version in [1_u32, 2] {
-        let (directory, mut scheduler, _calls) = mock_live_scheduler();
-        let original = if version == 1 {
-            group("legacy", &[Outcome::Success])
+        let (directory, scheduler, calls) = mock_live_scheduler();
+        let mut original = if version == 1 {
+            starter()
         } else {
-            live_group("legacy", 1)
+            let mut group = serde_json::to_value(live_group("legacy", 1)).unwrap();
+            group["items"][0]["outcome"] = json!("success");
+            group
         };
-        store::save_group(&scheduler.db, &original).unwrap();
+        original["id"] = json!("legacy");
+        insert_group_fixture(&scheduler.db, &original);
         let now = local_time(10, 12, 0);
-        scheduler.run_group(&original.id, now).unwrap();
-        let run_id = scheduler.snapshot().unwrap().runs[0].id.clone();
-        scheduler.cancel_run(&run_id, now).unwrap();
+        let mut original_run = json!({
+            "id": "original-run",
+            "group": original,
+            "trigger": "manual",
+            "status": "cancelled",
+            "createdAt": now,
+            "finishedAt": now,
+            "attempts": [{
+                "gameId": original["items"][0]["gameId"], "number": 1, "status": "cancelled",
+                "startedAt": now, "finishedAt": now
+            }]
+        });
+        if version == 2 {
+            original_run["mode"] = json!("live");
+        }
+        insert_run_fixture(&scheduler.db, &original_run);
         scheduler.db.execute_batch("DROP TABLE profiles").unwrap();
-        let validate_task = scheduler.validate_task;
-        let execute_task = Arc::clone(&scheduler.execute_task);
+        scheduler
+            .db
+            .pragma_update(None, "user_version", version)
+            .unwrap();
         let path = directory.path().join("test.db");
-        drop(scheduler);
 
-        let mut scheduler =
-            Scheduler::open_with_plugins(&path, now, validate_task, execute_task).unwrap();
+        let mut scheduler = reopen_mock_scheduler(scheduler, &path, now);
         let data_version = |db: &Connection| {
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap()
@@ -522,22 +734,57 @@ fn profiles_preserve_legacy_groups_and_runs_and_protect_the_upgraded_schema() {
         assert_eq!(data_version(&scheduler.db), version);
         let snapshot = scheduler.snapshot().unwrap();
         assert!(snapshot.profiles.is_empty());
-        assert_eq!(snapshot.runs[0].id, run_id);
-        assert_eq!(snapshot.runs[0].group, original);
-        assert_eq!(scheduler.save_group(original.clone()).unwrap(), original);
-        assert!(original.items[0].profile_id.is_none());
-        assert!(original.items[0].overrides.is_empty());
+        assert_eq!(stored_json(&scheduler.db, "groups", "legacy"), original);
+        assert_eq!(
+            stored_json(&scheduler.db, "runs", "original-run"),
+            original_run
+        );
+        let original_group: Group = serde_json::from_value(original.clone()).unwrap();
+        assert!(original_group.items[0].profile_id.is_none());
+        assert!(original_group.items[0].overrides.is_empty());
+        if version == 1 {
+            assert!(snapshot.groups.is_empty());
+            assert!(snapshot.runs.is_empty());
+            assert!(scheduler.save_group(original_group.clone()).is_err());
+        } else {
+            assert_eq!(snapshot.groups, vec![original_group.clone()]);
+            assert_eq!(snapshot.runs[0].id, "original-run");
+            assert_eq!(snapshot.runs[0].group, original_group);
+            assert_eq!(snapshot.runs[0].attempts[0].message, "");
+            assert_eq!(
+                scheduler.save_group(original_group.clone()).unwrap(),
+                original_group
+            );
+        }
         let live = profiled_group(&mut scheduler, "new-live", 1);
         scheduler.save_group(live).unwrap();
         assert_eq!(data_version(&scheduler.db), 3);
-        drop(scheduler);
 
-        let scheduler = Scheduler::open(&path, now).unwrap();
+        let mut scheduler = reopen_mock_scheduler(scheduler, &path, now);
         assert_eq!(data_version(&scheduler.db), 3);
         let snapshot = scheduler.snapshot().unwrap();
         assert_eq!(snapshot.profiles.len(), 1);
-        assert_eq!(snapshot.runs[0].group, original);
-        assert_eq!(snapshot.runs[0].status, RunStatus::Cancelled);
+        if version == 1 {
+            assert!(snapshot.runs.is_empty());
+            assert_eq!(stored_json(&scheduler.db, "groups", "legacy"), original);
+            assert_eq!(
+                stored_json(&scheduler.db, "runs", "original-run"),
+                original_run
+            );
+        } else {
+            assert_eq!(snapshot.runs[0].group, original_group);
+            assert_eq!(snapshot.runs[0].status, RunStatus::Cancelled);
+            scheduler.run_group("legacy", now).unwrap();
+            assert!(tick(&mut scheduler, now).unwrap());
+            let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+            assert_eq!(call.item, original_group.items[0]);
+            call.finish(&mut scheduler, true, false, "完成");
+            assert!(tick(&mut scheduler, now + 1).unwrap());
+            assert_eq!(
+                scheduler.snapshot().unwrap().runs[0].status,
+                RunStatus::Success
+            );
+        }
     }
 }
 
@@ -791,13 +1038,14 @@ fn valid_live_group_queues_at_its_local_minute_once_per_day_across_restarts() {
     scheduler
         .save_scheduled(enabled.clone(), &vec![enabled.clone(); 7])
         .unwrap();
-    scheduler
-        .save_group(group("busy", &[Outcome::Success]))
-        .unwrap();
+    let busy = profiled_group(&mut scheduler, "busy", 1);
+    scheduler.save_group(busy.clone()).unwrap();
 
     let due = local_time(10, 13, 0);
     scheduler.run_group("busy", due - 1).unwrap();
     assert!(tick(&mut scheduler, due - 1).unwrap());
+    let busy_call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert_eq!(busy_call.item, busy.items[0]);
     assert_eq!(scheduler.snapshot().unwrap().runs.len(), 1);
     assert!(tick(&mut scheduler, due).unwrap());
     let queued = scheduler.snapshot().unwrap().runs.remove(0);
@@ -806,9 +1054,10 @@ fn valid_live_group_queues_at_its_local_minute_once_per_day_across_restarts() {
     assert_eq!(queued.trigger, Trigger::Scheduled);
     assert_eq!(queued.status, RunStatus::Queued);
     assert!(queued.attempts.is_empty());
-    assert!(scheduler.live_worker.is_none());
+    assert!(calls.try_recv().is_err());
 
-    let started = due - 1 + ATTEMPT_DURATION_MS;
+    let started = due + 1;
+    busy_call.finish(&mut scheduler, true, false, "完成");
     assert!(tick(&mut scheduler, started).unwrap());
     let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
     assert_eq!(call.item, enabled.items[0]);
@@ -868,7 +1117,8 @@ fn live_progress_and_retries_follow_plugin_results_using_the_run_snapshot() {
     assert_eq!(first.item.game_id, "game-1");
     assert_eq!(first.item.config, serde_json::json!({"value": 1}));
     first.progress.send("正在执行真实任务".into()).unwrap();
-    assert!(tick(&mut scheduler, now + ATTEMPT_DURATION_MS * 2).unwrap());
+    let progressed = now + 10_000;
+    assert!(tick(&mut scheduler, progressed).unwrap());
     let snapshot = scheduler.snapshot().unwrap();
     assert_eq!(snapshot.runs[0].mode, RunMode::Live);
     assert_eq!(snapshot.runs[0].attempts.len(), 1);
@@ -877,19 +1127,19 @@ fn live_progress_and_retries_follow_plugin_results_using_the_run_snapshot() {
     assert_eq!(attempt.message, "正在执行真实任务");
 
     first.finish(&mut scheduler, false, true, "临时失败");
-    tick(&mut scheduler, now + ATTEMPT_DURATION_MS * 2 + 1).unwrap();
+    tick(&mut scheduler, progressed + 1).unwrap();
     let retry = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
     assert_eq!(retry.item.game_id, "game-1");
     retry.finish(&mut scheduler, true, false, "完成");
-    tick(&mut scheduler, now + ATTEMPT_DURATION_MS * 2 + 2).unwrap();
+    tick(&mut scheduler, progressed + 2).unwrap();
     let second = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
     assert_eq!(second.item.game_id, "game-2");
     second.finish(&mut scheduler, false, false, "不可重试");
-    tick(&mut scheduler, now + ATTEMPT_DURATION_MS * 2 + 3).unwrap();
+    tick(&mut scheduler, progressed + 3).unwrap();
     let third = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
     assert_eq!(third.item.game_id, "game-3");
     third.finish(&mut scheduler, true, false, "完成");
-    tick(&mut scheduler, now + ATTEMPT_DURATION_MS * 2 + 4).unwrap();
+    tick(&mut scheduler, progressed + 4).unwrap();
 
     let snapshot = scheduler.snapshot().unwrap();
     let run = &snapshot.runs[0];
@@ -918,18 +1168,19 @@ fn cancelled_live_worker_blocks_the_queue_until_it_exits_and_cannot_overwrite_th
     let first_id = scheduler.snapshot().unwrap().runs[1].id.clone();
     scheduler.cancel_run(&first_id, now + 1).unwrap();
     assert!(first.cancel.load(Ordering::Acquire));
-    assert!(!tick(&mut scheduler, now + ATTEMPT_DURATION_MS * 2).unwrap());
+    let later = now + 10_000;
+    assert!(!tick(&mut scheduler, later).unwrap());
     assert_eq!(
         scheduler.snapshot().unwrap().runs[0].status,
         RunStatus::Queued
     );
 
     first.finish(&mut scheduler, true, false, "迟到的成功结果");
-    tick(&mut scheduler, now + ATTEMPT_DURATION_MS * 2 + 1).unwrap();
+    tick(&mut scheduler, later + 1).unwrap();
     let second = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
     assert_eq!(second.item.game_id, "game-1");
     second.finish(&mut scheduler, true, false, "完成");
-    tick(&mut scheduler, now + ATTEMPT_DURATION_MS * 2 + 2).unwrap();
+    tick(&mut scheduler, later + 2).unwrap();
     let snapshot = scheduler.snapshot().unwrap();
     assert_eq!(snapshot.runs[0].status, RunStatus::Success);
     let cancelled = &snapshot.runs[1];
@@ -950,11 +1201,8 @@ fn rejects_unsupported_live_items_and_cannot_change_a_saved_groups_mode() {
     let mut existing = scheduler.save_group(existing).unwrap();
     existing.mode = RunMode::Rehearsal;
     assert!(scheduler.save_group(existing).is_err());
-    let mut seed = scheduler.group("morning").unwrap();
-    seed.mode = RunMode::Live;
-    seed.items
-        .iter_mut()
-        .for_each(|item| item.task_id = Some("test-task".into()));
+    insert_group_fixture(&scheduler.db, &starter());
+    let seed = profiled_group(&mut scheduler, "morning", 1);
     assert!(scheduler.save_group(seed).is_err());
 
     // 模拟保存后插件支持项变化导致原有配置失效。

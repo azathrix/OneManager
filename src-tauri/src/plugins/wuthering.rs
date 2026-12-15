@@ -1,9 +1,19 @@
+mod accounts;
+mod assist;
+mod benefits;
+mod control;
+mod daily;
+mod echo;
+mod farm;
+#[cfg(test)]
+mod fixtures;
 use super::{fail, Plugin, Task};
 use crate::{
     game_window::{find, GameWindow},
     scheduler::TaskResult,
     vision::{read_window, Line, TextRegion},
 };
+use control::{Control, Session};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -55,12 +65,28 @@ struct Step {
     deny_unknown_fields
 )]
 enum Check {
+    #[serde(skip)]
+    Accounts(accounts::Accounts),
+    #[serde(skip)]
+    Benefits(benefits::Benefits),
+    #[serde(skip)]
+    Echo(echo::Echo),
+    #[serde(skip)]
+    Farm(farm::Farm),
+    #[serde(skip)]
+    Assist(assist::Assist),
     ProbeWindow {
         require_daily_page: bool,
     },
     InspectDaily {
         sample_interval_ms: u64,
         minimum_score: u32,
+    },
+    ClaimDaily {
+        sample_interval_ms: u64,
+        auto_navigate: bool,
+        claim_goals: bool,
+        claim_milestones: bool,
     },
     ReviewRewards {
         sample_interval_ms: u64,
@@ -70,13 +96,47 @@ enum Check {
 
 impl Check {
     fn parse(id: &str, params: &Value) -> Result<Self, String> {
-        let check: Self = serde_json::from_value(json!({"taskId": id, "params": params}))
+        let value = json!({"taskId":id,"params":params});
+        let check: Self = Self::deserialize(&value)
+            .or_else(|_| Deserialize::deserialize(&value).map(Self::Accounts))
+            .or_else(|_| Deserialize::deserialize(&value).map(Self::Benefits))
+            .or_else(|_| Deserialize::deserialize(&value).map(Self::Echo))
+            .or_else(|_| Deserialize::deserialize(&value).map(Self::Farm))
+            .or_else(|_| Deserialize::deserialize(&value).map(Self::Assist))
             .map_err(|_| "任务类型或参数不受支持，请重新配置".to_owned())?;
         match check {
+            Self::Accounts(ref a) => {
+                a.validate()?;
+                Ok(check)
+            }
+            Self::Benefits(ref a) => {
+                a.validate()?;
+                Ok(check)
+            }
+            Self::Echo(ref a) => {
+                a.validate()?;
+                Ok(check)
+            }
+            Self::Farm(ref a) => {
+                a.validate()?;
+                Ok(check)
+            }
+            Self::Assist(ref a) => {
+                a.validate()?;
+                Ok(check)
+            }
+            Self::ClaimDaily {
+                claim_goals: false,
+                claim_milestones: false,
+                ..
+            } => Err("请至少选择一种日常奖励".into()),
             Self::InspectDaily { minimum_score, .. } if minimum_score > 999 => {
                 Err("最低活跃度须为 0 至 999".into())
             }
             Self::InspectDaily {
+                sample_interval_ms, ..
+            }
+            | Self::ClaimDaily {
                 sample_interval_ms, ..
             }
             | Self::ReviewRewards {
@@ -89,6 +149,12 @@ impl Check {
     }
     fn name(&self) -> &'static str {
         match self {
+            Self::Accounts(a) => a.name(),
+            Self::Benefits(a) => a.name(),
+            Self::Echo(a) => a.name(),
+            Self::Farm(a) => a.name(),
+            Self::Assist(a) => a.name(),
+            Self::ClaimDaily { .. } => "领取日常奖励",
             Self::ProbeWindow { .. } => "检查后台画面",
             Self::InspectDaily { .. } => "检查日常活跃度",
             Self::ReviewRewards { .. } => "检查领奖状态",
@@ -97,11 +163,27 @@ impl Check {
 }
 
 fn validate_manifest(tasks: &[Task]) -> Result<(), String> {
-    if tasks.len() != 3 {
+    if tasks.len() != 26 {
         return Err("鸣潮插件缺少任务类型".into());
     }
     for task in tasks {
-        Check::parse(&task.id, &task.defaults)?;
+        let mut example = task.defaults.clone();
+        // Required user choices deliberately start blank in a new task.
+        match task.id.as_str() {
+            "nightmare-nest" => example["nestNames"] = json!("巢穴名称"),
+            "multi-account-daily" => {
+                let template: accounts::Accounts =
+                    serde_json::from_value(json!({"taskId":task.id,"params":example}))
+                        .map_err(|_| "账号卡模板参数不合法")?;
+                template.validate_template()?;
+                continue;
+            }
+            "claim-mail" => example["mailSubject"] = json!("邮件标题"),
+            "use-daily-echo-box" => example["boxName"] = json!("声骸箱"),
+            "farm-echo" => example["boss"] = json!("首领名称"),
+            _ => {}
+        }
+        Check::parse(&task.id, &example)?;
     }
     Ok(())
 }
@@ -275,63 +357,75 @@ impl Job {
         w.check()?;
         Ok(lines)
     }
-    fn probe(&self, w: &GameWindow, require_daily: bool) -> Result<String, String> {
-        let lines = self.read(w, false)?;
-        if lines.is_empty() {
-            return Err("已捕获游戏窗口，尚未识别到文字。未发送输入。".into());
-        }
-        if require_daily && !daily_page(&lines) {
-            return Err("没有识别到活跃度页，请在游戏里打开后重试。".into());
-        }
-        let scene = if daily_page(&lines) {
-            "活跃度页"
-        } else if world(&lines) {
-            "大世界"
-        } else if has(
-            &lines,
-            &["登录", "正在连接", "点击进入", "开始游戏", "点击连接"],
-        ) {
-            "登录或连接页面"
-        } else if has(&lines, &["更新", "版本过低", "下载资源"]) {
-            "更新提示"
-        } else {
-            "游戏页面待确认"
-        };
-        Ok(format!(
-            "后台窗口 · 连续画面采集成功，识别到 {} 行文字 · {scene} · 未发送输入",
-            lines.len()
-        ))
+}
+fn probe(io: &impl Control, require_daily: bool) -> Result<String, String> {
+    let lines = io.read(false)?;
+    if lines.is_empty() {
+        return Err("已捕获游戏窗口，尚未识别到文字。未发送输入。".into());
     }
-    fn inspect(&self, w: &GameWindow, interval: u64) -> Result<(Vec<Line>, Vec<Line>), String> {
-        let first = self.read(w, true)?;
-        if !daily_page(&first) {
-            return Err(
-                "未识别活跃度页。请在鸣潮内打开索拉指南的活跃度页，再切回其他应用。".into(),
-            );
-        }
-        self.wait(interval)?;
-        let second = self.read(w, true)?;
-        Ok((first, second))
+    if require_daily && !daily_page(&lines) {
+        return Err("没有识别到活跃度页，请在游戏里打开后重试。".into());
     }
+    let scene = if daily_page(&lines) {
+        "活跃度页"
+    } else if world(&lines) {
+        "大世界"
+    } else if has(
+        &lines,
+        &["登录", "正在连接", "点击进入", "开始游戏", "点击连接"],
+    ) {
+        "登录或连接页面"
+    } else if has(&lines, &["更新", "版本过低", "下载资源"]) {
+        "更新提示"
+    } else {
+        "游戏页面待确认"
+    };
+    Ok(format!(
+        "后台窗口 · 连续画面采集成功，识别到 {} 行文字 · {scene} · 未发送输入",
+        lines.len()
+    ))
+}
+fn inspect(io: &impl Control, interval: u64) -> Result<(Vec<Line>, Vec<Line>), String> {
+    let first = io.read(true)?;
+    if !daily_page(&first) {
+        return Err("未识别活跃度页。请在鸣潮内打开索拉指南的活跃度页，再切回其他应用。".into());
+    }
+    io.wait(interval)?;
+    let second = io.read(true)?;
+    Ok((first, second))
+}
 
-    fn step(&self, w: &GameWindow, check: &Check) -> Result<String, String> {
-        match *check {
-            Check::ProbeWindow { require_daily_page } => self.probe(w, require_daily_page),
-            Check::InspectDaily {
-                sample_interval_ms,
-                minimum_score,
-            } => {
-                let (a, b) = self.inspect(w, sample_interval_ms)?;
-                check_score(&a, &b, minimum_score)
-            }
-            Check::ReviewRewards {
-                sample_interval_ms,
-                require_explicit_status,
-            } => {
-                let (a, b) = self.inspect(w, sample_interval_ms)?;
-                review_daily(&a, &b, require_explicit_status)
-            }
+fn run_check(io: &impl Control, check: &Check) -> Result<String, String> {
+    match *check {
+        Check::Accounts(_) => Err("附加任务不能嵌套多账号".into()),
+        Check::Benefits(ref a) => a.run(io),
+        Check::Echo(ref a) => a.run(io),
+        Check::Farm(ref a) => a.run(io),
+        Check::Assist(ref a) => a.run(io),
+        Check::ClaimDaily {
+            sample_interval_ms,
+            auto_navigate,
+            claim_goals,
+            claim_milestones,
+        } => daily::claim(
+            io,
+            sample_interval_ms,
+            auto_navigate,
+            claim_goals,
+            claim_milestones,
+        ),
+        Check::ProbeWindow { require_daily_page } => probe(io, require_daily_page),
+        Check::InspectDaily {
+            sample_interval_ms,
+            minimum_score,
+        } => {
+            let (a, b) = inspect(io, sample_interval_ms)?;
+            check_score(&a, &b, minimum_score)
         }
+        Check::ReviewRewards {
+            sample_interval_ms,
+            require_explicit_status,
+        } => daily::review(io, sample_interval_ms, require_explicit_status),
     }
 }
 
@@ -412,7 +506,8 @@ fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<String>) -> Task
         cancelled: cancel,
         messages: progress,
     };
-    let execute = || -> Result<String, String> {
+    let mut retryable = false;
+    let mut execute = || -> Result<String, String> {
         let (path, checks) = parse(value)?;
         job.check()?;
         let _ = job
@@ -424,7 +519,20 @@ fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<String>) -> Task
             job.check()?;
             let title = format!("{}/{} {}", index + 1, checks.len(), check.name());
             let _ = job.messages.send(title.clone());
-            let result = job.step(&w, check);
+            // The scheduler retries the entire table. Only a failed initial screen
+            // probe can be repeated without repeating an earlier side effect.
+            retryable = index == 0
+                && matches!(
+                    check,
+                    Check::ProbeWindow {
+                        require_daily_page: false
+                    }
+                );
+            let io = Session(&job, &w);
+            let result = match check {
+                Check::Accounts(accounts) => accounts.run(&io),
+                _ => run_check(&io, check),
+            };
             let failed = result.is_err();
             let text = result.unwrap_or_else(|error| format!("失败，{error}"));
             results.push(format!("{title} · {text}"));
@@ -440,7 +548,10 @@ fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<String>) -> Task
             retryable: false,
             message,
         },
-        Err(message) => fail(message),
+        Err(message) => TaskResult {
+            retryable: retryable && job.check().is_ok(),
+            ..fail(message)
+        },
     }
 }
 
@@ -486,7 +597,7 @@ mod tests {
         assert!(review_daily(&lines, &lines, true).is_err());
     }
 
-    fn line(s: &str, x: f32, y: f32) -> Line {
+    pub(super) fn line(s: &str, x: f32, y: f32) -> Line {
         Line {
             text: s.into(),
             x,
@@ -540,7 +651,7 @@ mod tests {
         assert!(!same((0.92, 0.88), (0.93, 0.63)));
     }
 
-    fn live_layout() -> Vec<Line> {
+    pub(super) fn live_layout() -> Vec<Line> {
         let mut lines = vec![
             line("活跃度", 0.173, 0.130),
             line("完成一次日常任务", 0.43, 0.247),

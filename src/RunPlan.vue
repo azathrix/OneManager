@@ -1,0 +1,91 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { game, type Item, type Plugin } from './model'
+import { fields as wutheringFields } from './plugins/wutheringFields'
+
+const props = defineProps<{ items: Item[]; plugins: Plugin[] }>()
+
+function parameters(gameId: string, config: Record<string, unknown> = {}) {
+  return Object.entries(config).flatMap(([key, value]) => {
+    if (gameId === 'wuthering-waves' && key === 'accounts' && Array.isArray(value)) {
+      return value.map((card, i) => ({ key: 'card-' + i, label: '账号 ' + (i+1), value: accountSummary(card, config) }))
+    }
+    return [{
+    key, label: (gameId === 'wuthering-waves' ? wutheringFields[key]?.label : undefined) ?? key,
+    value: format(value),
+    }]
+  })
+}
+
+function accountSummary(card: Record<string, unknown>, shared: Record<string, unknown>) {
+  const rewards = card.useShared ? shared : card
+  const labels = [card.useShared ? '共用设置' : '独立设置', rewards.claimGoals && '任务活跃度', rewards.claimMilestones && '里程碑'].filter(Boolean)
+  const plugin = props.plugins.find(p => p.gameId === 'wuthering-waves')
+  if (Array.isArray(card.tasks)) {
+    for (const row of card.tasks) {
+      const task = plugin?.tasks.find(t => t.id === row.taskId)
+      const options = Object.entries(row.params ?? {}).map(([key,value]) => (wutheringFields[key]?.label ?? key) + ' ' + format(value))
+      labels.push((task?.name ?? row.taskId) + '（' + options.join('，') + '）')
+    }
+  }
+  return 'UID 尾号 ' + card.uidSuffix + ' · ' + labels.join(' → ')
+}
+
+function format(value: unknown) {
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (typeof value === 'string') return value || '未设置'
+  return JSON.stringify(value) ?? '未设置'
+}
+
+const entries = computed(() => props.items.map(item => {
+  const plugin = props.plugins.find(p => p.gameId === item.gameId)
+  const { tasks, ...settings } = item.config ?? {}
+  const rows: { taskId?: string; params?: Record<string, unknown> }[] = Array.isArray(tasks) ? tasks : [{ taskId: item.taskId }]
+  return {
+    id: item.gameId,
+    title: plugin?.name ?? game(item.gameId).title,
+    profile: item.profileName,
+    settings: parameters(item.gameId, settings),
+    steps: rows.map(row => {
+      const task = plugin?.tasks.find(t => t.id === row.taskId)
+      return { name: task?.name ?? row.taskId, description: task?.description, params: parameters(item.gameId, row.params) }
+    }),
+  }
+}))
+</script>
+
+<template>
+  <ol class="games">
+    <li v-for="entry in entries" :key="entry.id">
+      <b>{{ entry.title }} · {{ entry.profile }}</b>
+      <dl v-if="entry.settings.length">
+        <div v-for="setting in entry.settings" :key="setting.key">
+          <dt>{{ setting.label }}</dt><dd>{{ setting.value }}</dd>
+        </div>
+      </dl>
+      <ol class="steps">
+        <li v-for="(step, i) in entry.steps" :key="i" data-testid="confirmed-task">
+          <strong>{{ step.name }}</strong>
+          <small v-if="step.description">{{ step.description }}</small>
+          <dl v-if="step.params.length">
+            <div v-for="param in step.params" :key="param.key">
+              <dt>{{ param.label }}</dt><dd>{{ param.value }}</dd>
+            </div>
+          </dl>
+        </li>
+      </ol>
+    </li>
+  </ol>
+</template>
+
+<style scoped>
+.games { margin: 0; padding: 12px 14px 12px 36px; background: #f6f8fb; border: 1px solid var(--line); border-radius: 8px; }
+.games > li + li { margin-top: 14px; }
+.steps { margin: 8px 0 0; padding-left: 22px; }
+.steps li + li { margin-top: 7px; }
+small { display: block; line-height: 1.5; margin-top: 3px; }
+dl { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0 0; font-size: 12px; }
+dl div { display: flex; gap: 7px; min-width: 0; }
+dt { color: var(--muted); flex-shrink: 0; }
+dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+</style>

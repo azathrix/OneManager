@@ -4,10 +4,10 @@ use rusqlite::{
     params, types::Type, Connection, OptionalExtension, Params, Row, TransactionBehavior,
 };
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use super::{error_message, Group, Profile, Result, Run};
 
-const STARTER: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/starter.json"));
 const PROFILE_DATA_VERSION: u32 = 3;
 
 pub(super) fn open(path: &Path) -> Result<Connection> {
@@ -43,9 +43,6 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
                 );",
             )
             .map_err(error_message)?;
-            let starter: Group = serde_json::from_str(STARTER).map_err(error_message)?;
-            starter.validate()?;
-            save_group(&tx, &starter)?;
             tx.pragma_update(None, "user_version", 1)
                 .map_err(error_message)?;
         }
@@ -74,18 +71,36 @@ fn data_version(db: &Connection) -> Result<u32> {
 }
 
 pub(super) fn groups(db: &Connection) -> Result<Vec<Group>> {
-    records(db, "SELECT data FROM groups ORDER BY rowid", [])
+    records(
+        db,
+        "SELECT data FROM groups WHERE json_extract(data, '$.mode') = 'live' ORDER BY rowid",
+        [],
+    )
 }
 
 pub(super) fn group(db: &Connection, id: &str) -> Result<Option<Group>> {
-    optional_record(db, "SELECT data FROM groups WHERE id = ?1", [id])
+    optional_record(
+        db,
+        "SELECT data FROM groups WHERE id = ?1 AND json_extract(data, '$.mode') = 'live'",
+        [id],
+    )
+}
+
+pub(super) fn group_exists(db: &Connection, id: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM groups WHERE id = ?1)",
+        [id],
+        |row| row.get(0),
+    )
+    .map_err(error_message)
 }
 
 pub(super) fn groups_due(db: &Connection, time: &str, day: &str) -> Result<Vec<Group>> {
     records(
         db,
         "SELECT data FROM groups
-         WHERE enabled = 1 AND start_time = ?1 AND NOT EXISTS (
+         WHERE enabled = 1 AND start_time = ?1 AND json_extract(data, '$.mode') = 'live'
+           AND NOT EXISTS (
              SELECT 1 FROM scheduled_days WHERE group_id = groups.id AND local_day = ?2
          )
          ORDER BY rowid",
@@ -103,9 +118,10 @@ pub(super) fn mark_scheduled(db: &Connection, id: &str, day: &str) -> Result<()>
 }
 
 pub(super) fn save_group(db: &Connection, group: &Group) -> Result<()> {
-    let data = serde_json::to_string(group).map_err(error_message)?;
+    let mut data = serde_json::to_value(group).map_err(error_message)?;
+    retain_legacy_item_field(&mut data);
     // 只有保存真实组时才升级，防止仅支持演练的旧程序重写真实组并丢失插件配置。
-    if group.mode == super::RunMode::Live && data_version(db)? < 2 {
+    if data_version(db)? < 2 {
         db.pragma_update(None, "user_version", 2)
             .map_err(error_message)?;
     }
@@ -113,16 +129,19 @@ pub(super) fn save_group(db: &Connection, group: &Group) -> Result<()> {
         "INSERT INTO groups (id, enabled, start_time, data) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(id) DO UPDATE SET
             enabled = excluded.enabled, start_time = excluded.start_time, data = excluded.data",
-        params![group.id, group.enabled, group.time, data],
+        params![group.id, group.enabled, group.time, data.to_string()],
     )
     .map_err(error_message)?;
     Ok(())
 }
 
 pub(super) fn delete_group(db: &Connection, id: &str) -> Result<bool> {
-    db.execute("DELETE FROM groups WHERE id = ?1", [id])
-        .map(|changes| changes == 1)
-        .map_err(error_message)
+    db.execute(
+        "DELETE FROM groups WHERE id = ?1 AND json_extract(data, '$.mode') = 'live'",
+        [id],
+    )
+    .map(|changes| changes == 1)
+    .map_err(error_message)
 }
 
 pub(super) fn profiles(db: &Connection) -> Result<Vec<Profile>> {
@@ -163,7 +182,8 @@ pub(super) fn delete_profile(db: &Connection, id: &str) -> Result<bool> {
 
 pub(super) fn has_active_run(db: &Connection, id: &str) -> Result<bool> {
     db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM runs WHERE group_id = ?1 AND status IN ('queued', 'running'))",
+        "SELECT EXISTS(SELECT 1 FROM runs WHERE group_id = ?1 AND status IN ('queued', 'running')
+            AND json_extract(data, '$.mode') = 'live' AND json_extract(data, '$.group.mode') = 'live')",
         [id],
         |row| row.get(0),
     )
@@ -171,33 +191,79 @@ pub(super) fn has_active_run(db: &Connection, id: &str) -> Result<bool> {
 }
 
 pub(super) fn insert_run(db: &Connection, run: &Run) -> Result<()> {
-    let data = serde_json::to_string(run).map_err(error_message)?;
+    let mut data = serde_json::to_value(run).map_err(error_message)?;
+    retain_legacy_item_field(&mut data["group"]);
     db.execute(
         "INSERT INTO runs (id, group_id, status, data) VALUES (?1, ?2, ?3, ?4)",
-        params![run.id, run.group.id, run.status.as_str(), data],
+        params![run.id, run.group.id, run.status.as_str(), data.to_string()],
     )
     .map_err(error_message)?;
     Ok(())
 }
 
+fn retain_legacy_item_field(group: &mut Value) {
+    // 0.3.0 读取真实记录也要求此字段。它只用于旧版读取同一数据库。
+    for item in group["items"].as_array_mut().unwrap() {
+        item["outcome"] = Value::String("success".into());
+    }
+}
+
 pub(super) fn update_run(db: &Connection, run: &Run) -> Result<()> {
-    let data = serde_json::to_string(run).map_err(error_message)?;
+    let attempts = serde_json::to_string(&run.attempts).map_err(error_message)?;
+    // 已入队的任务组快照只在创建运行时写入，保留旧记录中的原始配置。
     db.execute(
-        "UPDATE runs SET status = ?2, data = ?3 WHERE id = ?1",
-        params![run.id, run.status.as_str(), data],
+        "UPDATE runs SET status = ?2, data = json_set(
+            data, '$.status', ?2, '$.finishedAt', ?3, '$.attempts', json(?4)
+         ) WHERE id = ?1",
+        params![run.id, run.status.as_str(), run.finished_at, attempts],
     )
     .map_err(error_message)?;
     Ok(())
 }
 
 pub(super) fn run(db: &Connection, id: &str) -> Result<Option<Run>> {
-    optional_record(db, "SELECT data FROM runs WHERE id = ?1", [id])
+    optional_record(
+        db,
+        "SELECT data FROM runs WHERE id = ?1 AND json_extract(data, '$.mode') = 'live'
+            AND json_extract(data, '$.group.mode') = 'live'",
+        [id],
+    )
+}
+
+pub(super) fn archive_rehearsal_runs(db: &Connection, now: i64) -> Result<()> {
+    // 保留旧快照和结果，只结束活跃状态以释放排队与运行的唯一索引。
+    db.execute(
+        "WITH archived AS (
+            SELECT rowid, max(?1, coalesce(
+                json_extract(data, '$.attempts[#-1].finishedAt'),
+                json_extract(data, '$.attempts[#-1].startedAt'),
+                json_extract(data, '$.createdAt'),
+                ?1
+            )) AS ended_at
+            FROM runs
+            WHERE status IN ('queued', 'running')
+              AND (json_extract(data, '$.mode') IS NOT 'live'
+                OR json_extract(data, '$.group.mode') IS NOT 'live')
+         )
+         UPDATE runs SET status = 'interrupted', data = json_set(
+            CASE WHEN json_extract(data, '$.attempts[#-1].status') = 'running'
+                THEN json_set(data, '$.attempts[#-1].status', 'interrupted',
+                    '$.attempts[#-1].finishedAt', archived.ended_at)
+                ELSE data END,
+            '$.status', 'interrupted', '$.finishedAt', archived.ended_at
+         )
+         FROM archived WHERE runs.rowid = archived.rowid",
+        [now],
+    )
+    .map_err(error_message)?;
+    Ok(())
 }
 
 pub(super) fn active_runs(db: &Connection) -> Result<Vec<Run>> {
     records(
         db,
-        "SELECT data FROM runs WHERE status IN ('queued', 'running')",
+        "SELECT data FROM runs WHERE status IN ('queued', 'running')
+            AND json_extract(data, '$.mode') = 'live' AND json_extract(data, '$.group.mode') = 'live'",
         [],
     )
 }
@@ -206,6 +272,7 @@ pub(super) fn next_run(db: &Connection) -> Result<Option<Run>> {
     optional_record(
         db,
         "SELECT data FROM runs WHERE status IN ('queued', 'running')
+         AND json_extract(data, '$.mode') = 'live' AND json_extract(data, '$.group.mode') = 'live'
          ORDER BY (status = 'running') DESC, rowid LIMIT 1",
         [],
     )
@@ -214,12 +281,15 @@ pub(super) fn next_run(db: &Connection) -> Result<Option<Run>> {
 pub(super) fn recent_runs(db: &Connection) -> Result<Vec<Run>> {
     records(
         db,
-        "WITH finished AS (
-            SELECT rowid, data FROM runs WHERE status NOT IN ('queued', 'running')
+        "WITH live_runs AS NOT MATERIALIZED (
+            SELECT rowid, status, data FROM runs WHERE json_extract(data, '$.mode') = 'live'
+            AND json_extract(data, '$.group.mode') = 'live'
+         ), finished AS (
+            SELECT rowid, data FROM live_runs WHERE status NOT IN ('queued', 'running')
             ORDER BY rowid DESC LIMIT 30
          )
          SELECT data FROM (
-            SELECT rowid, data FROM runs WHERE status IN ('queued', 'running')
+            SELECT rowid, data FROM live_runs WHERE status IN ('queued', 'running')
             UNION ALL SELECT rowid, data FROM finished
          ) ORDER BY rowid DESC",
         [],

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{error_message, store, valid_id, Group, Item, Outcome, Result, RunMode, Scheduler};
+use super::{error_message, store, valid_id, Group, Item, Result, Scheduler};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,7 +71,6 @@ impl Scheduler {
         }
         (self.validate_task)(&Item {
             game_id: profile.game_id.clone(),
-            outcome: Outcome::Success,
             task_id: Some(profile.task_id.clone()),
             config: profile.config.clone(),
             profile_id: Some(profile.id.clone()),
@@ -138,11 +137,8 @@ impl Scheduler {
 
 pub(super) fn validate_group(db: &Connection, group: &Group, saved: Option<&Group>) -> Result<()> {
     for item in &group.items {
-        match (group.mode, item.profile_id.as_deref()) {
-            (RunMode::Rehearsal, None)
-                if item.profile_name.is_none() && item.overrides.is_empty() => {}
-            (RunMode::Rehearsal, _) => return Err("演练任务组不能引用真实任务表。".into()),
-            (RunMode::Live, Some(id)) => {
+        match item.profile_id.as_deref() {
+            Some(id) => {
                 let profile = profile_for_item(db, id, item)?;
                 if !profile.matches(item) {
                     return Err("任务组配置与所选任务表不一致，请刷新后重新选择并确认。".into());
@@ -154,7 +150,7 @@ pub(super) fn validate_group(db: &Connection, group: &Group, saved: Option<&Grou
                     profile_for_item(db, id, item)?;
                 }
             }
-            (RunMode::Live, None) => {
+            None => {
                 let preserves_legacy = saved.is_some_and(|original| {
                     (!group.enabled || original.enabled) && original.items.contains(item)
                 });

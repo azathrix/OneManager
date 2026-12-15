@@ -2,7 +2,8 @@
 import { computed, nextTick, ref, watch, type Component } from 'vue'
 import { Check, Copy, Plus, Puzzle, RotateCw, Trash2 } from '@lucide/vue'
 import GameIcon from './GameIcon.vue'
-import type { Group, Plugin, Profile } from './model'
+import RunPlan from './RunPlan.vue'
+import { profileItem, type Group, type Plugin, type Profile } from './model'
 import WutheringSettings, { validWutheringConfig } from './plugins/WutheringSettings.vue'
 
 const props = defineProps<{
@@ -78,6 +79,7 @@ const pending = ref<{
   message: string
   label: string
   danger?: boolean
+  profile?: Profile
   action: () => void | Promise<void>
 }>()
 
@@ -176,6 +178,7 @@ function requestSave() {
     heading: '确认修改定时使用的任务表',
     message: `${names}已启用每日真实定时。保存后，这些分组后续运行会使用新设置。`,
     label: '确认并保存',
+    profile,
     action: () => persist(profile, ids),
   })
 }
@@ -243,7 +246,7 @@ function requestDelete() {
         <section class="card profiles" aria-labelledby="plugin-profiles-heading">
           <header class="flex profile-heading">
             <h2 id="plugin-profiles-heading">任务表</h2>
-            <button v-if="editor" class="btn outline" type="button" data-testid="profile-new"
+            <button v-if="editor" class="btn" :class="profiles.length ? 'outline' : 'primary'" type="button" data-testid="profile-new"
               :disabled="disabled || busy" @click="newProfile(plugin)"><Plus/>新建</button>
           </header>
           <ul class="profile-list" data-testid="profile-list">
@@ -284,21 +287,26 @@ function requestDelete() {
             <button class="btn outline create-live" type="button" data-testid="create-live"
               :disabled="disabled || busy || !storedProfile || dirty"
               :title="!storedProfile || dirty ? '请先保存任务表' : undefined"
-              @click="storedProfile && emit('create', storedProfile)"><Plus/>创建真实任务组</button>
+              @click="storedProfile && emit('create', storedProfile)"><Plus/>创建任务组</button>
             <button class="btn primary" type="submit" data-testid="profile-save"
               :disabled="disabled || busy || !valid || Boolean(storedProfile && !dirty)"><Check/>保存任务表</button>
           </footer>
         </form>
         <div v-else class="card profile-placeholder">
-          <p>{{ editor ? '新建或选择一张任务表，即可配置插件任务。' : '此插件暂未提供配置页。' }}</p>
+          <p>{{ editor ? '为此游戏创建任务表，设置要执行的任务和顺序。' : '此插件暂未提供配置页。' }}</p>
         </div>
       </div>
     </template>
 
-    <dialog ref="dialog" aria-labelledby="plugin-confirm-heading" @cancel.prevent="!busy && closeDialog()">
+    <dialog ref="dialog" :class="{ 'scheduled-profile': pending?.profile }"
+      aria-labelledby="plugin-confirm-heading" @cancel.prevent="!busy && closeDialog()">
       <template v-if="pending">
         <h2 id="plugin-confirm-heading">{{ pending.heading }}</h2>
         <p>{{ pending.message }}</p>
+        <template v-if="pending.profile">
+          <p>请核对任务和参数。操作类任务可向游戏发送输入，可能领取奖励、进入战斗或消耗游戏资源。</p>
+          <RunPlan :items="[profileItem(pending.profile)]" :plugins="plugins"/>
+        </template>
         <p v-if="operationError" class="failed" role="alert">{{ operationError }}</p>
         <footer class="flex confirm-actions">
           <button class="btn secondary" type="button" :disabled="busy" autofocus @click="closeDialog">返回</button>
@@ -362,7 +370,8 @@ function requestDelete() {
 .editor-actions .btn { padding-inline: 10px; white-space: nowrap; }
 .create-live { margin-left: auto; }
 .profile-delete:not(:disabled) { color: #b02535; }
-dialog { width: min(440px, calc(100vw - 36px)); background: var(--surface); border-color: var(--line); }
+dialog { width: min(440px, calc(100vw - 36px)); max-height: calc(100vh - 36px); overflow-y: auto; background: var(--surface); border-color: var(--line); }
+dialog.scheduled-profile { width: min(640px, calc(100vw - 36px)); }
 dialog p { line-height: 1.65; overflow-wrap: anywhere; }
 .confirm-actions { justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .confirm-danger { color: white; background: #bf3041; }

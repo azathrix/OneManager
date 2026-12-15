@@ -2,30 +2,27 @@
 import { computed, onMounted, ref } from 'vue'
 import { Check, Trash2, X } from '@lucide/vue'
 import GameIcon from './GameIcon.vue'
-import { game, games, profileItem, taskSummary, weekdays, type Group, type Item, type Plugin, type Profile } from './model'
+import { game, profileItem, taskSummary, weekdays, type Group, type Item, type Plugin, type Profile } from './model'
 
 const props = defineProps<{ group: Group; profiles: Profile[]; plugins: Plugin[]; busy: boolean; active: boolean; error: string }>()
 const emit = defineEmits<{ close: []; save: [group: Group]; remove: [id: string] }>()
 const dialog = ref<HTMLDialogElement>()
 const draft = ref(structuredClone(props.group))
 const deleting = ref(false)
-const live = computed(() => draft.value.mode === 'live')
-const choices = computed(() => live.value ? props.plugins.filter(p => p.tasks.length).map(p => ({
+const choices = computed(() => props.plugins.filter(p => p.tasks.length).map(p => ({
   id: p.gameId, title: p.name,
-})) : games)
+})))
 const options = (id: string) => props.profiles.filter(p => p.gameId === id)
 const valid = computed(() => draft.value.name.trim() && draft.value.time && draft.value.items.length &&
-  (!live.value || draft.value.items.every(item => options(item.gameId).some(p => p.id === item.profileId))))
+  draft.value.items.every(item => options(item.gameId).some(p => p.id === item.profileId)))
 const index = (id: string) => draft.value.items.findIndex(i => i.gameId === id)
 function toggle(gameId: string) {
   const pos = index(gameId)
   if (pos >= 0) {
     draft.value.items.splice(pos, 1)
-  } else if (live.value) {
+  } else {
     const first = options(gameId)[0]
     if (first) draft.value.items.push(profileItem(first))
-  } else {
-    draft.value.items.push({ gameId, outcome: 'success' })
   }
 }
 function chooseDefault(i: number, event: Event) {
@@ -46,9 +43,9 @@ onMounted(() => dialog.value?.showModal())
 </script>
 
 <template>
-  <dialog ref="dialog" :class="{ live: live && !deleting }" aria-labelledby="edit-heading" @cancel.prevent="emit('close')">
+  <dialog ref="dialog" :class="{ editing: !deleting }" aria-labelledby="edit-heading" @cancel.prevent="emit('close')">
     <form v-if="!deleting" @submit.prevent="valid && emit('save', draft)">
-      <header class="flex"><h2 id="edit-heading">{{ live ? group.id ? '编辑真实任务组' : '创建真实任务组' : group.id ? '编辑分组' : '新建分组' }}</h2>
+      <header class="flex"><h2 id="edit-heading">{{ group.id ? '编辑任务组' : '创建任务组' }}</h2>
         <button type="button" class="icon-btn" aria-label="关闭" @click="emit('close')"><X/></button>
       </header>
       <section class="settings">
@@ -68,17 +65,17 @@ onMounted(() => dialog.value?.showModal())
         </label>
       </div>
       <label class="check"><input v-model="draft.enabled" type="checkbox" data-testid="schedule-enabled">
-        {{ live ? '启用每日真实定时' : '启用每日定时演练' }}
+        启用每日定时
       </label>
       <div class="subheading">选择游戏 <small>按选择顺序加入，保存后可拖动排序</small></div>
       <div class="choices">
         <button v-for="g in choices" :key="g.id" type="button" :data-testid="'pick-'+g.id"
-          :aria-pressed="index(g.id) >= 0" :disabled="live && !options(g.id).length && index(g.id) < 0" @click="toggle(g.id)">
-          <GameIcon :id="g.id"/>{{ g.title }}<small v-if="live && !options(g.id).length">请先创建任务表</small><span v-if="index(g.id) >= 0">{{ index(g.id) + 1 }}</span>
+          :aria-pressed="index(g.id) >= 0" :disabled="!options(g.id).length && index(g.id) < 0" @click="toggle(g.id)">
+          <GameIcon :id="g.id"/>{{ g.title }}<small v-if="!options(g.id).length">请先创建任务表</small><span v-if="index(g.id) >= 0">{{ index(g.id) + 1 }}</span>
         </button>
       </div>
       </section>
-      <div v-if="live" class="task-config">
+      <div class="task-config">
         <p v-if="!draft.items.length" class="muted">在左侧选择游戏后，可以配置要执行的插件任务。</p>
         <fieldset v-for="(item, i) in draft.items" :key="item.gameId">
           <legend>{{ game(item.gameId).title }}</legend>
@@ -109,7 +106,7 @@ onMounted(() => dialog.value?.showModal())
           </template>
         </fieldset>
       </div>
-      <p v-if="active" class="muted">当前{{ live ? '运行' : '演练' }}按原设置继续，修改下次生效。</p>
+      <p v-if="active" class="muted">当前运行按原设置继续，修改下次生效。</p>
       <p v-if="error" role="alert" class="failed">{{ error }}</p>
       <footer>
         <button v-if="group.id" :disabled="active || busy" type="button" class="text-danger"
@@ -120,7 +117,7 @@ onMounted(() => dialog.value?.showModal())
     </form>
     <div v-else>
       <h2 id="edit-heading">删除「{{ group.name }}」？</h2>
-      <p>分组与定时设置将被删除，已保存的{{ live ? '运行' : '演练' }}记录会保留。</p>
+      <p>分组与定时设置将被删除，已保存的运行记录会保留。</p>
       <p v-if="error" role="alert" class="failed">{{ error }}</p>
       <footer>
         <button class="btn secondary push" @click="deleting = false">返回</button>
@@ -161,20 +158,20 @@ legend { padding: 0 5px; }
 .special select { color: #0958d9; border-color: #91caff; background: #eaf4ff; }
 .exceptions { display: flex; justify-content: space-between; font-size: 13px; padding: 14px 0 10px; border-top: 1px solid var(--line); }
 .exceptions button { color: var(--accent); }
-.live .muted { overflow-wrap: anywhere; }
+.muted { overflow-wrap: anywhere; }
 .hint { display: block; margin: 5px 0 0; line-height: 1.5; }
-.live { width: min(856px, 95vw); }
-.live form { display: grid; grid-template-columns: minmax(295px, .84fr) minmax(340px, 1fr); column-gap: 24px; }
-.live form > :is(header, footer, p) { grid-column: 1 / -1; }
-.live .choices { grid-template-columns: 1fr; margin-top: 12px; }
-.live .choices button { padding: 10px 12px; gap: 12px; }
-.live .task-config { margin: 0; min-width: 0; align-content: start; }
-.live fieldset { padding: 14px 16px; background: #fafbfc; border-color: var(--line); }
-.live legend { font-weight: 600; color: var(--accent); }
-.live .muted, .live .hint { line-height: 1.55; color: var(--muted); }
-.live footer { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px; }
+.editing { width: min(856px, 95vw); }
+form { display: grid; grid-template-columns: minmax(295px, .84fr) minmax(340px, 1fr); column-gap: 24px; }
+form > :is(header, footer, p) { grid-column: 1 / -1; }
+.choices { grid-template-columns: 1fr; margin-top: 12px; }
+.choices button { padding: 10px 12px; gap: 12px; }
+.task-config { margin: 0; min-width: 0; align-content: start; }
+fieldset { padding: 14px 16px; background: #fafbfc; }
+legend { font-weight: 600; color: var(--accent); }
+.muted, .hint { line-height: 1.55; }
+form footer { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px; }
 @media (max-width: 758px) {
-  .live form { display: block; }
-  .live .task-config { margin-top: 16px; }
+  form { display: block; }
+  .task-config { margin-top: 16px; }
 }
 </style>

@@ -150,7 +150,7 @@ fn main() {
             let engine = Arc::new(Mutex::new(scheduler));
             app.manage(Engine(engine.clone()));
             let handle = app.handle().clone();
-            // 由桌面进程驱动时钟，WebView 在后台降频也不影响定时与串行演练。
+            // 由桌面进程驱动时钟，WebView 在后台降频也不影响定时与串行执行。
             std::thread::Builder::new()
                 .name("group-clock".into())
                 .spawn(move || {

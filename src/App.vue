@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
-  CircleAlert, Clock3, FlaskConical, History, Layers3, Pencil, Play, Plus,
+  CircleAlert, Clock3, History, Layers3, Pencil, Play, Plus,
   RotateCcw, Square, X, LoaderCircle, CalendarClock, ChevronRight, Puzzle,
 } from '@lucide/vue'
-import { game, isActive, profileItem, resolveGroup, taskSummary, weekdays, period, runLabel, type Group, type Item, type Profile } from './model'
+import { game, isActive, profileItem, resolveGroup, weekdays, period, runLabel, type Group, type Item, type Profile } from './model'
 import { useScheduler } from './useScheduler'
 import GroupDialog from './GroupDialog.vue'
 import HistoryView from './HistoryView.vue'
 import PluginView from './PluginView.vue'
 import QueueList from './QueueList.vue'
+import RunPlan from './RunPlan.vue'
 import brand from './assets/brand.svg'
 
 const { data, busy, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins,
@@ -19,6 +20,9 @@ const page = ref<'groups' | 'history' | 'plugins'>('groups')
 const historyTarget = ref<string>()
 const editor = shallowRef<Group>()
 const groups = computed(() => data.value.groups)
+watch(ready, (loaded) => {
+  if (loaded && page.value === 'groups' && !groups.value.length && !data.value.profiles.length) page.value = 'plugins'
+}, { once: true })
 const current = computed(() => groups.value.find(g => g.id === selected.value) ?? groups.value[0])
 const latest = computed(() => data.value.runs.find(r => r.group.id === current.value?.id))
 const active = computed(() => isActive(latest.value))
@@ -29,9 +33,8 @@ onUnmounted(() => clearInterval(dayTimer))
 const display = computed(() => {
   if (active.value && latest.value) return latest.value.group
   const group = current.value
-  return group?.mode === 'live' ? resolveGroup(group, data.value.profiles, today.value) ?? group : group
+  return group && (resolveGroup(group, data.value.profiles, today.value) ?? group)
 })
-const help = ref<HTMLDialogElement>()
 const confirmation = ref<HTMLDialogElement>()
 interface Confirmation {
   kind: 'run' | 'schedule'
@@ -41,24 +44,20 @@ interface Confirmation {
   day: number
 }
 const pending = shallowRef<Confirmation>()
-const confirmedTasks = computed(() => {
-  const entries = new Map<string, { name: string; tasks: string; days: string[] }>()
+const confirmedPlans = computed(() => {
+  const entries = new Map<string, { key: string; items: Item[]; days: string[] }>()
   const action = pending.value
   if (!action) return []
   action.selections.forEach((group, i) => {
-    for (const item of group.items) {
-      const key = item.gameId + '/' + item.profileId
-      const entry = entries.get(key) ?? {
-        name: game(item.gameId).title + ' · ' + item.profileName, tasks: taskSummary(plugins.value, item), days: [],
-      }
-      entry.days.push(weekdays[action.kind === 'run' ? action.day - 1 : i])
-      entries.set(key, entry)
-    }
+    const key = JSON.stringify(group.items.map(item => [item.gameId, item.profileId]))
+    const entry = entries.get(key) ?? { key, items: group.items, days: [] }
+    entry.days.push(weekdays[action.kind === 'run' ? action.day - 1 : i])
+    entries.set(key, entry)
   })
   return [...entries.values()]
 })
 const canConfirm = computed(() => !busy.value && !pluginsLoading.value && !pluginsError.value &&
-  confirmedTasks.value.length > 0 && pending.value?.selections.every(group => group.items.every(item =>
+  confirmedPlans.value.length > 0 && pending.value?.selections.every(group => group.items.length > 0 && group.items.every(item =>
     plugins.value.some(p => p.gameId === item.gameId && p.taskId === item.taskId))))
 
 function dayProfile(item: Item, day: number) {
@@ -73,11 +72,11 @@ function showHistory(id?: string) {
   historyTarget.value = id
   page.value = 'history'
 }
-function edit(group?: Group) {
+function edit(group: Group) {
   error.value = ''
-  editor.value = group ?? { id: '', name: '', time: '06:00', retries: 2, enabled: true, items: [], mode: 'rehearsal' }
+  editor.value = group
 }
-function createLive(profile: Profile) {
+function createGroup(profile: Profile) {
   edit({ id: '', name: game(profile.gameId).title + '任务', time: '06:00', retries: 0, enabled: false,
     items: [profileItem(profile)], mode: 'live' })
 }
@@ -89,7 +88,7 @@ async function persistGroup(group: Group, fromEditor: boolean, week?: Group[]) {
   }
 }
 function requestSave(group: Group, fromEditor = false) {
-  if (group.mode === 'live' && group.enabled) {
+  if (group.enabled) {
     void showConfirmation({ kind: 'schedule', group, fromEditor })
   } else {
     void persistGroup(group, fromEditor)
@@ -97,14 +96,13 @@ function requestSave(group: Group, fromEditor = false) {
 }
 function saveOrder(ordered: Group) {
   // 列表预览当日选中的表。重新排序时应保留原来的默认表和每周例外。
-  if (ordered.mode !== 'live') return requestSave(ordered)
   const original = current.value
+  if (!original || original.id !== ordered.id) return
   requestSave({ ...original, items: ordered.items.map(item =>
     original.items.find(i => i.gameId === item.gameId)!) })
 }
 function requestRun(group: Group) {
-  if (group.mode === 'live') void showConfirmation({ kind: 'run', group })
-  else void run(group.id)
+  void showConfirmation({ kind: 'run', group })
 }
 async function showConfirmation(action: Omit<Confirmation, 'selections' | 'day'>) {
   error.value = ''
@@ -124,7 +122,7 @@ function closeConfirmation() {
   confirmation.value?.close()
   pending.value = undefined
 }
-function confirmLive() {
+function confirmExecution() {
   const action = pending.value
   if (!action || !canConfirm.value) return
   closeConfirmation()
@@ -161,15 +159,11 @@ async function removeGroup(id: string) {
           :class="{ chosen: current?.id === group.id && page === 'groups' }" @click="selectGroup(group.id)">
           <component :is="period(group.time).icon" :size="18"/>
           <span class="truncate" :title="group.name">{{ group.name }}</span>
-          <small v-if="group.mode === 'live'" class="live-tag" title="真实任务组">真实</small>
           <LoaderCircle v-if="scheduleActive(group.id)" :size="14" class="spin push"/>
           <small v-else class="push">{{ group.enabled ? group.time : '已关' }}</small>
         </button>
       </div>
-      <button class="about" @click="help?.showModal()">
-        <FlaskConical :size="18"/><span>演练说明<small>模拟调度与结果</small></span><ChevronRight class="push" :size="15"/>
-      </button>
-      <small class="version">OneManager <span>v0.3.0</span></small>
+      <small class="version">OneManager <span>v0.3.5</span></small>
     </aside>
     <main>
       <div class="inner">
@@ -180,35 +174,30 @@ async function removeGroup(id: string) {
         <div v-show="page === 'plugins'">
           <PluginView :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
             :error="pluginsError || (editor ? '' : error)" :disabled="!ready || busy" :save-profile="saveProfile"
-            :delete-profile="deleteProfile" @create="createLive" @refresh="refreshPlugins"/>
+            :delete-profile="deleteProfile" @create="createGroup" @refresh="refreshPlugins"/>
         </div>
         <HistoryView v-if="page === 'history'" :target="historyTarget" :runs="data.runs" :plugins="plugins"
           :busy="busy" @cancel="cancel"/>
         <template v-if="page === 'groups'">
           <header class="top">
             <h1>任务分组</h1>
-            <div class="flex tools">
-              <button class="btn outline" data-testid="new-group" :disabled="!ready || busy" @click="edit()">
-                <FlaskConical/>新建演练组
-              </button>
-              <button class="btn primary" data-testid="new-live-group" :disabled="!ready || busy"
-                @click="data.profiles.length ? createLive(data.profiles[0]) : page = 'plugins'">
-                <Plus/>{{ data.profiles.length ? '新建任务组' : '配置游戏任务' }}
-              </button>
-            </div>
+            <button v-if="data.profiles.length" class="btn primary" data-testid="new-live-group" :disabled="!ready || busy"
+              @click="createGroup(data.profiles[0])"><Plus/>新建任务组</button>
           </header>
           <div v-if="!ready" class="empty">{{ error ? '无法读取任务组，请检查本地数据后重启。' : '正在读取任务组…' }}</div>
           <div v-else-if="!current" class="empty">
-            <Layers3 :size="38"/><h2>还没有任务组</h2><p>新建演练分组，或从游戏插件创建真实任务组。</p>
+            <Layers3 :size="38"/><h2>还没有任务组</h2>
+            <template v-if="!data.profiles.length">
+              <p>先为游戏创建一张任务表，再把它加入任务组。</p>
+              <button class="btn primary" data-testid="create-table-cta" @click="page = 'plugins'"><Plus/>创建插件任务表</button>
+            </template>
+            <p v-else>新建任务组，将保存的任务表安排到每周执行计划。</p>
           </div>
           <div v-else :key="current.id" class="group-page">
             <section class="hero" :class="period(current.time).name">
               <div class="heading flex">
                 <h2 data-testid="group-title" class="truncate" :title="current.name">{{ current.name }}</h2>
                 <button class="icon-btn" aria-label="编辑分组" title="编辑时间、重试次数和游戏" @click="edit(current)"><Pencil/></button>
-                <span class="mode-tag" :class="{ 'live-tag': current.mode === 'live' }">
-                  {{ current.mode === 'live' ? '真实任务组' : '演练' }}
-                </span>
               </div>
               <div class="facts flex">
                 <span data-testid="group-clock" class="flex"><Clock3/>每天 {{ current.time }}</span>
@@ -216,9 +205,9 @@ async function removeGroup(id: string) {
               </div>
               <div class="actions flex">
                 <button v-if="active && latest" class="btn stop" data-testid="cancel-run"
-                  :disabled="busy" @click="cancel(latest.id)"><Square :size="13" fill="currentColor"/>{{ current.mode === 'live' ? '取消运行' : '取消演练' }}</button>
+                  :disabled="busy" @click="cancel(latest.id)"><Square :size="13" fill="currentColor"/>取消运行</button>
                 <button v-else class="btn primary" data-testid="run-group" :disabled="busy"
-                  @click="requestRun(current)"><Play :size="15" fill="currentColor"/>{{ current.mode === 'live' ? '开始真实运行' : '开始演练' }}</button>
+                  @click="requestRun(current)"><Play :size="15" fill="currentColor"/>开始运行</button>
                 <button v-if="latest" class="run-result" data-testid="run-status" aria-live="polite" @click="showHistory(latest.id)">
                   {{ active ? '' : '上次 · ' }}{{ runLabel(latest) }}<ChevronRight :size="14"/>
                 </button>
@@ -228,7 +217,7 @@ async function removeGroup(id: string) {
                 {{ current.enabled ? '定时已启用' : '定时已关闭' }}<i></i>
               </button>
             </section>
-            <div v-if="current.mode === 'live' && !active" class="week-preview">
+            <div v-if="!active" class="week-preview">
                 <div class="flex"><CalendarClock/><h2>每周安排</h2><small class="push">点击日期调整任务表</small></div>
               <div class="week">
                 <button v-for="(day, i) in weekdays" :key="day" :data-testid="'day-' + (i+1)"
@@ -240,7 +229,7 @@ async function removeGroup(id: string) {
                 </button>
               </div>
             </div>
-            <QueueList :group="display" :plugins="plugins" :disabled="busy || active" :run="latest" :weekday="today" @save="saveOrder"/>
+            <QueueList v-if="display" :group="display" :plugins="plugins" :disabled="busy || active" :run="latest" :weekday="today" @save="saveOrder"/>
           </div>
         </template>
       </div>
@@ -248,37 +237,27 @@ async function removeGroup(id: string) {
   </div>
   <GroupDialog v-if="editor" :group="editor" :profiles="data.profiles" :plugins="plugins" :busy="busy" :active="scheduleActive(editor.id)"
     :error="error" @close="editor = undefined; error = ''" @save="requestSave($event, true)" @remove="removeGroup"/>
-  <dialog ref="confirmation" aria-labelledby="confirmation-title" class="help" @cancel.prevent="closeConfirmation">
+  <dialog ref="confirmation" aria-labelledby="confirmation-title" class="confirmation" @cancel.prevent="closeConfirmation">
     <template v-if="pending">
       <header class="flex"><CircleAlert/><h2 id="confirmation-title">
         {{ pending.kind === 'run' ? '确认真实运行' : '确认启用真实定时' }}
       </h2></header>
       <p v-if="pending.kind === 'run'">开始后将运行「{{ pending.group.name }}」中的游戏任务。</p>
       <p v-else>应用运行时，「{{ pending.group.name }}」将在本地时间每天 {{ pending.group.time }} 自动运行，无需再次确认。</p>
-      <p class="window-scope">本版仅检查已打开的游戏窗口，不会发送输入。请核对任务表和运行顺序。</p>
-      <ul class="confirmed-tasks">
-        <li v-for="entry in confirmedTasks" :key="entry.name">
-          <b>{{ entry.name }}</b>
-          <small>{{ entry.days.length === 7 ? '每天' : entry.days.join('、') }} · {{ entry.tasks }}</small>
-        </li>
-      </ul>
+      <p class="window-scope" data-testid="execution-risk">请核对以下任务的顺序和参数。操作类任务可向游戏窗口发送输入，可能领取奖励、进入战斗或消耗游戏资源。</p>
+      <div class="confirmed-plans">
+        <section v-for="plan in confirmedPlans" :key="plan.key" class="plan">
+          <h3>{{ plan.days.length === 7 ? '每天' : plan.days.join('、') }}</h3>
+          <RunPlan :items="plan.items" :plugins="plugins"/>
+        </section>
+      </div>
       <p v-if="!canConfirm && !busy" class="failed">正在读取插件或插件不可用，请检查游戏插件页面。</p>
       <footer class="flex confirm-actions">
         <button type="button" class="btn secondary push" autofocus @click="closeConfirmation">返回</button>
         <button type="button" class="btn primary" :data-testid="pending.kind === 'run' ? 'confirm-live' : 'confirm-schedule'"
-          :disabled="!canConfirm" @click="confirmLive">{{ pending.kind === 'run' ? '确认并运行' : '保存并启用定时' }}</button>
+          :disabled="!canConfirm" @click="confirmExecution">{{ pending.kind === 'run' ? '确认并运行' : '保存并启用定时' }}</button>
       </footer>
     </template>
-  </dialog>
-  <dialog ref="help" aria-labelledby="help-title" class="help">
-    <header class="flex"><CalendarClock/><h2 id="help-title">演练模式</h2>
-      <button class="icon-btn push" aria-label="关闭" @click="help?.close()"><X/></button>
-    </header>
-    <p>所有游戏均为模拟执行，每次尝试约 2 秒。不会启动游戏、登录账号或消耗资源。</p>
-    <p>应用运行时按 Windows 本地时间每日触发一次，最小化不影响计时。关闭应用会中断演练，错过的时间不补跑。</p>
-    <p>每组按顺序执行。选择“首次失败”可测试重试后恢复，选择“持续失败”可测试重试耗尽后继续下一款。</p>
-    <p>其他组到点后自动排队。同组已在执行或排队时不会重复加入。关闭定时仍能手动演练。</p>
-    <button class="btn primary push" @click="help?.close()">知道了</button>
   </dialog>
 </template>
 
@@ -300,23 +279,16 @@ nav svg { width: 19px; height: 19px; }
 .link.chosen { background: #f1f7ff; color: #125fbe; }
 .link.chosen svg { color: var(--accent); }
 .link small { font-variant-numeric: tabular-nums; flex-shrink: 0; }
-.live-tag { color: #087b60; }
 .window-scope { border-left: 3px solid var(--accent); background: #f3f8ff; padding: 8px 12px; }
-.about { gap: 10px; background: #f7f9fc; color: #405371; padding: 12px; text-align: left; border-radius: 10px; font-size: 13px; }
-.about:hover { background: #ebf4ff; }
-.about small { display: block; font-size: 11px; margin-top: 4px; }
 .version { margin: 16px 8px 0; font-size: 11px; }
 .version span { float: right; }
 main { min-width: 0; overflow-y: auto; }
 .inner { max-width: 1340px; margin-inline: auto; padding: 0 clamp(18px, 2.65vw, 42px) 28px; }
 .group-page { animation: enter .18s ease-out; }
-.tools { gap: 10px; }
 .hero, .week-preview { position: relative; padding: 21px 24px; border-radius: 13px; background: white; border: 1px solid var(--line); box-shadow: var(--shadow); }
 .heading { gap: 8px; padding-right: 115px; }
 .heading h2 { font-size: 21px; }
 .heading button { flex-shrink: 0; }
-.mode-tag { flex-shrink: 0; background: #f1f3f7; color: #52627c; border-radius: 5px; padding: 3px 8px; font-size: 12px; }
-.mode-tag.live-tag { background: #e3f7ef; color: #077957; }
 .facts { margin-top: 13px; color: #4f5f77; font-size: 14px; font-variant-numeric: tabular-nums; }
 .facts span { gap: 7px; }
 .facts svg { color: var(--accent); }
@@ -339,13 +311,14 @@ main { min-width: 0; overflow-y: auto; }
 .week button:hover, .week button.today { border-color: #91caff; background: #eaf4ff; color: #0958d9; }
 .week button.today b { color: #0969da; font-weight: 600; }
 .warning { margin-top: 16px; background: #fff1ed; padding: 10px 14px; border-radius: 9px; gap: 10px; color: #ba3145; }
-.help { width: 480px; max-height: calc(100vh - 36px); overflow-y: auto; }
-.help header { gap: 10px; }
-.help p { line-height: 1.75; color: #435673; }
-.confirm-actions { gap: 10px; }
-.confirmed-tasks { padding-left: 20px; margin-bottom: 20px; overflow-wrap: anywhere; }
-.confirmed-tasks li + li { margin-top: 8px; }
-.confirmed-tasks small { display: block; margin-top: 4px; line-height: 1.6; }
+.confirmation { width: min(680px, 94vw); max-height: calc(100vh - 36px); flex-direction: column; }
+.confirmation[open] { display: flex; }
+.confirmation header, .confirm-actions { gap: 10px; flex-shrink: 0; }
+.confirmation p { line-height: 1.6; color: #435673; }
+.confirmed-plans { min-height: 0; overflow-y: auto; }
+.plan + .plan { margin-top: 16px; }
+.plan h3 { margin: 0 0 8px; color: var(--accent); font-size: 13px; }
+.confirm-actions { padding-top: 14px; }
 @media(max-width: 1000px) {
   aside { padding-inline: 10px; }
   .brand { font-size: 18px; }

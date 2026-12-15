@@ -1,11 +1,13 @@
 # 游戏后台输入兼容性
 
-以下是前期实验记录。0.3.0 已移除输入实验和虚拟桌面管理接口。本版任务表按窗口只读采集，没有桌面位置要求。对 Windows Shell 隐藏的窗口，需同时确认帧时间前进、客户区像素发生变化，且窗口未最小化。
+0.3.0 移除了输入实验和虚拟桌面管理接口。0.3.5 的正式插件通过后台窗口采集、OCR 及图标核对执行任务。操作使用已核验窗口的定向按键和限时鼠标消息，不移动系统鼠标、不切换窗口，不使用子会话。对 Windows Shell 隐藏的窗口，需同时确认帧时间前进、客户区像素发生变化，且窗口未最小化。
 
 ## 鸣潮实机记录
 
+- 0.3.5 在已打开的活跃度页连续核对活跃度 110 和五个勾选图标，判断已达成档位均已领取，未发送游戏输入。当前没有待领样本，未验证本版本实际领取、自动导航、其他操作类任务或提权启动。
+
 - 在本机 Windows 登录会话中，游戏位于另一个 `Win+Tab` 虚拟桌面，Windows Graphics Capture（WGC）能取得窗口画面。虚拟桌面是同一会话内的窗口分组。 [Microsoft：窗口捕获](https://learn.microsoft.com/en-us/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow) · [Microsoft：虚拟桌面](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ivirtualdesktopmanager)
-- 普通权限的 OneManager 为中完整性（`8192`），游戏为高完整性（`12288`）。首次通过 `PostMessage` 向游戏发送 `F2` 时返回 `0x80070005`（拒绝访问），与 Windows 的用户界面特权隔离（UIPI）规则一致。普通权限的 OneManager 仅执行只读检查。 [Microsoft：PostMessageW 与 UIPI](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew)
+- 普通权限的 OneManager 为中完整性（`8192`），游戏为高完整性（`12288`）。首次通过 `PostMessage` 向游戏发送 `F2` 时返回 `0x80070005`（拒绝访问），与 Windows 的用户界面特权隔离（UIPI）规则一致。在这台电脑上普通权限可读画面，但向高权限游戏发送输入可能被拒绝。 [Microsoft：PostMessageW 与 UIPI](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew)
 - 经用户批准 UAC 提示后，提权测试程序用 `PostMessage` 向游戏窗口投递 `F2`，画面确认打开「索拉指南」。随后程序用 `SendMessageTimeout` 单击经两帧确认的「活跃度」标签，画面确认进入日常页。两次操作都走定向 Win32 窗口消息。实测到此结束，未执行领奖，也未验证最小化或其他游戏的输入。 [Microsoft：SendMessageTimeoutW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendmessagetimeoutw)
 - Raw Input 枚举到 4 个键盘来源和 3 个鼠标来源。UI Automation 检查中未发现支持 `Invoke` 的目标按钮。ViGEmBus 已安装，本次未使用。 [Microsoft：Raw Input](https://learn.microsoft.com/en-us/windows/win32/inputdev/about-raw-input)
 

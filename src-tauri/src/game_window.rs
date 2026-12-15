@@ -416,7 +416,7 @@ impl GameWindow {
         HWND(self.hwnd as *mut _)
     }
 
-    fn check_owner(&self) -> Result<(), String> {
+    pub(crate) fn check_owner(&self) -> Result<(), String> {
         let hwnd = self.window_handle();
         let mut pid = 0;
         let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
@@ -449,6 +449,11 @@ impl GameWindow {
         }
         crate::vision::check_visibility(hwnd)?;
 
+        self.client_size().map(|_| ())
+    }
+
+    pub(crate) fn client_size(&self) -> Result<(i32, i32), String> {
+        let hwnd = self.window_handle();
         // Match the game's DPI context when validating its client aspect ratio.
         let previous = unsafe { SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd)) };
         if previous.0.is_null() {
@@ -462,7 +467,7 @@ impl GameWindow {
         if !supported_size(width, height) {
             return Err(format!("鸣潮客户区需为 16:9，当前为 {width} × {height}。"));
         }
-        Ok(())
+        Ok((width, height))
     }
 }
 

@@ -66,7 +66,7 @@ export function useScheduler() {
     saveProfile: async (profile: Profile, confirmedGroups: string[]) =>
       (await change<Profile>('save_profile', { profile, confirmedGroups }))?.result,
     deleteProfile: async (id: string) => Boolean(await change('delete_profile', { id })),
-    run: (id: string, confirmedGroup?: Group, confirmedSelection?: Group) =>
+    run: (id: string, confirmedGroup: Group, confirmedSelection: Group) =>
       change('run_group', { id, confirmedGroup, confirmedSelection }),
     cancel: (id: string) => change('cancel_run', { id }),
   }

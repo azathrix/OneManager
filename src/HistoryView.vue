@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { ChevronDown, History, Timer } from '@lucide/vue'
-import { game, isActive, taskSummary, runLabel, statusLabel, type Mode, type Plugin, type Run } from './model'
+import { game, isActive, taskSummary, runLabel, statusLabel, type Plugin, type Run } from './model'
+import RunPlan from './RunPlan.vue'
 import GameIcon from './GameIcon.vue'
 
 const props = defineProps<{ runs: Run[]; plugins: Plugin[]; busy: boolean; target?: string }>()
 const emit = defineEmits<{ cancel: [id: string] }>()
 const opened = ref<string>()
 let revealed = false
-function triggerLabel(trigger: Run['trigger'], mode?: Mode) {
-  if (mode === 'live') return trigger === 'manual' ? '手动真实运行' : '定时真实运行'
-  return trigger === 'manual' ? '手动演练' : '定时演练'
+function triggerLabel(trigger: Run['trigger']) {
+  return trigger === 'manual' ? '手动真实运行' : '定时真实运行'
 }
 function taskName(run: Run, gameId: string) {
   const item = run.group.items.find(item => item.gameId === gameId)
@@ -41,7 +41,7 @@ function format(ms: number) {
     <button class="summary" :aria-expanded="opened === r.id" @click="opened = opened === r.id ? undefined : r.id">
       <Timer :size="20"/>
       <div class="truncate">{{ r.group.name }}
-        <small>{{ new Date(r.createdAt).toLocaleDateString('zh-CN') }} {{ format(r.createdAt) }} · {{ triggerLabel(r.trigger, r.mode) }}</small>
+        <small>{{ new Date(r.createdAt).toLocaleDateString('zh-CN') }} {{ format(r.createdAt) }} · {{ triggerLabel(r.trigger) }}</small>
       </div>
       <span class="push" :class="r.status">{{ runLabel(r) }}</span>
       <ChevronDown :class="{ flip: opened === r.id }"/>
@@ -50,18 +50,21 @@ function format(ms: number) {
       <div class="flex meta">
         {{ r.group.items.length }} 款游戏 · 每款最多重试 {{ r.group.retries }} 次
         <button v-if="isActive(r)" class="push failed" :disabled="busy" @click="emit('cancel',r.id)">
-          {{ r.mode === 'live' ? '取消运行' : '取消演练' }}
+          取消运行
         </button>
       </div>
+      <details><summary>查看当次任务表和参数</summary>
+        <RunPlan :items="r.group.items" :plugins="plugins"/>
+      </details>
       <div v-for="(attempt, i) in r.attempts" :key="i" class="attempt" data-testid="attempt-row">
         <div class="flex attempt-heading">
           <small>{{ format(attempt.startedAt) }}</small>
           <GameIcon :id="attempt.gameId"/>
           <div>{{ game(attempt.gameId).title }}
-            <small v-if="r.mode === 'live'" class="task-name">{{ taskName(r, attempt.gameId) }}</small>
+            <small class="task-name">{{ taskName(r, attempt.gameId) }}</small>
           </div>
           <span class="push">{{ attempt.number > 1 ? '重试 ' + (attempt.number-1) : '首次执行' }}</span>
-          <span :class="attempt.status">{{ statusLabel(attempt.status, r.mode) }}</span>
+          <span :class="attempt.status">{{ statusLabel(attempt.status) }}</span>
         </div>
         <p v-if="attempt.message" class="attempt-message" data-testid="attempt-message">{{ attempt.message }}</p>
       </div>
@@ -69,6 +72,7 @@ function format(ms: number) {
   </section>
 </template>
 <style scoped>
+summary { cursor: pointer; color: var(--accent); margin: 8px 0; }
 section { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); margin-bottom: 12px; }
 .summary { width: 100%; padding: 18px 20px; gap: 16px; text-align: left; font-size: 16px; }
 .summary svg { color: var(--lavender); }

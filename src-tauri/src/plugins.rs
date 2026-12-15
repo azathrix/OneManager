@@ -33,6 +33,8 @@ struct Task {
     name: String,
     description: String,
     defaults: Value,
+    #[serde(default)]
+    category: String,
 }
 
 /// Only compiled-in implementations are executable. A manifest cannot supply a command.

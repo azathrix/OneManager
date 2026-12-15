@@ -3,26 +3,190 @@
   "gameId": "wuthering-waves",
   "name": "鸣潮",
   "taskId": "daily-checks",
-  "version": "0.3.0",
-  "description": "在已打开的鸣潮窗口中检查画面、活跃度与奖励提示。仅识别画面，不会操作游戏。",
+  "version": "0.3.5",
+  "description": "定向操作已打开的鸣潮窗口。按任务逐项核对，请检查所有会消耗游戏资源的选项。",
   "tasks": [
     {
       "id": "probe-window",
       "defaults": { "requireDailyPage": false },
       "name": "检查后台画面",
-      "description": "确认窗口和画面持续更新，检查文字能否识别。"
+      "description": "确认窗口和画面持续更新，检查文字能否识别。",
+      "category": "只读检查"
     },
     {
       "id": "inspect-daily",
       "defaults": { "sampleIntervalMs": 700, "minimumScore": 0 },
       "name": "检查日常活跃度",
-      "description": "请先打开索拉指南的活跃度页。连续两次读取今日活跃度，不发送输入。"
+      "description": "请先打开索拉指南的活跃度页。连续两次读取今日活跃度，不发送输入。",
+      "category": "只读检查"
     },
     {
       "id": "review-rewards",
       "defaults": { "sampleIntervalMs": 700, "requireExplicitStatus": false },
       "name": "检查领奖状态",
-      "description": "核对活跃度页上的可领取按钮和已领取状态，结果显示在运行记录中。仅提示，不代领。"
+      "description": "核对活跃度页上的可领取按钮和已领取状态，结果显示在运行记录中。仅提示，不代领。",
+      "category": "只读检查"
+    },
+    {
+      "id": "claim-daily",
+      "name": "领取日常奖励",
+      "category": "日常",
+      "description": "只领取活跃度页已达成的任务和里程碑奖励。不会刷本、领取邮件或消耗体力。",
+      "defaults": { "sampleIntervalMs": 700, "autoNavigate": true, "claimGoals": true, "claimMilestones": true }
+    },
+    {
+      "id": "auto-login",
+      "name": "自动登录",
+      "category": "持续辅助",
+      "description": "点击已登录账号的进入游戏按钮。需要账号或验证时停止。",
+      "defaults": { "durationSeconds": 30, "sampleIntervalMs": 1000 }
+    },
+    {
+      "id": "skip-dialog",
+      "name": "跳过对话",
+      "category": "持续辅助",
+      "description": "仅处理明确的剧情跳过按钮，不选择对话分支。",
+      "defaults": { "durationSeconds": 30, "sampleIntervalMs": 700 }
+    },
+    {
+      "id": "fast-travel",
+      "name": "快速旅行",
+      "category": "持续辅助",
+      "description": "仅对地图内已经选中的传送信标执行传送。",
+      "defaults": { "durationSeconds": 30, "sampleIntervalMs": 700, "destination": "" }
+    },
+    {
+      "id": "auto-pickup",
+      "name": "自动拾取",
+      "category": "持续辅助",
+      "description": "在大世界按提示拾取，黑名单优先。",
+      "defaults": { "durationSeconds": 30, "sampleIntervalMs": 700, "pickUpEchoes": false, "allowList": "", "blockList": "" }
+    },
+    {
+      "id": "auto-combat",
+      "name": "自动战斗",
+      "category": "持续辅助",
+      "description": "识别到敌方状态后普攻，可启用技能和解放。",
+      "defaults": { "durationSeconds": 30, "sampleIntervalMs": 500, "useResonanceSkill": true, "useLiberation": false }
+    },
+    {
+      "id": "reset-mouse",
+      "name": "鼠标复位",
+      "category": "持续辅助",
+      "description": "在大世界将游戏内鼠标位置重置到中心。不移动系统光标。",
+      "defaults": { "durationSeconds": 10, "sampleIntervalMs": 1000 }
+    },
+    {
+      "id": "continuous-assist",
+      "name": "持续辅助",
+      "category": "持续辅助",
+      "description": "在指定时长内组合运行辅助，结束后执行下一行。",
+      "defaults": { "durationSeconds": 60, "sampleIntervalMs": 700, "autoLogin": true, "skipDialog": true, "fastTravel": false, "autoPickup": true, "autoCombat": false, "resetMouse": false, "destination": "", "pickUpEchoes": false, "allowList": "", "blockList": "", "useResonanceSkill": true, "useLiberation": false }
+    },
+    {
+      "id": "tacet",
+      "name": "无音区",
+      "category": "刷取与养成",
+      "description": "按指南当前可见顺序选择无音区，每次领取消耗 60 波片。",
+      "defaults": { "guideIndex": 1, "runs": 1, "waveplateLimit": 60, "untilDaily": false }
+    },
+    {
+      "id": "forgery",
+      "name": "凝素领域",
+      "category": "刷取与养成",
+      "description": "按指南当前可见顺序选择凝素领域，每次领取消耗 40 波片。",
+      "defaults": { "guideIndex": 1, "runs": 1, "waveplateLimit": 40, "untilDaily": false }
+    },
+    {
+      "id": "simulation",
+      "name": "模拟领域",
+      "category": "刷取与养成",
+      "description": "选择经验或贝币，每次领取消耗 40 波片。",
+      "defaults": { "material": "贝币", "runs": 1, "waveplateLimit": 40, "untilDaily": false }
+    },
+    {
+      "id": "cultivation",
+      "name": "培养目标",
+      "category": "刷取与养成",
+      "description": "按指南缺口选择培养资源，检查周次数和单次消耗，不替换其他目标。",
+      "defaults": { "category": "共鸣者突破材料", "runs": 1, "waveplateLimit": 60, "untilDaily": false }
+    },
+    {
+      "id": "nightmare-nest",
+      "name": "梦魇巢穴",
+      "category": "刷取与养成",
+      "description": "按列表名称逐处吸收声骸。只吸收一次时在首处核实吸收后结束。",
+      "defaults": { "nestNames": "", "firstEchoOnly": true, "useLiberation": false }
+    },
+    {
+      "id": "farm-echo",
+      "name": "刷取 4C 声骸",
+      "category": "刷取与养成",
+      "description": "从当前首领或指南入口刷取，不领取需消耗波片或周本次数的奖励。",
+      "defaults": { "boss": "", "travelMode": "当前位置", "guideIndex": 1, "bossLevel": 0, "runs": 1, "respawnSeconds": 15, "pickUpEchoes": true, "useLiberation": false }
+    },
+    {
+      "id": "weekly-garden",
+      "name": "周常乐园",
+      "category": "刷取与养成",
+      "description": "确认每周积分、选择祝福和挑战，达到 6000 分后停止。",
+      "defaults": { "maxMinutes": 10, "claimRewards": false, "blessing": "金色" }
+    },
+    {
+      "id": "claim-mail",
+      "name": "领取指定邮件附件",
+      "category": "其他奖励",
+      "description": "先打开目标邮件。仅领取标题匹配的当前邮件附件。",
+      "defaults": { "sampleIntervalMs": 700, "mailSubject": "" }
+    },
+    {
+      "id": "claim-monthly-card",
+      "name": "领取月卡奖励",
+      "category": "其他奖励",
+      "description": "仅处理已购月卡的当日领取画面，不会购买。",
+      "defaults": { "sampleIntervalMs": 700 }
+    },
+    {
+      "id": "claim-battle-pass",
+      "name": "领取先约电台奖励",
+      "category": "其他奖励",
+      "description": "请打开先约电台的目标奖励页。仅领取可领取奖励。",
+      "defaults": { "sampleIntervalMs": 700 }
+    },
+    {
+      "id": "use-daily-echo-box",
+      "name": "使用日常声骸箱",
+      "category": "其他奖励",
+      "description": "从活跃度页核实声骸任务后，使用一个指定的库存箱子。会消耗道具。",
+      "defaults": { "sampleIntervalMs": 700, "boxName": "" }
+    },
+    {
+      "id": "merge-discarded-echoes",
+      "name": "合并已弃置声骸",
+      "category": "声骸处理",
+      "description": "从标准融合页开始。会消耗已弃置声骸，仅提交核实为 100/100 的批次。",
+      "defaults": { "sampleIntervalMs": 800, "minimumDiscarded": 1000, "maxBatches": 1 }
+    },
+    {
+      "id": "enhance-echoes",
+      "name": "声骸强化筛选",
+      "category": "声骸处理",
+      "description": "请先选中要强化的声骸。会消耗材料，按规则判断并停止，不自动标记弃置。",
+      "defaults": { "sampleIntervalMs": 800, "maxStages": 1, "minimumEffectiveStats": 3, "effectiveStats": "暴击、暴击伤害、攻击百分比", "requireDoubleCrit": true, "minimumCombinedCritTenths": 138, "minimumFirstCritTenths": 69 }
+    },
+    {
+      "id": "reconstruct-echo-primary",
+      "name": "声骸主属性重构",
+      "category": "声骸处理",
+      "description": "提前在主音重构页选好未锁定的声骸及目标主属性。每个消耗 1 个调频仪。",
+      "defaults": { "sampleIntervalMs": 800, "targetPrimaryStat": "攻击", "maxAttempts": 1 }
+    },
+    {
+      "id": "multi-account-daily",
+      "name": "多账号日常",
+      "category": "账号",
+      "description": "依次切换已保存在客户端的账号。每张卡可使用共用领奖设置或单独配置，附加任务可能消耗资源。",
+      "defaults": { "switchTimeoutSeconds": 60, "claimGoals": true, "claimMilestones": true, "accounts": [] }
     }
   ]
 }

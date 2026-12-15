@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::{error_message, Group, Profile, Result, Run};
 
 const PROFILE_DATA_VERSION: u32 = 3;
+const MULTI_PROFILE_DATA_VERSION: u32 = 4;
 
 pub(super) fn open(path: &Path) -> Result<Connection> {
     let mut db = Connection::open(path).map_err(error_message)?;
@@ -46,7 +47,7 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
             tx.pragma_update(None, "user_version", 1)
                 .map_err(error_message)?;
         }
-        1 | 2 | PROFILE_DATA_VERSION => {}
+        1 | 2 | PROFILE_DATA_VERSION | MULTI_PROFILE_DATA_VERSION => {}
         _ => return Err(format!("数据版本 {version} 不受此应用版本支持。")),
     }
     if version < PROFILE_DATA_VERSION {
@@ -120,9 +121,14 @@ pub(super) fn mark_scheduled(db: &Connection, id: &str, day: &str) -> Result<()>
 pub(super) fn save_group(db: &Connection, group: &Group) -> Result<()> {
     let mut data = serde_json::to_value(group).map_err(error_message)?;
     retain_legacy_item_field(&mut data);
-    // 只有保存真实组时才升级，防止仅支持演练的旧程序重写真实组并丢失插件配置。
-    if data_version(db)? < 2 {
-        db.pragma_update(None, "user_version", 2)
+    // 阻止旧版应用重写它无法识别的真实组配置和多表规则。
+    let minimum_version = if group.items.iter().any(|item| item.rules.is_some()) {
+        MULTI_PROFILE_DATA_VERSION
+    } else {
+        2
+    };
+    if data_version(db)? < minimum_version {
+        db.pragma_update(None, "user_version", minimum_version)
             .map_err(error_message)?;
     }
     db.execute(
@@ -169,9 +175,12 @@ pub(super) fn save_profile(db: &Connection, profile: &Profile) -> Result<()> {
         params![profile.id, profile.game_id, profile.name, data],
     )
     .map_err(error_message)?;
-    // 只有对象存在时才需要阻止旧版覆盖含方案引用的任务组。
-    db.pragma_update(None, "user_version", PROFILE_DATA_VERSION)
-        .map_err(error_message)
+    // 存在任务表后阻止旧版覆盖引用，同时保留已启用的多表版本。
+    if data_version(db)? < PROFILE_DATA_VERSION {
+        db.pragma_update(None, "user_version", PROFILE_DATA_VERSION)
+            .map_err(error_message)?;
+    }
+    Ok(())
 }
 
 pub(super) fn delete_profile(db: &Connection, id: &str) -> Result<bool> {

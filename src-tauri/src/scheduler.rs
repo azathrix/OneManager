@@ -1,3 +1,5 @@
+#[path = "game_settings.rs"]
+pub(crate) mod game_settings;
 mod live;
 mod profiles;
 mod store;
@@ -19,6 +21,15 @@ use live::{LiveLaunch, LiveWorker, TaskExecutor};
 pub use profiles::Profile;
 
 const MAX_RETRIES: u8 = 5;
+const WEEKDAYS: [Weekday; 7] = [
+    Weekday::Mon,
+    Weekday::Tue,
+    Weekday::Wed,
+    Weekday::Thu,
+    Weekday::Fri,
+    Weekday::Sat,
+    Weekday::Sun,
+];
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -49,8 +60,13 @@ impl Group {
         if self.retries > MAX_RETRIES {
             return Err("额外重试次数须在 0 至 5 之间。".into());
         }
-        if self.items.is_empty() {
-            return Err("任务组至少需要一款游戏。".into());
+        if self.enabled
+            && self
+                .items
+                .iter()
+                .all(|item| item.rules.as_ref().is_some_and(Vec::is_empty))
+        {
+            return Err("启用定时前，请至少安排一张任务表。".into());
         }
         let mut game_ids = HashSet::new();
         for item in &self.items {
@@ -105,6 +121,15 @@ pub struct Item {
     pub profile_name: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub overrides: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<ProfileRule>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileRule {
+    pub profile_id: String,
+    pub days: u8,
 }
 
 fn empty_config() -> Value {
@@ -116,6 +141,34 @@ pub struct TaskResult {
     pub success: bool,
     pub retryable: bool,
     pub message: String,
+}
+
+pub enum Progress {
+    Message(String),
+    Step {
+        id: String,
+        status: StepStatus,
+        message: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StepStatus {
+    Running,
+    Success,
+    Failed,
+    Cancelled,
+    Interrupted,
+    Unknown,
+    Skipped,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct StepProgress {
+    id: String,
+    status: StepStatus,
+    message: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -134,12 +187,14 @@ pub struct Run {
     mode: RunMode,
     status: RunStatus,
     created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_day: Option<String>,
     finished_at: Option<i64>,
     attempts: Vec<Attempt>,
 }
 
 impl Run {
-    fn new(group: Group, trigger: Trigger, now: i64) -> Self {
+    fn new(group: Group, trigger: Trigger, now: i64, day: String) -> Self {
         Self {
             id: Uuid::new_v4().to_string(),
             mode: RunMode::Live,
@@ -147,6 +202,7 @@ impl Run {
             trigger,
             status: RunStatus::Queued,
             created_at: now,
+            local_day: Some(day),
             finished_at: None,
             attempts: Vec::new(),
         }
@@ -180,16 +236,19 @@ impl Run {
             .group
             .items
             .get(item_index)
-            .ok_or_else(|| "运行记录中的游戏缺少对应的任务组配置。".to_owned())?;
+            .ok_or_else(|| "运行记录缺少对应的任务表快照。".to_owned())?;
         self.status = RunStatus::Running;
         self.attempts.push(Attempt {
             game_id: item.game_id.clone(),
+            item_index: Some(item_index),
+            profile_id: item.profile_id.clone(),
             number,
             status: AttemptStatus::Running,
             started_at: now,
             finished_at: None,
             message: String::new(),
             retryable: None,
+            steps: Vec::new(),
         });
         Ok(self.attempts.last_mut().unwrap())
     }
@@ -198,31 +257,67 @@ impl Run {
         let attempt = self
             .attempts
             .last()
-            .ok_or_else(|| "运行记录缺少正在执行的游戏。".to_owned())?;
-        self.group
-            .items
-            .iter()
-            .position(|item| item.game_id == attempt.game_id)
-            .ok_or_else(|| "运行记录中的游戏缺少对应的任务组配置。".to_owned())
+            .ok_or_else(|| "运行记录缺少正在执行的任务表。".to_owned())?;
+        let index = match attempt.item_index {
+            Some(index) => self
+                .group
+                .items
+                .get(index)
+                .filter(|item| {
+                    item.game_id == attempt.game_id && item.profile_id == attempt.profile_id
+                })
+                .map(|_| index),
+            None => self
+                .group
+                .items
+                .iter()
+                .position(|item| item.game_id == attempt.game_id),
+        };
+        index.ok_or_else(|| "运行记录缺少对应的任务表快照。".to_owned())
     }
 
     fn advance_after_result(&mut self, result: &TaskResult, now: i64) -> Result<()> {
         let now = self.event_time(now);
         let item_index = self.current_item_index()?;
+        let game_id = &self.group.items[item_index].game_id;
+        let retries_used = self
+            .attempts
+            .iter()
+            .rev()
+            .take_while(|attempt| &attempt.game_id == game_id)
+            .filter(|attempt| attempt.number > 1)
+            .count();
         let attempt = self.attempts.last_mut().unwrap();
         attempt.complete(result, now);
-        if !result.success && result.retryable && attempt.number <= self.group.retries {
-            let number = attempt.number + 1;
-            self.start_attempt(item_index, number, now)?;
-        } else if item_index + 1 < self.group.items.len() {
-            self.start_attempt(item_index + 1, 1, now)?;
+        let number = attempt.number;
+        let failed = attempt.status == AttemptStatus::Failed;
+        let retryable = attempt.retryable == Some(true);
+        if retryable && retries_used < usize::from(self.group.retries) {
+            self.start_attempt(item_index, number + 1, now)?;
+            return Ok(());
+        }
+
+        let mut next = item_index + 1;
+        if failed && !retryable {
+            // 需要人工处理的失败可能已经产生副作用，跳过该游戏的剩余任务表。
+            while self
+                .group
+                .items
+                .get(next)
+                .is_some_and(|item| &item.game_id == game_id)
+            {
+                next += 1;
+            }
+        }
+        if next < self.group.items.len() {
+            self.start_attempt(next, 1, now)?;
         } else {
             let failed = self.attempts.iter().enumerate().any(|(index, attempt)| {
                 attempt.status == AttemptStatus::Failed
                     && self
                         .attempts
                         .get(index + 1)
-                        .is_none_or(|next| next.game_id != attempt.game_id)
+                        .is_none_or(|next| !attempt.same_item(next))
             });
             self.status = if failed {
                 RunStatus::Failed
@@ -236,19 +331,26 @@ impl Run {
 
     fn stop(&mut self, reason: StopReason, now: i64) {
         let now = self.event_time(now);
-        let (run_status, attempt_status) = match reason {
-            StopReason::Cancelled => (RunStatus::Cancelled, AttemptStatus::Cancelled),
-            StopReason::Interrupted => (RunStatus::Interrupted, AttemptStatus::Interrupted),
+        let (run_status, attempt_status, step_status, message) = match reason {
+            StopReason::Cancelled => (
+                RunStatus::Cancelled,
+                AttemptStatus::Cancelled,
+                StepStatus::Cancelled,
+                "真实任务已取消。",
+            ),
+            StopReason::Interrupted => (
+                RunStatus::Interrupted,
+                AttemptStatus::Interrupted,
+                StepStatus::Interrupted,
+                "真实任务因应用退出而中断。",
+            ),
         };
         if let Some(attempt) = self.attempts.last_mut() {
             if attempt.status == AttemptStatus::Running {
                 attempt.status = attempt_status;
                 attempt.finished_at = Some(now);
-                attempt.message = match reason {
-                    StopReason::Cancelled => "真实任务已取消。",
-                    StopReason::Interrupted => "真实任务因应用退出而中断。",
-                }
-                .into();
+                attempt.message = message.into();
+                attempt.close_running_steps(step_status, message);
             }
         }
         self.status = run_status;
@@ -317,6 +419,10 @@ impl RunStatus {
 #[serde(rename_all = "camelCase")]
 struct Attempt {
     game_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile_id: Option<String>,
     number: u8,
     status: AttemptStatus,
     started_at: i64,
@@ -325,18 +431,44 @@ struct Attempt {
     message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retryable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    steps: Vec<StepProgress>,
 }
 
 impl Attempt {
+    fn same_item(&self, other: &Self) -> bool {
+        self.game_id == other.game_id && self.item_index == other.item_index
+    }
+
     fn complete(&mut self, result: &TaskResult, now: i64) {
-        self.status = if result.success {
-            AttemptStatus::Success
-        } else {
+        let outcome_unknown = self
+            .steps
+            .iter()
+            .any(|step| step.status == StepStatus::Unknown);
+        let failed = !result.success || outcome_unknown;
+        self.status = if failed {
             AttemptStatus::Failed
+        } else {
+            AttemptStatus::Success
         };
         self.finished_at = Some(now);
         self.message.clone_from(&result.message);
-        self.retryable = (!result.success).then_some(result.retryable);
+        self.retryable = failed.then_some(result.retryable && !outcome_unknown);
+        self.close_running_steps(StepStatus::Interrupted, "插件已退出，本步骤缺少结果。");
+    }
+
+    fn close_running_steps(&mut self, status: StepStatus, message: &str) {
+        for step in self
+            .steps
+            .iter_mut()
+            .filter(|step| step.status == StepStatus::Running)
+        {
+            step.status = status;
+            if !step.message.is_empty() {
+                step.message.push('\n');
+            }
+            step.message.push_str(message);
+        }
     }
 }
 
@@ -360,12 +492,14 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn open(path: &Path, now: i64) -> Result<Self> {
-        Self::open_with_plugins(
+        let mut scheduler = Self::open_with_plugins(
             path,
             now,
             crate::plugins::validate,
             Arc::new(crate::plugins::execute),
-        )
+        )?;
+        scheduler.initialize_games()?;
+        Ok(scheduler)
     }
 
     fn open_with_plugins(
@@ -413,8 +547,13 @@ impl Scheduler {
             store::mark_scheduled(&tx, &group.id, &day)?;
             if !store::has_active_run(&tx, &group.id)? {
                 let selection = profiles::select_for_day(&tx, group, local.weekday())?;
-                store::insert_run(&tx, &Run::new(selection, Trigger::Scheduled, now))?;
-                changed = true;
+                if !selection.items.is_empty() {
+                    store::insert_run(
+                        &tx,
+                        &Run::new(selection, Trigger::Scheduled, now, day.clone()),
+                    )?;
+                    changed = true;
+                }
             }
         }
 
@@ -426,6 +565,7 @@ impl Scheduler {
             if let Some(mut run) =
                 store::run(&tx, &worker.run_id)?.filter(|run| worker.matches(run))
             {
+                let progress_changed = worker.record_progress(run.attempts.last_mut().unwrap());
                 if let Some(result) = &worker.result {
                     run.advance_after_result(result, now)?;
                     if run.status == RunStatus::Running {
@@ -434,13 +574,9 @@ impl Scheduler {
                     event_time = run.finished_at.unwrap_or(event_time);
                     store::update_run(&tx, &run)?;
                     changed = true;
-                } else {
-                    let attempt = run.attempts.last_mut().unwrap();
-                    if attempt.message != worker.message {
-                        attempt.message.clone_from(&worker.message);
-                        store::update_run(&tx, &run)?;
-                        changed = true;
-                    }
+                } else if progress_changed {
+                    store::update_run(&tx, &run)?;
+                    changed = true;
                 }
             }
         }
@@ -516,7 +652,12 @@ impl Scheduler {
             return Err("此任务组已归档，不能用于真实运行。".into());
         }
         profiles::validate_group(&tx, &group, saved.as_ref())?;
-        if let Some((_, message)) = group.invalid_live_item(self.validate_task) {
+        if let Some(message) = group
+            .items
+            .iter()
+            .filter(|item| item.rules.is_none())
+            .find_map(|item| (self.validate_task)(item).err())
+        {
             // 插件下架或执行模式停用后，旧的定时仍应允许原样关闭。
             let disabling_only = saved.is_some_and(|mut original| {
                 if !original.enabled || group.enabled {
@@ -530,20 +671,11 @@ impl Scheduler {
             }
         }
         if group.enabled {
-            let weekdays = [
-                Weekday::Mon,
-                Weekday::Tue,
-                Weekday::Wed,
-                Weekday::Thu,
-                Weekday::Fri,
-                Weekday::Sat,
-                Weekday::Sun,
-            ];
             let stale_week = "真实任务的定时安排和每日任务表需要重新确认。";
-            if confirmed_week.len() != weekdays.len() {
+            if confirmed_week.len() != WEEKDAYS.len() {
                 return Err(stale_week.into());
             }
-            for (weekday, confirmed) in weekdays.into_iter().zip(confirmed_week) {
+            for (weekday, confirmed) in WEEKDAYS.into_iter().zip(confirmed_week) {
                 let mut selection = profiles::select_for_day(&tx, group.clone(), weekday)?;
                 if let Some((_, message)) = selection.invalid_live_item(self.validate_task) {
                     return Err(message);
@@ -611,19 +743,29 @@ impl Scheduler {
         if store::has_active_run(&tx, id)? {
             return Err("此任务组已排队或正在运行。".into());
         }
-        let weekday = Local
+        let local = Local
             .timestamp_millis_opt(now)
             .single()
-            .ok_or_else(|| "当前时间超出可用范围。".to_owned())?
-            .weekday();
-        let selection = profiles::select_for_day(&tx, group, weekday)?;
+            .ok_or_else(|| "当前时间超出可用范围。".to_owned())?;
+        let selection = profiles::select_for_day(&tx, group, local.weekday())?;
+        if selection.items.is_empty() {
+            return Err("此任务组当天没有安排任务表。".into());
+        }
         if confirmed_selection != Some(&selection) {
             return Err("当天的实际任务表已变化或尚未确认，请刷新后重新确认。".into());
         }
         if let Some((_, message)) = selection.invalid_live_item(self.validate_task) {
             return Err(message);
         }
-        store::insert_run(&tx, &Run::new(selection, Trigger::Manual, now))?;
+        store::insert_run(
+            &tx,
+            &Run::new(
+                selection,
+                Trigger::Manual,
+                now,
+                local.date_naive().to_string(),
+            ),
+        )?;
         tx.commit().map_err(error_message)
     }
 
@@ -635,6 +777,14 @@ impl Scheduler {
         let mut run = store::run(&tx, id)?.ok_or_else(|| "运行记录不存在。".to_owned())?;
         if !run.status.is_active() {
             return Err("此运行已经结束。".into());
+        }
+        if let Some(worker) = self
+            .live_worker
+            .as_mut()
+            .filter(|worker| worker.matches(&run))
+        {
+            worker.drain_progress();
+            worker.record_progress(run.attempts.last_mut().unwrap());
         }
         run.stop(StopReason::Cancelled, now);
         store::update_run(&tx, &run)?;

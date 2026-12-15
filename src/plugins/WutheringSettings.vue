@@ -25,10 +25,6 @@ function validNumber(value: unknown, min: number, max: number) {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 }
 
-function validPath(value: unknown) {
-  return typeof value === 'string' && new TextEncoder().encode(value).length <= 1024 && !/\p{Cc}/u.test(value)
-}
-
 const allowedExtras = new Set([
   'probe-window', 'inspect-daily', 'review-rewards', 'claim-daily', 'skip-dialog', 'auto-pickup',
   'auto-combat', 'reset-mouse', 'continuous-assist', 'tacet', 'forgery', 'simulation', 'cultivation',
@@ -67,7 +63,7 @@ function validParams({ taskId, params }: TaskRow, plugin: Plugin): boolean {
 
 export function validWutheringConfig(config: Profile['config'], plugin: Plugin) {
   const rows = taskRows(config.tasks)
-  return validPath(config.gamePath) && Array.isArray(config.tasks) && rows.length === config.tasks.length &&
+  return Array.isArray(config.tasks) && rows.length === config.tasks.length &&
     rows.length >= 1 && rows.length <= tableLimit && new Set(rows.map(row => row.id)).size === rows.length &&
     rows.every(row => row.id.trim() && plugin.tasks.some(task => task.id === row.taskId) && validParams(row, plugin))
 }
@@ -75,12 +71,12 @@ export function validWutheringConfig(config: Profile['config'], plugin: Plugin) 
 
 <script setup lang="ts">
 import { computed, nextTick, ref, useId } from 'vue'
-import { ArrowDown, ArrowUp, Plus, Trash2 } from '@lucide/vue'
+import { ArrowDown, ArrowUp, ChevronRight, Eye, Gamepad2, Gift, GripVertical, Monitor, Plus, Trash2, X } from '@lucide/vue'
+import { moveTo, useSortable } from './sortable'
 
 const props = defineProps<{ plugin: Plugin; embedded?: boolean }>()
 const uid = useId()
 const maxTasks = computed(() => props.embedded ? 8 : tableLimit)
-const minTasks = computed(() => props.embedded ? 0 : 1)
 const subPlugin = computed(() => ({
   ...props.plugin,
   tasks: props.plugin.tasks.filter(task => allowedExtras.has(task.id)).map(task => {
@@ -95,18 +91,31 @@ const taskTypes = computed(() => new Map(props.plugin.tasks.map(task => [task.id
 const categories = computed(() => [...new Set(props.plugin.tasks.map(task => task.category))])
 const typeToAdd = ref(props.plugin.tasks[0]?.id ?? '')
 const selectedId = ref('')
+const parametersOpen = ref(true)
 const selected = computed(() => rows.value.find(row => row.id === selectedId.value) ?? rows.value[0])
 const selectedType = computed(() => selected.value && taskTypes.value.get(selected.value.taskId))
-const selectedIndex = computed(() => rows.value.findIndex(row => row.id === selected.value?.id))
-const detectedPath = computed(() => typeof props.plugin.defaultConfig.gamePath === 'string' ? props.plugin.defaultConfig.gamePath : '')
 const taskList = ref<HTMLOListElement>()
-
-function setPath(gamePath: string) {
-  config.value = { ...config.value, gamePath }
-}
+const taskSymbols = new Map([
+  ['probe-window', { icon: Monitor, color: '#356dc3', summary: '窗口与画面' }],
+  ['inspect-daily', { icon: Eye, color: '#187862', summary: '读取活跃度' }],
+  ['review-rewards', { icon: Eye, color: '#187862', summary: '核对结果' }],
+  ['claim-daily', { icon: Gift, color: '#a94e13', summary: '仅已达成' }],
+])
+const {
+  source: dragged, target: dropTarget, start: startDrag, over: dragOver, drop: dropTask, finish: finishDrag,
+} = useSortable((source, target) => {
+  const from = rows.value.findIndex(row => row.id === source)
+  const to = rows.value.findIndex(row => row.id === target)
+  reorder(from, to)
+})
 
 function updateRows(tasks: TaskRow[]) {
   config.value = { ...config.value, tasks }
+}
+
+function selectTask(id: string) {
+  selectedId.value = id
+  parametersOpen.value = true
 }
 
 async function addTask() {
@@ -114,27 +123,30 @@ async function addTask() {
   if (!task || rows.value.length >= maxTasks.value) return
   const id = Array.from(crypto.getRandomValues(new Uint32Array(3)), value => value.toString(16).padStart(8, '0')).join('')
   updateRows([...rows.value, { id, taskId: task.id, params: JSON.parse(JSON.stringify(task.defaults)) }])
-  selectedId.value = id
+  selectTask(id)
   await nextTick()
   if (taskList.value) taskList.value.scrollTop = taskList.value.scrollHeight
 }
 
 function removeTask(index: number) {
-  if (rows.value.length <= minTasks.value) return
   const remaining = rows.value.filter((_, position) => position !== index)
   if (rows.value[index]?.id === selected.value?.id) {
-    selectedId.value = remaining[Math.min(index, remaining.length - 1)].id
+    selectedId.value = remaining[Math.min(index, remaining.length - 1)]?.id ?? ''
   }
   updateRows(remaining)
 }
 
-function moveTask(index: number, direction: -1 | 1) {
-  const to = index + direction
-  if (to < 0 || to >= rows.value.length) return
-  const next = [...rows.value]
-  const [row] = next.splice(index, 1)
-  next.splice(to, 0, row)
+function reorder(from: number, to: number) {
+  const next = moveTo(rows.value, from, to)
+  if (!next) return
+  selectedId.value = selected.value?.id ?? ''
   updateRows(next)
+}
+
+function moveByKey(event: KeyboardEvent, index: number) {
+  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+  event.preventDefault()
+  reorder(index, index + (event.key === 'ArrowUp' ? -1 : 1))
 }
 
 function setParam(key: string, event: Event) {
@@ -159,52 +171,48 @@ function assign(key: string, value: unknown) {
 </script>
 
 <template>
-  <div class="wuthering-settings">
-    <section v-if="!embedded" class="window-settings" aria-labelledby="wuthering-window-heading">
-      <h3 id="wuthering-window-heading">游戏窗口</h3>
-      <div class="path-line">
-        <label class="control">鸣潮客户端路径
-          <input type="text" data-testid="field-gamePath" :value="config.gamePath" :aria-invalid="!validPath(config.gamePath)"
-            aria-describedby="wuthering-path-hint" spellcheck="false" placeholder="Wuthering Waves.exe 的完整路径"
-            @input="setPath(($event.target as HTMLInputElement).value)">
-        </label>
-        <button v-if="detectedPath && detectedPath !== config.gamePath" class="btn outline reset-path" type="button"
-          data-testid="field-use-detected-path" @click="setPath(detectedPath)">使用检测路径</button>
-      </div>
-      <small id="wuthering-path-hint" :class="{ failed: !validPath(config.gamePath) }">
-        {{ !validPath(config.gamePath) ? '请填写有效的客户端路径。' : detectedPath ? '已检测到客户端，也可填写其他安装路径。' : '暂未检测到客户端。运行前请填好安装路径。' }}
-      </small>
-      <p class="window-hint">请使用简体中文、16:9 游戏窗口。切回其他应用后可以遮挡游戏，请勿最小化。权限不足或状态不明时停止，不切换桌面。</p>
-    </section>
-
+  <div class="wuthering-settings" :class="{ 'two-columns': !embedded && selected && parametersOpen }">
     <section class="task-settings" :aria-labelledby="uid + '-task'">
+      <slot name="heading"/>
       <header class="flex task-heading">
-        <div>
-          <h3 :id="uid + '-task'">执行顺序</h3>
-          <small>按下列顺序执行。选择一行可编辑该项参数。</small>
-        </div>
-        <small>{{ rows.length }} / {{ maxTasks }} 项</small>
+        <h3 :id="uid + '-task'">执行顺序</h3>
+        <small>{{ rows.length }} 项</small>
       </header>
-      <ol ref="taskList" class="task-order" data-testid="task-order" aria-label="执行顺序">
-        <li v-for="(row, index) in rows" :key="row.id" class="task-row" data-testid="task-row"
-          :data-task-id="row.id" :data-task-type="row.taskId" :data-selected="selected?.id === row.id">
-          <button class="task-select" type="button" data-testid="task-select" :aria-pressed="selected?.id === row.id"
-            @click="selectedId = row.id">
-            <span class="position">{{ index + 1 }}</span>
-            <span>{{ taskTypes.get(row.taskId)?.name ?? row.taskId }}</span>
-            <small v-if="!validParams(row, plugin)" class="failed">参数无效</small>
-          </button>
-          <div class="flex row-actions">
-            <button class="icon-btn" type="button" data-testid="task-move-up" :disabled="index === 0"
-              :aria-label="`上移第 ${index + 1} 项`" title="上移" @click="moveTask(index, -1)"><ArrowUp/></button>
-            <button class="icon-btn" type="button" data-testid="task-move-down" :disabled="index === rows.length - 1"
-              :aria-label="`下移第 ${index + 1} 项`" title="下移" @click="moveTask(index, 1)"><ArrowDown/></button>
-            <button class="icon-btn remove-task" type="button" data-testid="task-remove" :disabled="rows.length <= minTasks"
-              :aria-label="`移除第 ${index + 1} 项`" :title="rows.length <= minTasks ? '至少保留一项任务' : '移除任务'"
-              @click="removeTask(index)"><Trash2/></button>
-          </div>
-        </li>
-      </ol>
+      <div ref="taskList" class="task-list-window" :class="{ compact: embedded }">
+        <TransitionGroup tag="ol" name="task-order" class="task-order" data-testid="task-order" aria-label="执行顺序">
+          <li v-for="(row, index) in rows" :key="row.id" class="task-row" data-testid="task-row"
+            :data-task-id="row.id" :data-task-type="row.taskId"
+            :data-selected="parametersOpen && selected?.id === row.id"
+            :data-dragged="dragged === row.id" :data-drop-target="dropTarget === row.id"
+            @dragover="dragOver($event, row.id)" @drop="dropTask($event, row.id)">
+            <button class="icon-btn task-grip" type="button" data-testid="task-grip" :draggable="rows.length > 1"
+              :aria-label="`排序 ${taskTypes.get(row.taskId)?.name ?? row.taskId}，第 ${index + 1} 项`"
+              aria-keyshortcuts="ArrowUp ArrowDown" title="拖动排序，也可使用方向键"
+              @dragstart="startDrag($event, row.id)" @dragend="finishDrag" @keydown="moveByKey($event, index)">
+              <GripVertical :size="16"/>
+            </button>
+            <button class="task-select" type="button" data-testid="task-select" :aria-pressed="parametersOpen && selected?.id === row.id"
+              @click="selectTask(row.id)">
+              <span class="task-symbol" :style="{ '--symbol': taskSymbols.get(row.taskId)?.color }">
+                <component :is="taskSymbols.get(row.taskId)?.icon ?? Gamepad2" :size="17"/>
+              </span>
+              <strong>{{ taskTypes.get(row.taskId)?.name ?? row.taskId }}</strong>
+              <small v-if="!validParams(row, plugin)" class="failed">参数无效</small>
+              <small v-else class="task-summary">{{ taskSymbols.get(row.taskId)?.summary ?? taskTypes.get(row.taskId)?.category }}</small>
+              <ChevronRight class="row-chevron" :size="15"/>
+            </button>
+            <div class="flex row-actions">
+              <button class="icon-btn" type="button" data-testid="task-move-up" :disabled="index === 0"
+                :aria-label="`上移第 ${index + 1} 项`" title="上移" @click="reorder(index, index - 1)"><ArrowUp/></button>
+              <button class="icon-btn" type="button" data-testid="task-move-down" :disabled="index === rows.length - 1"
+                :aria-label="`下移第 ${index + 1} 项`" title="下移" @click="reorder(index, index + 1)"><ArrowDown/></button>
+              <button class="icon-btn remove-task" type="button" data-testid="task-remove"
+                :aria-label="`移除第 ${index + 1} 项`" title="移除任务" @click="removeTask(index)"><Trash2/></button>
+            </div>
+          </li>
+        </TransitionGroup>
+      </div>
+      <p v-if="!rows.length" class="task-empty muted">{{ embedded ? '可按需添加此账号的附加任务。' : '添加至少一项任务后即可保存。' }}</p>
       <div class="task-add">
         <select v-model="typeToAdd" data-testid="task-type-to-add" aria-label="选择要添加的任务"
           :disabled="rows.length >= maxTasks">
@@ -215,13 +223,20 @@ function assign(key: string, value: unknown) {
         <button class="btn outline" type="button" data-testid="task-add" :disabled="!typeToAdd || rows.length >= maxTasks"
           @click="addTask"><Plus/>添加任务</button>
       </div>
+      <slot name="actions"/>
+    </section>
 
-      <section v-if="selected && selectedType" :key="selected.id" class="task-details" :aria-labelledby="uid + '-parameters'">
-        <h4 :id="uid + '-parameters'">{{ selectedIndex + 1 }}. {{ selectedType.name }}</h4>
+    <!-- 旧表单同步卸载，避免快速切换同类任务时短暂存在两套可编辑参数。 -->
+      <section v-if="selected && selectedType" v-show="parametersOpen" :key="selected.id" class="task-details" :aria-labelledby="uid + '-parameters'">
+        <header class="parameter-heading">
+          <h4 :id="uid + '-parameters'">{{ selectedType.name }}</h4>
+          <button class="icon-btn" type="button" aria-label="收起任务参数" data-testid="task-parameters-close"
+            @click="parametersOpen = false"><X :size="16"/></button>
+        </header>
         <p>{{ selectedType.description }}</p>
         <template v-if="selected.taskId === 'probe-window'">
-          <label class="check-control">
-            <input type="checkbox" data-testid="field-requireDailyPage" :checked="selected.params.requireDailyPage === true"
+          <label class="check-control switch-control">
+            <input type="checkbox" role="switch" data-testid="field-requireDailyPage" :checked="selected.params.requireDailyPage === true"
               @change="setParam('requireDailyPage', $event)">
             要求当前显示活跃度页
           </label>
@@ -243,8 +258,8 @@ function assign(key: string, value: unknown) {
             <small>0–999，填 0 时只读取数值</small>
           </label>
           <div v-else class="review-option">
-            <label class="check-control">
-              <input type="checkbox" data-testid="field-requireExplicitStatus" :checked="selected.params.requireExplicitStatus === true"
+            <label class="check-control switch-control">
+              <input type="checkbox" role="switch" data-testid="field-requireExplicitStatus" :checked="selected.params.requireExplicitStatus === true"
                 @change="setParam('requireExplicitStatus', $event)">
               仅接受明确的领取状态
             </label>
@@ -260,8 +275,8 @@ function assign(key: string, value: unknown) {
                   <input type="checkbox" :checked="selectedStats(selected.params[key]).includes(stat)" @change="toggleStat(stat)">{{ stat }}
                 </label>
               </fieldset>
-              <label v-else-if="typeof initial === 'boolean'" class="check-control">
-                <input type="checkbox" :data-testid="'field-' + key" :checked="selected.params[key] === true"
+              <label v-else-if="typeof initial === 'boolean'" class="check-control switch-control">
+                <input type="checkbox" role="switch" :data-testid="'field-' + key" :checked="selected.params[key] === true"
                   @change="setParam(key, $event)">
                 {{ fields[key]?.label ?? key }}
               </label>
@@ -288,17 +303,14 @@ function assign(key: string, value: unknown) {
           <small v-if="optionIssue(selected.taskId, selected.params)" class="failed">{{ optionIssue(selected.taskId, selected.params) }}</small>
         </template>
       </section>
-    </section>
   </div>
 </template>
 
 <style scoped>
-.wuthering-settings { margin-top: 18px; }
-.window-settings, .task-settings { border-top: 1px solid var(--line); padding-top: 15px; }
-.task-settings { margin-top: 16px; }
+.wuthering-settings { display: grid; gap: 18px; align-items: start; min-width: 0; }
+.wuthering-settings.two-columns { grid-template-columns: minmax(0, 1.8fr) minmax(240px, 1fr); }
+.task-settings { min-width: 0; }
 h3, h4 { margin: 0; font-size: 14px; font-weight: 600; }
-.path-line { display: flex; flex-wrap: wrap; align-items: end; gap: 7px; margin: 9px 0 4px; }
-.path-line .control { flex: 1 1 245px; }
 .control { display: grid; gap: 5px; min-width: 0; font-size: 13px; font-weight: 500; }
 .control small { font-weight: 400; }
 .control input, select {
@@ -307,41 +319,67 @@ h3, h4 { margin: 0; font-size: 14px; font-weight: 600; }
 }
 .control input { width: 100%; }
 .control input[aria-invalid=true] { border-color: #d45c63; }
-.reset-path { font-size: 12px; padding-inline: 9px; }
-.window-hint {
-  border-radius: 7px; background: #eef5ff; color: #2d527c; margin: 12px 0 0;
-  padding: 9px 11px; line-height: 1.65; font-size: 12px;
-}
-.task-heading { justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-.task-heading h3 { margin-bottom: 3px; }
+.task-heading { justify-content: space-between; gap: 12px; margin: 3px 0 8px; }
 .task-heading > small { white-space: nowrap; }
-.task-order { list-style: none; max-height: 205px; overflow-y: auto; margin: 0 -3px; padding: 3px; }
+.task-list-window { max-height: min(36vh, 345px); overflow-y: auto; margin: 0 -3px; }
+.task-list-window.compact { max-height: 205px; }
+.task-order { list-style: none; padding: 3px; margin: 0; }
 .task-row {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 5px;
-  margin-bottom: 5px; border: 1px solid var(--line); border-radius: 8px; padding-right: 5px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  margin-bottom: 6px; border: 1px solid var(--line); border-radius: 11px; padding: 2px 6px;
+  transition: opacity .16s, background-color .16s, border-color .16s;
 }
 .task-row:last-child { margin-bottom: 0; }
-.task-row[data-selected=true] { color: #145cc3; background: #eaf3ff; border-color: #a7ccff; }
-.task-select { gap: 8px; min-width: 0; min-height: 40px; padding: 5px 8px; text-align: left; line-height: 1.35; }
+.task-row[data-selected=true] { background: #f2f3ff; border-color: #bcc2ff; }
+.task-row[data-dragged=true] { opacity: .5; }
+.task-row[data-drop-target=true] { border-color: var(--plugin-accent, var(--accent)); background: #eaedff; }
+.task-order-move { transition: transform .16s; }
+.task-grip { width: 23px; color: #73809b; cursor: grab; }
+.task-grip:active { cursor: grabbing; }
+.task-select { gap: 8px; min-width: 0; min-height: 48px; padding: 5px 7px; text-align: left; line-height: 1.35; }
+.task-select strong { overflow-wrap: anywhere; font-size: 13px; }
 .task-select small { flex-shrink: 0; }
-.position {
-  display: grid; place-items: center; min-width: 23px; min-height: 23px; flex-shrink: 0;
-  background: #f0f3f8; color: var(--muted); border-radius: 5px; font-size: 12px; font-variant-numeric: tabular-nums;
+.task-symbol {
+  --symbol: #5965a9;
+  display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 7px;
+  color: var(--symbol); background: color-mix(in srgb, var(--symbol) 11%, white);
 }
-.task-row[data-selected=true] .position { color: #145cc3; background: #dbeaff; }
-.row-actions .icon-btn { width: 29px; height: 29px; }
+.row-chevron { margin-left: auto; color: var(--muted); }
+.row-actions .icon-btn { width: 26px; height: 28px; }
 .row-actions .icon-btn:not(:disabled):hover { color: #145cc3; background: #dbeaff; }
 .row-actions .remove-task:not(:disabled):hover { color: #ad2434; background: #fce9ed; }
-.task-add { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+.task-empty { padding: 20px 12px; border: 1px dashed var(--line); border-radius: 10px; margin: 0; }
+.task-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .task-add select { flex: 1 1 135px; font-size: 13px; }
 .task-add .btn { padding-inline: 10px; }
-.task-details { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafc; }
-.task-details h4 { color: #145cc3; }
+.task-details { min-width: 0; padding: 15px 17px; border: 1px solid var(--line); border-radius: 14px; background: #f7f8fc; }
+.task-details { animation: enter .16s ease-out; }
+.parameter-heading { display: flex; align-items: center; justify-content: space-between; min-width: 0; gap: 8px; }
+.parameter-heading .icon-btn { margin-right: -5px; }
 .task-details p { margin: 5px 0 11px; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .task-parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 9px 12px; }
-.check-control { display: flex; align-items: center; gap: 6px; font-size: 13px; min-height: 30px; line-height: 1.45; }
-.check-control input { margin: 0; accent-color: var(--accent); }
+.check-control { display: flex; align-items: center; gap: 8px; font-size: 13px; min-height: 32px; line-height: 1.45; }
+.check-control input { margin: 0; accent-color: var(--plugin-accent, var(--accent)); }
+.switch-control { flex-direction: row-reverse; justify-content: space-between; }
+.switch-control input {
+  appearance: none; cursor: pointer; flex: none; width: 32px; height: 18px; border-radius: 10px;
+  border: 1px solid #77849b; background: radial-gradient(circle at 8px 50%, #fff 5px, transparent 5.5px) #77849b;
+  transition: background-color .16s, border-color .16s;
+}
+.switch-control input:checked {
+  border-color: var(--plugin-accent, var(--accent));
+  background: radial-gradient(circle at 22px 50%, #fff 5px, transparent 5.5px) var(--plugin-accent, var(--accent));
+}
+@media (forced-colors: active) {
+  .switch-control input { appearance: auto; width: auto; height: auto; }
+}
 .check-control + small { display: block; margin-top: 5px; line-height: 1.55; }
 .stats { grid-column: 1 / -1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(125px,100%), 1fr)); border: 1px solid var(--line); border-radius: 7px; }
 .stats legend { font-size: 13px; }
+@container (max-width: 710px) {
+  .wuthering-settings.two-columns { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 450px) {
+  .task-summary { display: none; }
+}
 </style>

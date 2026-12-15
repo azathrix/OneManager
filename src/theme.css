@@ -1,14 +1,14 @@
 :root {
   font-family: 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
   --surface: #fff;
-  --white: #16243b;
-  --accent: #1677ff;
-  --lavender: #1372e9;
-  --muted: #65758b;
-  --line: #e5e9ef;
+  --white: #202640;
+  --accent: #5159cd;
+  --lavender: #4853bf;
+  --muted: #63708a;
+  --line: #e5e8f0;
   --shadow: 0 2px 7px #1d35570a, 0 1px 2px #1d355705;
   color: var(--white);
-  background: #f5f6f8;
+  background: #fff;
   font-size: 14px;
   -webkit-font-smoothing: antialiased;
   user-select: none;
@@ -16,8 +16,9 @@
   scrollbar-width: thin;
 }
 * { box-sizing: border-box; }
+body { margin: 0; }
 h1,h2 { margin: 0; font-weight: 600; }
-h1 { font-size: 26px; font-weight: 700; color: #1677ef; }
+h1 { font-size: 22px; font-weight: 650; }
 h2 { font-size: 17px; }
 small, .muted, .state { font-size: 12px; color: var(--muted); }
 svg { flex-shrink: 0; }
@@ -30,14 +31,14 @@ button { display: flex; align-items: center; background: transparent; border: 0;
 button:active:not(:disabled) { transform: scale(.978); }
 :focus-visible { outline: 2px solid #4096ff; outline-offset: 2px; }
 .flex, .top { display: flex; align-items: center; }
-.top { height: clamp(72px, 10.8vh, 96px); justify-content: space-between; }
+.top { min-height: 68px; justify-content: space-between; }
 .push { margin-left: auto; }
 .truncate { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .btn { justify-content: center; gap: 7px; font-weight: 500; height: 36px; border-radius: 7px; padding-inline: 14px; font-size: 13px; }
-.primary { background: #1677ff; color: #fff; box-shadow: inset 0 1px #ffffff24, 0 3px 12px #1668dc22; }
-.primary:hover:not(:disabled) { background: #4096ff; }
+.primary { background: var(--accent); color: #fff; box-shadow: 0 3px 10px #5159cd22; }
+.primary:hover:not(:disabled) { background: #4049bc; }
 .outline, .secondary { background: #fff; border: 1px solid #d0d7e2; }
-.outline:hover, .secondary:hover { background: #f6fbff; border-color: #69b1ff; }
+.outline:hover, .secondary:hover { background: #f6f7ff; border-color: #989ee6; }
 .stop { background: #fff1f1; color: #ce3140; border: 1px solid #ffcecf; }
 .stop:hover { background: #ffe7e8; }
 .danger { background: #d93449; color: white; }

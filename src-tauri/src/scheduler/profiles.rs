@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::Weekday;
 use rusqlite::{Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,18 @@ pub struct Profile {
 }
 
 impl Profile {
+    fn to_item(&self) -> Item {
+        Item {
+            game_id: self.game_id.clone(),
+            task_id: Some(self.task_id.clone()),
+            config: self.config.clone(),
+            profile_id: Some(self.id.clone()),
+            profile_name: Some(self.name.clone()),
+            overrides: Default::default(),
+            rules: None,
+        }
+    }
+
     fn matches(&self, item: &Item) -> bool {
         Some(self.name.as_str()) == item.profile_name.as_deref()
             && Some(self.task_id.as_str()) == item.task_id.as_deref()
@@ -69,14 +83,8 @@ impl Scheduler {
                 return Ok(profile);
             }
         }
-        (self.validate_task)(&Item {
-            game_id: profile.game_id.clone(),
-            task_id: Some(profile.task_id.clone()),
-            config: profile.config.clone(),
-            profile_id: Some(profile.id.clone()),
-            profile_name: Some(profile.name.clone()),
-            overrides: Default::default(),
-        })?;
+        super::game_settings::validate_installation(&tx, &profile)?;
+        (self.validate_task)(&profile.to_item())?;
         if store::profile_name_taken(&tx, &profile)? {
             return Err("此游戏已有同名任务表。".into());
         }
@@ -137,6 +145,29 @@ impl Scheduler {
 
 pub(super) fn validate_group(db: &Connection, group: &Group, saved: Option<&Group>) -> Result<()> {
     for item in &group.items {
+        if let Some(rules) = &item.rules {
+            if item.profile_id.is_some()
+                || item.profile_name.is_some()
+                || item.task_id.is_some()
+                || item.config != super::empty_config()
+                || !item.overrides.is_empty()
+            {
+                return Err("不能同时设置任务表行和旧式默认任务表或星期覆盖。".into());
+            }
+            let mut selected_days = HashMap::new();
+            for rule in rules {
+                if !(1..=0b111_1111).contains(&rule.days) {
+                    return Err("每行任务表须勾选周一至周日至少一天。".into());
+                }
+                let days = selected_days.entry(&rule.profile_id).or_insert(0);
+                if *days & rule.days != 0 {
+                    return Err("同一任务表不能在同一天重复执行，请调整星期。".into());
+                }
+                *days |= rule.days;
+                profile_for_item(db, &rule.profile_id, item)?;
+            }
+            continue;
+        }
         match item.profile_id.as_deref() {
             Some(id) => {
                 let profile = profile_for_item(db, id, item)?;
@@ -164,15 +195,27 @@ pub(super) fn validate_group(db: &Connection, group: &Group, saved: Option<&Grou
 }
 
 pub(super) fn select_for_day(db: &Connection, mut group: Group, weekday: Weekday) -> Result<Group> {
-    let weekday = weekday.number_from_monday().to_string();
-    for item in &mut group.items {
-        if let Some(id) = item.overrides.get(&weekday) {
-            let profile = profile_for_item(db, id, item)?;
-            profile.update_item(item);
-            item.profile_id = Some(profile.id);
+    let bit = 1 << weekday.num_days_from_monday();
+    let day = weekday.number_from_monday().to_string();
+    let mut selected = Vec::new();
+    for mut item in group.items {
+        let previous_count = selected.len();
+        if let Some(rules) = item.rules.take() {
+            for rule in rules.iter().filter(|rule| rule.days & bit != 0) {
+                selected.push(profile_for_item(db, &rule.profile_id, &item)?.to_item());
+            }
+        } else if let Some(id) = item.overrides.get(&day).or(item.profile_id.as_ref()) {
+            selected.push(profile_for_item(db, id, &item)?.to_item());
+        } else {
+            // 兼容存量尚未绑定任务表的内联游戏任务配置。
+            item.overrides.clear();
+            selected.push(item);
         }
-        item.overrides.clear();
+        if let Some(item) = selected.get(previous_count) {
+            super::game_settings::validate_game_installation(db, &item.game_id)?;
+        }
     }
+    group.items = selected;
     Ok(group)
 }
 
@@ -191,6 +234,11 @@ fn referencing_groups(db: &Connection, profile_id: &str) -> Result<Vec<Group>> {
         group.items.iter().any(|item| {
             item.profile_id.as_deref() == Some(profile_id)
                 || item.overrides.values().any(|id| id == profile_id)
+                || item
+                    .rules
+                    .iter()
+                    .flatten()
+                    .any(|rule| rule.profile_id == profile_id)
         })
     });
     Ok(groups)

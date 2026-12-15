@@ -6,6 +6,7 @@ mod scheduler;
 mod vision;
 
 use chrono::Utc;
+use scheduler::game_settings::GameSettings;
 use scheduler::{Group, Profile, RunMode, Scheduler, Snapshot};
 use std::{
     path::PathBuf,
@@ -31,6 +32,38 @@ fn now() -> i64 {
 #[tauri::command]
 fn snapshot(engine: State<Engine>) -> Result<Snapshot, String> {
     engine.lock()?.snapshot()
+}
+
+#[tauri::command]
+fn game_settings(engine: State<Engine>) -> Result<Vec<GameSettings>, String> {
+    engine.lock()?.game_settings()
+}
+
+#[tauri::command]
+fn install_game(engine: State<Engine>, game_id: String, game_path: String) -> Result<(), String> {
+    engine.lock()?.install_game(&game_id, &game_path)
+}
+
+#[tauri::command]
+fn disable_game(engine: State<Engine>, game_id: String) -> Result<(), String> {
+    engine.lock()?.disable_game(&game_id)
+}
+
+#[tauri::command]
+fn save_game_path(
+    engine: State<Engine>,
+    game_id: String,
+    game_path: String,
+    confirmed_groups: Vec<String>,
+) -> Result<(), String> {
+    engine
+        .lock()?
+        .save_game_path(&game_id, &game_path, &confirmed_groups)
+}
+
+#[tauri::command]
+fn order_profiles(engine: State<Engine>, game_id: String, ids: Vec<String>) -> Result<(), String> {
+    engine.lock()?.order_profiles(&game_id, &ids)
 }
 
 #[tauri::command]
@@ -128,6 +161,11 @@ fn main() {
     builder
         .invoke_handler(tauri::generate_handler![
             snapshot,
+            game_settings,
+            install_game,
+            disable_game,
+            save_game_path,
+            order_profiles,
             plugin_catalog,
             save_profile,
             delete_profile,

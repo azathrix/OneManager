@@ -1,54 +1,74 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { ChevronDown, History, Timer } from '@lucide/vue'
-import { game, isActive, taskSummary, runLabel, statusLabel, type Plugin, type Run } from './model'
+import { computed, ref } from 'vue'
+import { ChevronRight, History, Check, TriangleAlert, CircleSlash, Clock3 } from '@lucide/vue'
+import { attemptIndex, game, isActive, stepRows, taskSummary, runLabel, statusLabel, type Attempt, type Plugin, type Run } from './model'
 import RunPlan from './RunPlan.vue'
 import GameIcon from './GameIcon.vue'
 
-const props = defineProps<{ runs: Run[]; plugins: Plugin[]; busy: boolean; target?: string }>()
-const emit = defineEmits<{ cancel: [id: string] }>()
+const props = defineProps<{ runs: Run[]; plugins: Plugin[]; busy: boolean }>()
+const emit = defineEmits<{ cancel: [id: string]; locate: [gameId: string, profileId?: string] }>()
 const opened = ref<string>()
-let revealed = false
-function triggerLabel(trigger: Run['trigger']) {
-  return trigger === 'manual' ? '手动真实运行' : '定时真实运行'
+const filters = ['全部', '异常', '已取消']
+const filter = ref(0)
+const visible = computed(() => props.runs.filter(r => {
+  if (filter.value === 1) return r.status === 'failed' || r.status === 'interrupted'
+  return filter.value === 0 || r.status === 'cancelled'
+}))
+function gameIds(run: Run) {
+  return [...new Set(run.group.items.map(i => i.gameId))]
 }
-function taskName(run: Run, gameId: string) {
-  const item = run.group.items.find(item => item.gameId === gameId)
-  return [item?.profileName, taskSummary(props.plugins, item)].filter(Boolean).join(' · ')
+function snapshot(run: Run, attempt: Attempt) {
+  return run.group.items[attemptIndex(run, attempt)]
 }
-watch(() => props.target, id => { opened.value = id ?? props.runs[0]?.id }, { immediate: true })
-watch(() => props.runs, (runs, before) => {
-  if (!before.length || (opened.value && !runs.some(r => r.id === opened.value))) {
-    opened.value = runs[0]?.id
-  }
-})
-function revealTarget(element: unknown, id: string) {
-  if (!revealed && id === props.target && element instanceof HTMLElement) {
-    revealed = true
-    element.scrollIntoView({ block: 'nearest' })
-  }
+function taskName(run: Run, attempt: Attempt) {
+  const item = snapshot(run,attempt)
+  return [item?.profileName, !attempt.steps?.length && taskSummary(props.plugins, item)].filter(Boolean).join(' · ')
+}
+function duration(run: Run) {
+  if (run.finishedAt == null) return '—'
+  const seconds = Math.max(0, Math.floor((run.finishedAt - run.createdAt) / 1000))
+  if (!seconds) return '不足 1 秒'
+  return (seconds >= 60 ? Math.floor(seconds / 60) + ' 分 ' : '') + seconds % 60 + ' 秒'
+}
+function startTime(ms: number) {
+  const day = new Date(ms)
+  const date = new Date().toDateString() === day.toDateString() ? '今天' : day.toLocaleDateString('zh-CN')
+  return date + ' ' + format(ms).slice(0,5)
 }
 function format(ms: number) {
   return new Date(ms).toLocaleTimeString('zh-CN', { hour12: false })
 }
 </script>
 <template>
-  <header class="top"><h1>运行记录</h1><small>最近 30 条已结束的记录</small></header>
-  <div v-if="!runs.length" class="empty">
-    <History :size="38"/><h2>暂无运行记录</h2><p>启动任务组后，可以在这里查看每一次尝试。</p>
-  </div>
-  <section v-for="r in runs" :key="r.id" :ref="el => revealTarget(el, r.id)">
-    <button class="summary" :aria-expanded="opened === r.id" @click="opened = opened === r.id ? undefined : r.id">
-      <Timer :size="20"/>
-      <div class="truncate">{{ r.group.name }}
-        <small>{{ new Date(r.createdAt).toLocaleDateString('zh-CN') }} {{ format(r.createdAt) }} · {{ triggerLabel(r.trigger) }}</small>
-      </div>
-      <span class="push" :class="r.status">{{ runLabel(r) }}</span>
-      <ChevronDown :class="{ flip: opened === r.id }"/>
-    </button>
+  <header class="top">
+    <h2>运行报告</h2>
+    <div class="flex filters">
+      <button v-for="(label, i) in filters" :key="label" :aria-pressed="filter === i" @click="filter = i">{{ label }}</button>
+    </div>
+  </header>
+  <div class="report">
+    <div class="columns header"><span>调度表</span><span>开始时间</span><span>触发方式</span><span>用时</span><span>结果</span></div>
+    <div v-if="!visible.length" class="no-results flex">
+      <History :size="26"/>{{ runs.length ? '没有符合筛选条件的记录' : '暂无运行报告，首次调度后可在这里查看结果。' }}
+    </div>
+    <section v-for="r in visible" :key="r.id">
+      <button class="columns summary" :aria-expanded="opened === r.id" @click="opened = opened === r.id ? undefined : r.id">
+        <span class="flex name">
+          <GameIcon v-for="id in gameIds(r).slice(0,3)" :id="id" :key="id"/>
+          <b class="truncate">{{ r.group.name }}</b>
+        </span>
+        <span :title="new Date(r.createdAt).toLocaleString('zh-CN')">{{ startTime(r.createdAt) }}</span>
+        <span>{{ r.trigger === 'manual' ? '手动' : '定时' }}</span>
+        <span>{{ duration(r) }}</span>
+        <span data-testid="run-status" class="result flex" :class="r.status">
+          <component :is="r.status === 'success' ? Check : isActive(r) ? Clock3 : r.status === 'cancelled' ? CircleSlash : TriangleAlert" :size="13"/>
+          {{ r.status === 'success' ? '已完成' : runLabel(r) }}
+        </span>
+        <ChevronRight :class="{ flip: opened === r.id }"/>
+      </button>
     <div v-if="opened === r.id" class="details">
       <div class="flex meta">
-        {{ r.group.items.length }} 款游戏 · 每款最多重试 {{ r.group.retries }} 次
+        {{ r.trigger === 'manual' ? '手动真实运行' : '定时真实运行' }} · {{ gameIds(r).length }} 款游戏 · {{ r.group.items.length }} 张任务表 · 每款最多重试 {{ r.group.retries }} 次
         <button v-if="isActive(r)" class="push failed" :disabled="busy" @click="emit('cancel',r.id)">
           取消运行
         </button>
@@ -61,27 +81,71 @@ function format(ms: number) {
           <small>{{ format(attempt.startedAt) }}</small>
           <GameIcon :id="attempt.gameId"/>
           <div>{{ game(attempt.gameId).title }}
-            <small class="task-name">{{ taskName(r, attempt.gameId) }}</small>
+            <small class="task-name">{{ taskName(r,attempt) }}</small>
           </div>
           <span class="push">{{ attempt.number > 1 ? '重试 ' + (attempt.number-1) : '首次执行' }}</span>
           <span :class="attempt.status">{{ statusLabel(attempt.status) }}</span>
         </div>
-        <p v-if="attempt.message" class="attempt-message" data-testid="attempt-message">{{ attempt.message }}</p>
+        <template v-if="attempt.steps?.length && snapshot(r,attempt)">
+          <ol class="step-list">
+            <li v-for="row in stepRows(plugins, snapshot(r,attempt),attempt)" :key="row.id" data-testid="report-step">
+              <div class="flex"><b>{{ row.name }}</b>
+                <span v-if="row.result" :class="row.result.status">{{ statusLabel(row.result.status) }}</span>
+                <span v-else class="muted">{{ attempt.status === 'running' ? '等待中' : '未执行' }}</span>
+              </div>
+              <p v-if="row.result?.message">{{ row.result.message }}</p>
+            </li>
+          </ol>
+          <details v-if="attempt.message"><summary>原始记录</summary>
+            <p class="attempt-message" data-testid="attempt-message">{{ attempt.message }}</p>
+          </details>
+        </template>
+        <p v-else-if="attempt.message" class="attempt-message" data-testid="attempt-message">{{ attempt.message }}</p>
+        <div v-if="['failed','interrupted'].includes(attempt.status)" class="fix flex">
+          <button v-if="snapshot(r,attempt)?.profileId" :disabled="busy"
+            @click="emit('locate',attempt.gameId,snapshot(r,attempt).profileId)">查看任务表</button>
+          <button :disabled="busy" @click="emit('locate',attempt.gameId)">游戏设置</button>
+        </div>
       </div>
+      <template v-for="(item,i) in r.group.items" :key="i">
+        <p v-if="!r.attempts.some(a => attemptIndex(r,a) === i)" class="muted" data-testid="queue-result">
+          {{ game(item.gameId).title }} · {{ item.profileName }} · {{ isActive(r) ? '待执行' : '未执行' }}
+        </p>
+      </template>
     </div>
   </section>
+  </div>
 </template>
 <style scoped>
 summary { cursor: pointer; color: var(--accent); margin: 8px 0; }
-section { border: 1px solid var(--line); border-radius: 14px; background: var(--surface); margin-bottom: 12px; }
-.summary { width: 100%; padding: 18px 20px; gap: 16px; text-align: left; font-size: 16px; }
-.summary svg { color: var(--lavender); }
-.summary small { display: block; margin-top: 5px; }
-.summary span, .details { font-size: 13px; }
-.flip { transform: rotate(180deg); }
+.top { margin-top: 6px; }
+.filters { padding: 3px; gap: 2px; background: #f1f3f9; border-radius: 10px; }
+.filters button { padding: 6px 14px; font-size: 12px; border-radius: 8px; color: #485473; }
+.filters [aria-pressed=true] { color: var(--accent); font-weight: 600; background: white; box-shadow: var(--shadow); }
+.report { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; color: #405071; }
+.columns { display: grid; grid-template-columns: minmax(0,2.2fr) 1.6fr 1fr 1fr 108px 16px; gap: 10px; align-items: center; padding: 0 18px; }
+.header { background: #f7f8fc; height: 39px; font-size: 12px; color: var(--muted); }
+.no-results { justify-content: center; min-height: 136px; gap: 12px; color: var(--muted); }
+.summary { width: 100%; text-align: left; font-size: 13px; height: 59px; border-top: 1px solid var(--line); border-radius: 0; }
+.summary:hover, .summary[aria-expanded=true] { background: #f8f9ff; }
+.name { min-width: 0; color: #1e2a50; }
+.name b { margin-left: 11px; }
+.name .game-icon + .game-icon { margin-left: -9px; box-shadow: 0 0 0 2px white; }
+.result { width: fit-content; gap: 4px; border-radius: 7px; background: color-mix(in srgb,currentColor 9%,white); font-size: 12px; padding: 5px 8px; }
+.summary > svg { color: var(--muted); transition: transform .18s; }
+.flip { transform: rotate(90deg); }
+.details { font-size: 13px; animation: enter .18s ease-out; }
 .details { margin: 0 20px; padding: 14px 0; border-top: 1px solid var(--line); }
 .meta { color: var(--muted); margin-bottom: 8px; }
 .attempt { padding: 8px 0; }
+.step-list { margin: 10px 10px 0 46px; padding-left: 25px; }
+.step-list li { padding: 5px 0; }
+.step-list .flex, .fix { gap: 14px; }
+.step-list p { margin: 4px 0; white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
+.unknown { color: #a5610a; }
+.skipped { color: var(--muted); }
+.fix { margin: 8px 0 0 70px; color: var(--accent); }
+.fix button:hover { text-decoration: underline; }
 .attempt-heading { gap: 14px; }
 .attempt-heading > div { min-width: 0; }
 .attempt-heading > span { flex-shrink: 0; }

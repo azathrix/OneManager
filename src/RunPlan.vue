@@ -56,7 +56,7 @@ const entries = computed(() => props.items.map(item => {
 
 <template>
   <ol class="games">
-    <li v-for="entry in entries" :key="entry.id">
+    <li v-for="(entry, i) in entries" :key="entry.id + ':' + i">
       <b>{{ entry.title }} · {{ entry.profile }}</b>
       <dl v-if="entry.settings.length">
         <div v-for="setting in entry.settings" :key="setting.key">

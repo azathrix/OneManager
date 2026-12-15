@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { game } from './model'
+import { game, gameIconFor } from './model'
 defineProps<{ id: string }>()
 </script>
 
 <template>
   <span class="game-icon" :style="{ '--accent': game(id).color }" aria-hidden="true">
-    <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <img v-if="gameIconFor(id)" :src="gameIconFor(id)" alt="">
+    <svg v-else viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
       <g v-if="id === 'wuthering-waves'">
         <path d="M2 16h3l3-6 4 14L17 5l4 17 3-10 2 4h4"/>
         <path d="M4 21q12 12 24 0" stroke-width="1.3" opacity=".7"/>
@@ -35,4 +36,5 @@ defineProps<{ id: string }>()
   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 10%, transparent);
 }
 svg { width: 68%; }
+img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; aspect-ratio: 1; }
 </style>

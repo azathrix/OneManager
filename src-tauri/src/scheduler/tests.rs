@@ -40,6 +40,7 @@ fn live_group(id: &str, game_count: usize) -> Group {
                 profile_id: None,
                 profile_name: None,
                 overrides: Default::default(),
+                rules: None,
             })
             .collect(),
     }
@@ -115,6 +116,8 @@ fn validates_group_inputs() {
     assert!(invalid.validate().is_err());
     let mut invalid = valid.clone();
     invalid.items.clear();
+    assert!(invalid.validate().is_ok());
+    invalid.enabled = true;
     assert!(invalid.validate().is_err());
     let mut invalid = valid;
     invalid.items.push(invalid.items[0].clone());
@@ -339,6 +342,10 @@ fn reopening_interrupts_pending_records_and_keeps_attempt_results() {
         .finish(&mut scheduler, false, true, "临时失败");
     tick(&mut scheduler, now + 1).unwrap();
     let running = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    running.emit_step("probe", StepStatus::Running, "检查中");
+    running.emit_step("probe", StepStatus::Success, "检查完成");
+    running.emit_step("daily", StepStatus::Running, "进入日常");
+    assert!(tick(&mut scheduler, now + 2).unwrap());
     let reopened = now + 3_000;
     let mut scheduler =
         reopen_mock_scheduler(scheduler, &directory.path().join("test.db"), reopened);
@@ -360,6 +367,9 @@ fn reopening_interrupts_pending_records_and_keeps_attempt_results() {
     assert_eq!(first.attempts[0].status, AttemptStatus::Failed);
     assert_eq!(first.attempts[1].status, AttemptStatus::Interrupted);
     assert_eq!(first.attempts[1].finished_at, Some(reopened));
+    assert_eq!(first.attempts[1].steps[0].status, StepStatus::Success);
+    assert_eq!(first.attempts[1].steps[1].status, StepStatus::Interrupted);
+    assert!(first.attempts[1].steps[1].message.contains("进入日常"));
     assert!(!tick(&mut scheduler, reopened).unwrap());
     scheduler.run_group("first", reopened).unwrap();
 }
@@ -602,11 +612,21 @@ const LIVE_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 struct LiveCall {
     item: Item,
     cancel: Arc<AtomicBool>,
-    progress: Sender<String>,
+    progress: Sender<Progress>,
     complete: Sender<TaskResult>,
 }
 
 impl LiveCall {
+    fn emit_step(&self, id: &str, status: StepStatus, message: &str) {
+        self.progress
+            .send(Progress::Step {
+                id: id.into(),
+                status,
+                message: message.into(),
+            })
+            .unwrap();
+    }
+
     fn finish(self, scheduler: &mut Scheduler, success: bool, retryable: bool, message: &str) {
         self.complete
             .send(TaskResult {
@@ -689,6 +709,283 @@ fn profiled_group(scheduler: &mut Scheduler, id: &str, game_count: usize) -> Gro
     group
 }
 
+fn ruled_item(game_id: &str, rows: &[(&Profile, u8)]) -> Item {
+    Item {
+        game_id: game_id.into(),
+        task_id: None,
+        config: empty_config(),
+        profile_id: None,
+        profile_name: None,
+        overrides: Default::default(),
+        rules: Some(
+            rows.iter()
+                .map(|(profile, days)| ProfileRule {
+                    profile_id: profile.id.clone(),
+                    days: *days,
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn resolve_week(scheduler: &Scheduler, group: &Group) -> Vec<Group> {
+    WEEKDAYS
+        .map(|day| profiles::select_for_day(&scheduler.db, group.clone(), day).unwrap())
+        .into_iter()
+        .collect()
+}
+
+#[test]
+fn multi_profile_week_keeps_rule_order_and_skips_games_with_no_matching_table() {
+    let (directory, mut scheduler, calls) = mock_live_scheduler();
+    let daily = save_profile(&mut scheduler, "game-1", "日常", 1);
+    let weekly = save_profile(&mut scheduler, "game-1", "周常", 2);
+    let second = save_profile(&mut scheduler, "game-2", "第二款", 3);
+    let mut group = live_group("weekly", 0);
+    scheduler.save_group(group.clone()).unwrap();
+    assert!(scheduler
+        .run_group(&group.id, local_time(12, 12, 0))
+        .unwrap_err()
+        .contains("当天没有安排"));
+    group.enabled = true;
+    group.items = vec![
+        ruled_item("game-1", &[(&daily, 127), (&weekly, 32)]),
+        ruled_item("game-2", &[(&second, 32)]),
+        ruled_item("game-3", &[]),
+    ];
+    let week = resolve_week(&scheduler, &group);
+    for (index, result) in week.iter().enumerate() {
+        let ids = result
+            .items
+            .iter()
+            .filter_map(|item| item.profile_id.as_deref())
+            .collect::<Vec<_>>();
+        let expected = if index == 5 {
+            vec![daily.id.as_str(), weekly.id.as_str(), second.id.as_str()]
+        } else {
+            vec![daily.id.as_str()]
+        };
+        assert_eq!(ids, expected);
+        assert!(result
+            .items
+            .iter()
+            .all(|item| item.rules.is_none() && item.overrides.is_empty()));
+    }
+    let saturday = local_time(17, 13, 0);
+    let mut stale = week.clone();
+    stale[5].items.swap(0, 1);
+    assert!(scheduler.save_scheduled(group.clone(), &stale).is_err());
+    scheduler.save_scheduled(group.clone(), &week).unwrap();
+    // 新数据版本在继续增加任务表时不能回退。
+    save_profile(&mut scheduler, "game-2", "备用", 4);
+    let schema: u32 = scheduler
+        .db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(schema, 4);
+
+    let path = directory.path().join("test.db");
+    let mut scheduler = reopen_mock_scheduler(scheduler, &path, saturday);
+    assert_eq!(scheduler.group(&group.id).unwrap(), group);
+    assert!(tick(&mut scheduler, saturday).unwrap());
+    for (index, profile) in [&daily, &weekly, &second].into_iter().enumerate() {
+        let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+        assert_eq!(call.item.profile_id.as_ref(), Some(&profile.id));
+        assert!(calls.try_recv().is_err());
+        call.finish(&mut scheduler, true, false, "完成");
+        assert!(tick(&mut scheduler, saturday + index as i64 + 1).unwrap());
+    }
+    let run = scheduler.snapshot().unwrap().runs.remove(0);
+    assert_eq!(run.group, week[5]);
+    assert_eq!(run.local_day.as_deref(), Some("2031-05-17"));
+    assert_eq!(run.status, RunStatus::Success);
+    assert_eq!(
+        run.attempts
+            .iter()
+            .map(|a| a.item_index)
+            .collect::<Vec<_>>(),
+        vec![Some(0), Some(1), Some(2)]
+    );
+
+    group.items[0].rules.as_mut().unwrap()[0].days &= !32;
+    let week = resolve_week(&scheduler, &group);
+    assert_eq!(week[5].items[0].profile_id.as_ref(), Some(&weekly.id));
+    scheduler.save_scheduled(group, &week).unwrap();
+}
+
+#[test]
+fn legacy_rule_conversion_preserves_daily_default_and_replacement() {
+    let (_directory, mut scheduler, _calls) = mock_live_scheduler();
+    let daily = save_profile(&mut scheduler, "game-1", "日常", 1);
+    let weekly = save_profile(&mut scheduler, "game-1", "周常", 2);
+    let mut group = live_group("legacy-to-rules", 1);
+    select_profile(&mut group.items[0], &daily);
+    group.items[0]
+        .overrides
+        .insert("6".into(), weekly.id.clone());
+    let before = resolve_week(&scheduler, &group);
+    scheduler.save_group(group.clone()).unwrap();
+    group.items[0] = ruled_item("game-1", &[(&daily, 127 ^ 32), (&weekly, 32)]);
+    assert_eq!(resolve_week(&scheduler, &group), before);
+    scheduler.save_group(group).unwrap();
+}
+
+#[test]
+fn rule_references_validate_days_game_and_overlap_and_protect_profiles() {
+    let (_directory, mut scheduler, _calls) = mock_live_scheduler();
+    let mut daily = save_profile(&mut scheduler, "game-1", "日常", 1);
+    let other_game = save_profile(&mut scheduler, "game-2", "第二款", 2);
+    let mut group = live_group("rules", 0);
+    for rows in [
+        vec![(&daily, 0)],
+        vec![(&daily, 128)],
+        vec![(&daily, 3), (&daily, 2)],
+        vec![(&other_game, 1)],
+    ] {
+        group.items = vec![ruled_item("game-1", &rows)];
+        assert!(scheduler.save_group(group.clone()).is_err());
+    }
+    let mut missing = daily.clone();
+    missing.id = "missing".into();
+    group.items = vec![ruled_item("game-1", &[(&missing, 16)])];
+    assert!(scheduler.save_group(group.clone()).is_err());
+    group.items = vec![ruled_item("game-1", &[(&daily, 1), (&daily, 2)])];
+    select_profile(&mut group.items[0], &daily);
+    assert!(scheduler.save_group(group.clone()).is_err());
+    group.items = vec![ruled_item("game-1", &[(&daily, 1), (&daily, 2)])];
+    group.enabled = true;
+    let week = resolve_week(&scheduler, &group);
+    scheduler.save_scheduled(group.clone(), &week).unwrap();
+    assert!(scheduler
+        .delete_profile(&daily.id)
+        .unwrap_err()
+        .contains(&group.name));
+
+    let wednesday = local_time(14, 13, 0);
+    assert!(scheduler
+        .run_group(&group.id, wednesday)
+        .unwrap_err()
+        .contains("当天没有安排"));
+    assert!(!tick(&mut scheduler, wednesday).unwrap());
+    assert!(scheduler.snapshot().unwrap().runs.is_empty());
+
+    daily.name = "已改名称".into();
+    daily.config = json!({"value": 3});
+    assert!(scheduler
+        .save_profile(daily.clone(), &[])
+        .unwrap_err()
+        .contains(&group.name));
+    scheduler
+        .save_profile(daily, std::slice::from_ref(&group.id))
+        .unwrap();
+    assert_eq!(scheduler.group(&group.id).unwrap(), group);
+    assert!(scheduler
+        .enqueue_for_day(
+            &group.id,
+            local_time(12, 12, 0),
+            Some(&group),
+            Some(&week[0])
+        )
+        .is_err());
+}
+
+#[test]
+fn table_order_and_parameters_stay_fixed_and_retry_budget_is_shared_per_game() {
+    let (_directory, mut scheduler, calls) = mock_live_scheduler();
+    let daily = save_profile(&mut scheduler, "game-1", "日常", 1);
+    let mut weekly = save_profile(&mut scheduler, "game-1", "周常", 2);
+    let other = save_profile(&mut scheduler, "game-2", "第二款", 3);
+    let mut group = live_group("shared-retries", 0);
+    group.items = vec![
+        ruled_item("game-1", &[(&daily, 127), (&weekly, 32)]),
+        ruled_item("game-2", &[(&other, 32)]),
+    ];
+    scheduler.save_group(group.clone()).unwrap();
+    let saturday = local_time(17, 12, 0);
+    scheduler.run_group(&group.id, saturday).unwrap();
+    weekly.name = "改名后".into();
+    weekly.config = json!({"value": 4});
+    scheduler.save_profile(weekly.clone(), &[]).unwrap();
+    group.items[0].rules.as_mut().unwrap().reverse();
+    scheduler.save_group(group).unwrap();
+
+    assert!(tick(&mut scheduler, local_time(18, 0, 0)).unwrap());
+    for (index, (profile, value, success)) in [
+        (&daily, 1, false),
+        (&daily, 1, true),
+        (&weekly, 2, false),
+        (&other, 3, false),
+        (&other, 3, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+        assert_eq!(call.item.profile_id.as_ref(), Some(&profile.id));
+        assert_eq!(call.item.config["value"], value);
+        call.finish(&mut scheduler, success, !success, "模拟插件结果");
+        assert!(tick(&mut scheduler, local_time(18, 0, 0) + index as i64 + 1).unwrap());
+    }
+    assert!(calls.try_recv().is_err());
+    let run = scheduler.snapshot().unwrap().runs.remove(0);
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(run.local_day.as_deref(), Some("2031-05-17"));
+    assert_eq!(run.group.items[1].profile_name.as_deref(), Some("周常"));
+    assert_eq!(
+        run.attempts
+            .iter()
+            .map(|a| (a.item_index, a.number))
+            .collect::<Vec<_>>(),
+        vec![
+            (Some(0), 1),
+            (Some(0), 2),
+            (Some(1), 1),
+            (Some(2), 1),
+            (Some(2), 2),
+        ]
+    );
+}
+
+#[test]
+fn explicit_unknown_stops_its_game_and_cancellation_stops_later_games() {
+    let (_directory, mut scheduler, calls) = mock_live_scheduler();
+    let first = save_profile(&mut scheduler, "game-1", "第一张", 1);
+    let second = save_profile(&mut scheduler, "game-1", "第二张", 2);
+    let third = save_profile(&mut scheduler, "game-2", "第三张", 3);
+    let fourth = save_profile(&mut scheduler, "game-3", "第四张", 4);
+    let mut group = live_group("skip-on-unsafe", 0);
+    group.items = vec![
+        ruled_item("game-1", &[(&first, 127), (&second, 127)]),
+        ruled_item("game-2", &[(&third, 127)]),
+        ruled_item("game-3", &[(&fourth, 127)]),
+    ];
+    scheduler.save_group(group.clone()).unwrap();
+    let now = local_time(12, 12, 0);
+    scheduler.run_group(&group.id, now).unwrap();
+    assert!(tick(&mut scheduler, now).unwrap());
+    let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert_eq!(call.item.profile_id.as_ref(), Some(&first.id));
+    call.emit_step("claim", StepStatus::Running, "领取已达成奖励");
+    call.emit_step("claim", StepStatus::Unknown, "未收到回执");
+    call.finish(&mut scheduler, false, true, "回执结果未知");
+    assert!(tick(&mut scheduler, now + 1).unwrap());
+    let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert_eq!(call.item.profile_id.as_ref(), Some(&third.id));
+    let run = scheduler.snapshot().unwrap().runs.remove(0);
+    assert_eq!(run.attempts[0].message, "回执结果未知");
+    assert_eq!(run.attempts[0].retryable, Some(false));
+    assert_eq!(run.attempts[0].steps[0].status, StepStatus::Unknown);
+    assert_eq!(run.attempts[1].item_index, Some(2));
+    scheduler.cancel_run(&run.id, now + 2).unwrap();
+    assert!(call.cancel.load(Ordering::Acquire));
+    call.finish(&mut scheduler, true, false, "晚到回执");
+    assert!(!tick(&mut scheduler, now + 3).unwrap());
+    assert!(calls.try_recv().is_err());
+    let run = scheduler.snapshot().unwrap().runs.remove(0);
+    assert_eq!(run.status, RunStatus::Cancelled);
+    assert_eq!(run.attempts.len(), 2);
+}
+
 #[test]
 fn profiles_preserve_legacy_groups_and_runs_and_protect_the_upgraded_schema() {
     for version in [1_u32, 2] {
@@ -751,6 +1048,7 @@ fn profiles_preserve_legacy_groups_and_runs_and_protect_the_upgraded_schema() {
             assert_eq!(snapshot.runs[0].id, "original-run");
             assert_eq!(snapshot.runs[0].group, original_group);
             assert_eq!(snapshot.runs[0].attempts[0].message, "");
+            assert!(snapshot.runs[0].attempts[0].steps.is_empty());
             assert_eq!(
                 scheduler.save_group(original_group.clone()).unwrap(),
                 original_group
@@ -1116,7 +1414,11 @@ fn live_progress_and_retries_follow_plugin_results_using_the_run_snapshot() {
     let first = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
     assert_eq!(first.item.game_id, "game-1");
     assert_eq!(first.item.config, serde_json::json!({"value": 1}));
-    first.progress.send("正在执行真实任务".into()).unwrap();
+    first.emit_step("probe", StepStatus::Running, "检查中");
+    first
+        .progress
+        .send(Progress::Message("正在执行真实任务".into()))
+        .unwrap();
     let progressed = now + 10_000;
     assert!(tick(&mut scheduler, progressed).unwrap());
     let snapshot = scheduler.snapshot().unwrap();
@@ -1125,11 +1427,22 @@ fn live_progress_and_retries_follow_plugin_results_using_the_run_snapshot() {
     let attempt = &snapshot.runs[0].attempts[0];
     assert_eq!(attempt.status, AttemptStatus::Running);
     assert_eq!(attempt.message, "正在执行真实任务");
+    assert_eq!(
+        attempt.steps,
+        vec![StepProgress {
+            id: "probe".into(),
+            status: StepStatus::Running,
+            message: "正在执行真实任务".into(),
+        }]
+    );
 
+    first.emit_step("probe", StepStatus::Failed, "临时失败");
     first.finish(&mut scheduler, false, true, "临时失败");
     tick(&mut scheduler, progressed + 1).unwrap();
     let retry = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
     assert_eq!(retry.item.game_id, "game-1");
+    retry.emit_step("probe", StepStatus::Running, "检查中");
+    retry.emit_step("probe", StepStatus::Success, "检查成功");
     retry.finish(&mut scheduler, true, false, "完成");
     tick(&mut scheduler, progressed + 2).unwrap();
     let second = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
@@ -1147,8 +1460,10 @@ fn live_progress_and_retries_follow_plugin_results_using_the_run_snapshot() {
     assert_eq!(run.attempts.len(), 4);
     assert_eq!(run.attempts[0].message, "临时失败");
     assert_eq!(run.attempts[0].retryable, Some(true));
+    assert_eq!(run.attempts[0].steps[0].status, StepStatus::Failed);
     assert_eq!(run.attempts[1].number, 2);
     assert_eq!(run.attempts[1].status, AttemptStatus::Success);
+    assert_eq!(run.attempts[1].steps[0].status, StepStatus::Success);
     assert_eq!(run.attempts[2].message, "不可重试");
     assert_eq!(run.attempts[2].retryable, Some(false));
 }
@@ -1165,6 +1480,9 @@ fn cancelled_live_worker_blocks_the_queue_until_it_exits_and_cannot_overwrite_th
     scheduler.run_group("second", now).unwrap();
     tick(&mut scheduler, now).unwrap();
     let first = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    first.emit_step("probe", StepStatus::Running, "检查中");
+    first.emit_step("probe", StepStatus::Success, "检查完成");
+    first.emit_step("daily", StepStatus::Running, "进入日常");
     let first_id = scheduler.snapshot().unwrap().runs[1].id.clone();
     scheduler.cancel_run(&first_id, now + 1).unwrap();
     assert!(first.cancel.load(Ordering::Acquire));
@@ -1175,6 +1493,7 @@ fn cancelled_live_worker_blocks_the_queue_until_it_exits_and_cannot_overwrite_th
         RunStatus::Queued
     );
 
+    first.emit_step("daily", StepStatus::Success, "迟到的步骤结果");
     first.finish(&mut scheduler, true, false, "迟到的成功结果");
     tick(&mut scheduler, later + 1).unwrap();
     let second = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
@@ -1188,6 +1507,9 @@ fn cancelled_live_worker_blocks_the_queue_until_it_exits_and_cannot_overwrite_th
     assert_eq!(cancelled.attempts.len(), 1);
     assert_eq!(cancelled.attempts[0].status, AttemptStatus::Cancelled);
     assert_eq!(cancelled.attempts[0].message, "真实任务已取消。");
+    assert_eq!(cancelled.attempts[0].steps[0].status, StepStatus::Success);
+    assert_eq!(cancelled.attempts[0].steps[1].status, StepStatus::Cancelled);
+    assert!(cancelled.attempts[0].steps[1].message.contains("进入日常"));
 }
 
 #[test]
@@ -1241,6 +1563,17 @@ fn completed_live_result_survives_failed_update_without_replaying_the_plugin() {
     assert!(tick(&mut scheduler, now).unwrap());
     let first = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
     assert_eq!(first.item.game_id, "game-1");
+    first.emit_step("first", StepStatus::Running, "检查中");
+    for index in 0..130 {
+        first
+            .progress
+            .send(Progress::Message(format!("正在检查 {index}")))
+            .unwrap();
+    }
+    first.emit_step("first", StepStatus::Success, "检查完成");
+    first.emit_step("second", StepStatus::Running, "日常开始");
+    first.emit_step("second", StepStatus::Skipped, "插件明确确认无需执行");
+    first.emit_step("never-started", StepStatus::Success, "未曾上报开始");
     first.finish(&mut scheduler, true, false, "第一项完成");
 
     scheduler
@@ -1275,6 +1608,17 @@ fn completed_live_result_survives_failed_update_without_replaying_the_plugin() {
     assert_eq!(run.attempts.len(), 2);
     assert_eq!(run.attempts[0].status, AttemptStatus::Success);
     assert_eq!(run.attempts[0].message, "第一项完成");
+    assert_eq!(
+        run.attempts[0]
+            .steps
+            .iter()
+            .map(|step| (step.id.as_str(), step.status))
+            .collect::<Vec<_>>(),
+        vec![
+            ("first", StepStatus::Success),
+            ("second", StepStatus::Skipped),
+        ]
+    );
     assert_eq!(run.attempts[1].status, AttemptStatus::Success);
     assert_eq!(run.attempts[1].message, "第二项完成");
     assert!(calls.try_recv().is_err());

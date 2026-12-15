@@ -105,7 +105,7 @@ impl Control for Session<'_> {
         self.0.wait(ms)
     }
     fn progress(&self, msg: &str) {
-        let _ = self.0.messages.send(msg.to_owned());
+        self.0.progress(msg);
     }
     fn key(&self, key: u16) -> Result<(), String> {
         let hwnd = self.target()?;

@@ -1,7 +1,7 @@
 import { ref, shallowRef, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { Group, Plugin, Profile, Snapshot } from './model'
+import type { GameSettings, Group, Plugin, Profile, Snapshot } from './model'
 
 export function useScheduler() {
   const data = shallowRef<Snapshot>({ groups: [], runs: [], profiles: [] })
@@ -10,14 +10,18 @@ export function useScheduler() {
   const error = ref('')
   const clockError = ref('')
   const plugins = shallowRef<Plugin[]>([])
+  const settings = shallowRef<GameSettings[]>([])
   const pluginsLoading = ref(false)
   const pluginsError = ref('')
   let revision = 0
   async function refresh() {
     const request = ++revision
     try {
-      const snapshot = await invoke<Snapshot>('snapshot')
+      const [snapshot, games] = await Promise.all([
+        invoke<Snapshot>('snapshot'), invoke<GameSettings[]>('game_settings'),
+      ])
       if (request === revision) {
+        settings.value = games
         data.value = snapshot
         ready.value = true
       }
@@ -59,7 +63,12 @@ export function useScheduler() {
   })
   onUnmounted(() => handlers.forEach(fn => fn()))
   return {
-    data, ready, busy, error, clockError,
+    data, ready, busy, error, clockError, settings,
+    installGame: async (gameId: string, gamePath: string) => Boolean(await change('install_game', { gameId, gamePath })),
+    disableGame: async (gameId: string) => Boolean(await change('disable_game', { gameId })),
+    savePath: async (gameId: string, gamePath: string, confirmedGroups: string[]) =>
+      Boolean(await change('save_game_path', { gameId, gamePath, confirmedGroups })),
+    orderProfiles: async (gameId: string, ids: string[]) => Boolean(await change('order_profiles', { gameId, ids })),
     plugins, pluginsLoading, pluginsError, refreshPlugins,
     save: (group: Group, confirmedWeek?: Group[]) => change<Group>('save_group', { group, confirmedWeek }),
     remove: (id: string) => change('delete_group', { id }),

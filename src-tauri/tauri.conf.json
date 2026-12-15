@@ -28,6 +28,6 @@
   },
   "bundle": {
     "active": false,
-    "icon": ["icons/icon.ico"]
+    "icon": ["icons/maid.ico", "icons/maid.png"]
   }
 }

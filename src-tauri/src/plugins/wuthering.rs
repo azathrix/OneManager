@@ -10,7 +10,7 @@ mod fixtures;
 use super::{fail, Plugin, Task};
 use crate::{
     game_window::{find, GameWindow},
-    scheduler::TaskResult,
+    scheduler::{Progress, StepStatus, TaskResult},
     vision::{read_window, Line, TextRegion},
 };
 use control::{Control, Session};
@@ -188,7 +188,7 @@ fn validate_manifest(tasks: &[Task]) -> Result<(), String> {
     Ok(())
 }
 
-fn parse(value: &Value) -> Result<(String, Vec<Check>), String> {
+fn parse(value: &Value) -> Result<(String, Vec<(String, Check)>), String> {
     let settings: Settings = serde_json::from_value(value.clone())
         .map_err(|_| "鸣潮任务表参数无效，请在插件页重新保存".to_owned())?;
     if settings.game_path.chars().any(char::is_control) || settings.game_path.len() > 1024 {
@@ -199,18 +199,17 @@ fn parse(value: &Value) -> Result<(String, Vec<Check>), String> {
     }
     let mut ids = std::collections::HashSet::new();
     let mut checks = Vec::with_capacity(settings.tasks.len());
-    for (index, step) in settings.tasks.into_iter().enumerate() {
+    for (index, step) in settings.tasks.iter().enumerate() {
         if step.id.trim().is_empty()
             || step.id.len() > 128
             || step.id.chars().any(char::is_control)
-            || !ids.insert(step.id)
+            || !ids.insert(step.id.as_str())
         {
             return Err("任务行标识无效或重复".into());
         }
-        checks.push(
-            Check::parse(&step.task_id, &step.params)
-                .map_err(|e| format!("第 {} 项任务，{e}", index + 1))?,
-        );
+        let check = Check::parse(&step.task_id, &step.params)
+            .map_err(|e| format!("第 {} 项任务，{e}", index + 1))?;
+        checks.push((step.id.clone(), check));
     }
     Ok((settings.game_path, checks))
 }
@@ -330,9 +329,21 @@ fn same(a: Point, b: Point) -> bool {
 
 struct Job {
     cancelled: Arc<AtomicBool>,
-    messages: Sender<String>,
+    messages: Sender<Progress>,
 }
 impl Job {
+    fn progress(&self, message: &str) {
+        let _ = self.messages.send(Progress::Message(message.to_owned()));
+    }
+
+    fn step_progress(&self, id: &str, status: StepStatus, message: &str) {
+        let _ = self.messages.send(Progress::Step {
+            id: id.to_owned(),
+            status,
+            message: message.to_owned(),
+        });
+    }
+
     fn check(&self) -> Result<(), String> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("任务已取消".into());
@@ -501,7 +512,7 @@ fn world(lines: &[Line]) -> bool {
         })
 }
 
-fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<String>) -> TaskResult {
+fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<Progress>) -> TaskResult {
     let job = Job {
         cancelled: cancel,
         messages: progress,
@@ -510,15 +521,13 @@ fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<String>) -> Task
     let mut execute = || -> Result<String, String> {
         let (path, checks) = parse(value)?;
         job.check()?;
-        let _ = job
-            .messages
-            .send("正在核对游戏安装、签名和后台窗口…".into());
+        job.progress("正在核对游戏安装、签名和后台窗口…");
         let w = find(&path)?;
         let mut results = Vec::new();
-        for (index, check) in checks.iter().enumerate() {
+        for (index, (id, check)) in checks.iter().enumerate() {
             job.check()?;
             let title = format!("{}/{} {}", index + 1, checks.len(), check.name());
-            let _ = job.messages.send(title.clone());
+            job.step_progress(id, StepStatus::Running, &title);
             // The scheduler retries the entire table. Only a failed initial screen
             // probe can be repeated without repeating an earlier side effect.
             retryable = index == 0
@@ -535,6 +544,14 @@ fn run(value: &Value, cancel: Arc<AtomicBool>, progress: Sender<String>) -> Task
             };
             let failed = result.is_err();
             let text = result.unwrap_or_else(|error| format!("失败，{error}"));
+            let status = if !failed {
+                StepStatus::Success
+            } else if job.check().is_err() {
+                StepStatus::Cancelled
+            } else {
+                StepStatus::Failed
+            };
+            job.step_progress(id, status, &text);
             results.push(format!("{title} · {text}"));
             if failed {
                 return Err(results.join("\n"));
@@ -569,14 +586,20 @@ mod tests {
         assert_eq!(
             tasks,
             [
-                Check::InspectDaily {
-                    sample_interval_ms: 400,
-                    minimum_score: 0
-                },
-                Check::InspectDaily {
-                    sample_interval_ms: 1500,
-                    minimum_score: 120
-                }
+                (
+                    "a".into(),
+                    Check::InspectDaily {
+                        sample_interval_ms: 400,
+                        minimum_score: 0
+                    }
+                ),
+                (
+                    "b".into(),
+                    Check::InspectDaily {
+                        sample_interval_ms: 1500,
+                        minimum_score: 120
+                    }
+                )
             ]
         );
         v["tasks"][1]["id"] = json!("a");

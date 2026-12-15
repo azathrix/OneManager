@@ -110,13 +110,34 @@ async function expectGameOrder(page, ids) {
   )).toEqual(ids);
 }
 
-async function createTable(page, name) {
+async function openGame(page) {
   await page.getByTestId('plugins-nav').click();
+  const card = page.getByTestId('plugin-wuthering-waves');
+  await expect(card).toHaveAccessibleName('进入 鸣潮');
+  await card.click();
+}
+
+async function createTable(page, name, path) {
+  await page.getByTestId('plugins-nav').click();
+  const card = page.getByTestId('plugin-wuthering-waves');
+  await expect(card).toHaveAccessibleName('安装插件 鸣潮');
+  await card.click();
+  await openGame(page);
+  await page.getByTestId('game-settings-tab').click();
+  if (path) {
+    await page.getByTestId('field-gamePath').fill(path);
+    await page.getByTestId('game-settings-save').click();
+    await expect(page.getByTestId('game-settings').getByText('游戏设置已保存')).toBeVisible();
+  }
+  await page.getByTestId('game-tasks-tab').click();
+  await expect(page.getByTestId('field-gamePath')).toBeHidden();
   await page.getByTestId('profile-new').click();
   await page.getByTestId('profile-name').fill(name);
   await expect.poll(() => page.getByTestId('task-type-to-add').locator('option').evaluateAll(options =>
     options.map(option => [option.value, option.closest('optgroup')?.label]),
   )).toEqual(wuthering.tasks.map(task => [task.id, task.category]));
+  await expect(page.getByTestId('task-row')).toHaveCount(0);
+  await addTask(page, 'probe-window');
   await expect(page.getByTestId('task-row')).toHaveCount(1);
   await expect(page.getByTestId('task-row')).toHaveAttribute('data-task-type', 'probe-window');
 }
@@ -129,7 +150,31 @@ async function addTask(page, type) {
 async function saveTable(page, name) {
   await page.getByTestId('profile-save').click();
   await expect(page.getByTestId('profile-option').filter({ hasText: name })).toHaveAttribute('aria-current', 'true');
-  await expect(page.getByTestId('create-live')).toBeEnabled();
+  await expect(page.getByTestId('profile-save')).toBeDisabled();
+}
+
+async function newSchedule(page, table, name = '鸣潮任务') {
+  await page.getByTestId('groups-nav').click();
+  await page.getByTestId('new-schedule').click();
+  await expectGameOrder(page, []);
+  await expect(page.getByTestId('save-group')).toBeDisabled();
+  await page.getByTestId('group-name').fill(name);
+  await page.getByTestId('add-schedule-game').click();
+  await page.getByTestId('pick-wuthering-waves').click();
+  await expect(page.getByTestId('group-profile')).toHaveValue('');
+  await page.getByTestId('group-profile').selectOption({ label: table });
+}
+
+async function saved(page, name = '鸣潮任务') {
+  const tab = page.getByTestId('group-link').filter({ hasText: name });
+  await expect(tab).toHaveAttribute('aria-pressed', 'true');
+  await expect(tab).not.toContainText('未保存');
+  await expect(page.getByTestId('save-group')).toBeDisabled();
+}
+
+async function dashboard(page, name = '鸣潮任务') {
+  await page.getByTestId('dashboard-nav').click();
+  await expect(page.getByTestId('group-title')).toHaveText(name);
 }
 
 test('真实插件只在确认后执行，任务表独立保存并按星期切换', {
@@ -149,10 +194,16 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   const standard = '日常巡检';
   const weekend = '周六特别安排';
   const rows = page.getByTestId('task-row');
-  await createTable(page, standard);
-  await expect(page.getByTestId('field-requireDailyPage')).not.toBeChecked();
+  await expect(page.getByTestId('dashboard-nav')).toHaveAttribute('aria-current','page');
+  await capture('welcome');
+  await page.getByTestId('create-table-cta').click();
+  await expect(page.getByTestId('plugin-zenless-zone-zero')).toBeDisabled();
+  await expect(page.getByTestId('plugin-wuthering-waves')).toBeEnabled();
+  await capture('games');
   const invalidPath = join(data, 'invalid.exe');
-  await page.getByTestId('field-gamePath').fill(invalidPath);
+  await createTable(page, standard, invalidPath);
+  await expect(page.getByTestId('field-requireDailyPage')).not.toBeChecked();
+
   await saveTable(page, standard);
   await page.getByTestId('profile-copy').click();
   await page.getByTestId('profile-name').fill(weekend);
@@ -164,7 +215,7 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   await addTask(page, 'inspect-daily');
   await expect(page.getByTestId('field-minimumScore')).toHaveValue('0');
   await page.getByTestId('field-minimumScore').fill('75');
-  await rows.nth(2).getByTestId('task-move-up').click();
+  await rows.nth(2).getByTestId('task-grip').dragTo(rows.nth(1));
   await rows.nth(2).getByTestId('task-select').click();
   await expect(page.getByTestId('field-minimumScore')).toHaveValue('110');
   await expect(page.getByTestId('field-sampleIntervalMs')).toHaveValue('850');
@@ -186,24 +237,34 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
 
   await page.getByTestId('profile-option').filter({ hasText: standard }).click();
   await expect(rows).toHaveCount(1);
-  await page.getByTestId('create-live').click();
+  const nowDay = new Date().getDay() || 7;
+  await page.getByTestId('profile-grip').nth(1).dragTo(page.getByTestId('profile-option').first());
+  await expect(page.getByTestId('profile-option')).toHaveText([weekend,standard]);
+  await newSchedule(page, standard);
   await expect(page.getByTestId('retry-value')).toHaveValue('0');
   await expect(page.getByTestId('schedule-enabled')).not.toBeChecked();
-  const nowDay = new Date().getDay() || 7;
-  await page.getByTestId('override-6').selectOption({ label: weekend });
-  await page.getByTestId('group-profile').selectOption({ label: weekend });
-  await page.getByTestId('group-profile').selectOption({ label: standard });
-  await expect(page.getByTestId('override-6').locator('option:checked')).toHaveText(weekend);
-  await expect(page.getByTestId('override-7')).toHaveValue('');
+  await page.getByTestId('add-schedule-rule').click();
+  const rules = page.getByTestId('schedule-rule');
+  const dayButton = (i,day) => rules.nth(i).getByTestId('schedule-day-' + day);
+  await rules.nth(1).getByTestId('group-profile').selectOption({ label: weekend });
+  await dayButton(1,6).click();
+  await rules.nth(1).getByTestId('move-rule').dragTo(rules.first());
+  await expect(dayButton(0,6)).toHaveAttribute('aria-pressed','true');
+  await expect(dayButton(0,7)).toHaveAttribute('aria-pressed','false');
+  await rules.first().getByTestId('move-rule').press('ArrowDown');
+  await expect(page.getByTestId('group-profile').locator('option:checked')).toHaveText([standard, weekend]);
   await page.getByTestId('group-time').fill(new Date(Date.now() + 3600_000).toTimeString().slice(0, 5));
   await capture('live-editor');
+  await dayButton(0,6).click();
   await page.getByTestId('save-group').click();
-  await expect(page.getByTestId('group-title')).toHaveText('鸣潮任务');
+  await saved(page);
   for (let day = 1; day <= 7; day++) {
-    await expect(page.getByTestId('day-' + day)).toContainText(day === 6 ? weekend : standard);
+    await expect(dayButton(0,day)).toHaveAttribute('aria-pressed',String(day !== 6));
+    await expect(dayButton(1,day)).toHaveAttribute('aria-pressed',String(day === 6));
   }
   await capture('live-group');
-  await page.getByTestId('group-enabled').click();
+  await page.getByTestId('schedule-enabled').check();
+  await page.getByTestId('save-group').click();
   const schedule = page.getByRole('dialog', { name: '确认启用真实定时' });
   await expect(schedule).toContainText(weekend);
   await expect(schedule).toContainText(standard);
@@ -212,10 +273,14 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   await expect(schedule).toContainText(invalidPath);
   await expect(schedule.getByTestId('execution-risk')).toContainText('消耗游戏资源');
   await schedule.getByRole('button', { name: '返回' }).click();
-  await expect(page.getByTestId('group-enabled')).toHaveAttribute('aria-checked','false');
-  await page.getByTestId('group-enabled').click();
+  await expect(page.getByTestId('group-link')).toContainText('未保存');
+  await dashboard(page);
+  await expect(page.getByTestId('group-clock')).toHaveText('定时关闭');
+  await page.getByTestId('groups-nav').click();
+  await page.getByTestId('save-group').click();
   await page.getByTestId('confirm-schedule').click();
-  await expect(page.getByTestId('group-enabled')).toHaveAttribute('aria-checked','true');
+  await saved(page);
+  await expect(page.getByTestId('schedule-enabled')).toBeChecked();
 
   await page.getByTestId('plugins-nav').click();
   await page.getByTestId('profile-option').filter({ hasText: weekend }).click();
@@ -225,7 +290,8 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   await page.getByTestId('profile-save').click();
   await page.getByTestId('profile-confirm').click();
   await expect(page.getByTestId('profile-confirm')).toHaveCount(0);
-  await page.getByTestId('groups-nav').click();
+  await dashboard(page);
+  await capture('dashboard');
   await page.getByTestId('run-group').click();
   await expect(page.getByTestId('run-status')).toHaveCount(0);
   const confirmation = page.getByRole('dialog', { name: '确认真实运行' });
@@ -238,27 +304,48 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   await capture('live-confirmation');
   await page.getByTestId('confirm-live').click();
   await expect(page.getByTestId('run-status')).toContainText('失败');
-  await expect(page.getByTestId('live-message')).toContainText('Wuthering Waves.exe');
-  await expect(page.getByTestId('queue-result')).toContainText('失败');
-  await page.getByTestId('group-enabled').click();
-  await expect(page.getByTestId('group-enabled')).toHaveAttribute('aria-checked','false');
-  await page.getByRole('button', { name: '编辑分组', exact: true }).click();
-  await page.getByTestId('override-' + nowDay).selectOption(nowDay === 6 ? '' : { label: weekend });
-  await page.getByTestId('save-group').click();
-  await expect(page.getByTestId('queue-result')).toHaveText('未执行');
-  await expect(page.getByTestId('live-message')).toContainText(actual);
   await page.getByTestId('run-status').click();
   await expect(page.getByTestId('attempt-message')).toContainText('Wuthering Waves.exe');
+  await expect(page.getByTestId('attempt-row')).toContainText('失败');
+  await page.getByTestId('groups-nav').click();
+  await page.getByTestId('schedule-enabled').uncheck();
+  await dayButton(0,nowDay).click();
+  await dayButton(1,nowDay).click();
+  if (nowDay === 6) {
+    await dayButton(0,7).click();
+    await dayButton(1,7).click();
+  }
+  await page.getByTestId('save-group').click();
+  await saved(page);
+  await expect(page.getByTestId('schedule-enabled')).not.toBeChecked();
+  await dashboard(page);
+  await page.getByTestId('run-group').click();
+  await expect(confirmation).toContainText(nowDay === 6 ? standard : weekend);
+  await expect(confirmation).not.toContainText(actual);
+  await confirmation.getByRole('button', { name: '返回' }).click();
+  await expect(page.getByTestId('attempt-row')).toContainText(actual);
+  await page.getByRole('button', {name:'已取消', exact:true}).click();
+  await expect(page.locator('.summary')).toHaveCount(0);
+  await page.getByRole('button', {name:'异常', exact:true}).click();
+  await expect(page.getByTestId('attempt-message')).toContainText('Wuthering Waves.exe');
   await capture('live-history');
+  await page.locator('.details').getByRole('button',{name:'游戏设置'}).click();
+  await expect(page.getByTestId('field-gamePath')).toBeVisible();
+  await expect(page.getByTestId('field-gamePath')).toHaveValue(invalidPath);
+  await dashboard(page);
+  await page.locator('.details').getByRole('button',{name:'查看任务表'}).click();
+  await expect(page.getByTestId('profile-name')).toHaveValue(actual);
   await app.stop();
 
   const { page: restarted } = await launchDesktop(t, data);
-  await restarted.getByTestId('plugins-nav').click();
+  await openGame(restarted);
+  await expect(restarted.getByTestId('profile-option')).toHaveText([weekend,standard]);
   await expect(restarted.getByTestId('profile-option')).toHaveCount(2);
   await restarted.getByTestId('profile-option').filter({ hasText: weekend }).click();
   await restarted.getByTestId('task-row').nth(1).getByTestId('task-select').click();
   await expect(restarted.getByTestId('field-minimumScore')).toHaveValue('120');
-  await restarted.getByTestId('history-nav').click();
+  await dashboard(restarted);
+  await restarted.getByTestId('run-status').click();
   await expect(restarted.getByTestId('attempt-row')).toContainText(actual);
 });
 
@@ -276,10 +363,11 @@ if (windowTasks.includes(windowAcceptanceTask)) {
       await addTask(page, windowAcceptanceTask);
     }
     await saveTable(page, '只读验收');
-    await page.getByTestId('create-live').click();
+    await newSchedule(page,'只读验收');
     await expect(page.getByTestId('schedule-enabled')).not.toBeChecked();
     await page.getByTestId('save-group').click();
-    await expect(page.getByTestId('group-title')).toHaveText('鸣潮任务');
+    await saved(page);
+    await dashboard(page);
     await page.getByTestId('run-group').click();
     await page.getByTestId('confirm-live').click();
     const status = page.getByTestId('run-status');
@@ -287,6 +375,7 @@ if (windowTasks.includes(windowAcceptanceTask)) {
     await expect(page.getByTestId('run-group')).toBeVisible({ timeout: 60000 });
     await status.click();
     await expect(page.getByTestId('attempt-row')).toHaveCount(1);
+    if (await page.getByText('原始记录').count()) await page.getByText('原始记录').click();
     const result = page.getByTestId('attempt-message');
     console.log('运行记录', await result.innerText());
     await expect(page.getByTestId('attempt-row')).toContainText('成功');
@@ -317,25 +406,25 @@ test('空白桌面引导配置插件，任务组和真实运行记录重启后�
     }
   };
 
-  await expect(page.getByTestId('plugin-catalog')).toBeVisible();
+  await expect(page.getByTestId('create-table-cta')).toBeVisible();
   await expect(page.getByTestId('group-link')).toHaveCount(0);
   await expect(page.getByTestId('profile-option')).toHaveCount(0);
   await page.getByTestId('groups-nav').click();
-  await expect(page.getByRole('heading', { name: '还没有任务组' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '还没有调度表' })).toBeVisible();
+  await page.getByTestId('dashboard-nav').click();
   await page.getByTestId('create-table-cta').click();
-  await expect(page.getByTestId('profile-new')).toBeVisible();
+  await expect(page.getByTestId('plugin-catalog')).toBeVisible();
   const table = '错误路径检查';
-  await createTable(page, table);
-  await page.getByTestId('field-gamePath').fill(join(dataDirectory, 'invalid.exe'));
+  await createTable(page, table, join(dataDirectory, 'invalid.exe'));
   await saveTable(page, table);
-  await page.getByTestId('create-live').click();
+  await newSchedule(page, table);
   await expect(page.getByTestId('group-time')).toHaveValue('06:00');
   await expect(page.getByTestId('retry-value')).toHaveValue('0');
   await expect(page.getByTestId('schedule-enabled')).not.toBeChecked();
   await page.getByTestId('save-group').click();
-  await expect(page.getByTestId('group-title')).toHaveText('鸣潮任务');
-  await expect(page.getByTestId('group-clock')).toContainText('06:00');
-  await expect(page.getByTestId('group-enabled')).toHaveAttribute('aria-checked', 'false');
+  await saved(page);
+  await expect(page.getByTestId('group-time')).toHaveValue('06:00');
+  await expect(page.getByTestId('schedule-enabled')).not.toBeChecked();
   await expectGameOrder(page, ['wuthering-waves']);
   await capture('groups');
   const cdp = await page.context().newCDPSession(page);
@@ -349,18 +438,18 @@ test('空白桌面引导配置插件，任务组和真实运行记录重启后�
   await cdp.detach();
   const groupName = '桌面测试组';
   const groupTime = new Date(Date.now() + 3_600_000).toTimeString().slice(0, 5);
-  await page.getByTestId('new-live-group').click();
-  const dialog = page.locator('dialog[open]');
-  await expect(dialog).toBeVisible();
-  await dialog.getByTestId('group-name').fill(groupName);
-  await dialog.getByTestId('group-time').fill(groupTime);
-  await dialog.getByTestId('retry-value').selectOption('1');
+  await newSchedule(page, table, groupName);
+  await page.getByTestId('group-time').fill(groupTime);
+  await page.getByTestId('retry-value').fill('1');
   await capture('editor');
-  await dialog.getByTestId('save-group').click();
-  await expect(dialog).toBeHidden();
-  await expect(page.getByTestId('group-title')).toHaveText(groupName);
+  await page.getByTestId('save-group').click();
+  await saved(page, groupName);
   await expectGameOrder(page, ['wuthering-waves']);
-  await expect(page.getByTestId('queue-task')).toContainText(table);
+  await expect(page.getByTestId('group-profile').locator('option:checked')).toHaveText(table);
+  await dashboard(page,groupName);
+  await page.getByTestId('dashboard-select').selectOption({label:'鸣潮任务'});
+  await expect(page.getByTestId('group-title')).toHaveText('鸣潮任务');
+  await page.getByTestId('dashboard-select').selectOption({label:groupName});
   await page.getByTestId('run-group').click();
   await page.getByRole('dialog', { name: '确认真实运行' }).getByRole('button', { name: '返回' }).click();
   await expect(page.getByTestId('run-status')).toHaveCount(0);
@@ -368,7 +457,7 @@ test('空白桌面引导配置插件，任务组和真实运行记录重启后�
   await page.getByTestId('confirm-live').click();
   await expect(page.getByTestId('run-status')).toContainText('失败', { timeout: 25_000 });
 
-  await page.getByTestId('history-nav').click();
+  await page.getByTestId('run-status').click();
   await expect(page.getByTestId('attempt-row')).toHaveText([/鸣潮.*首次执行.*失败/s]);
   await expect(page.getByTestId('attempt-message')).toContainText('Wuthering Waves.exe');
   await capture('history');
@@ -376,26 +465,148 @@ test('空白桌面引导配置插件，任务组和真实运行记录重启后�
   await first.stop();
   const restarted = await launchDesktop(t, dataDirectory);
   const reopened = restarted.page;
-  await reopened.getByTestId('history-nav').click();
+  await reopened.getByTestId('run-status').click();
   await expect(reopened.getByTestId('attempt-row')).toHaveText([/鸣潮.*首次执行.*失败/s]);
   await expect(reopened.getByTestId('attempt-message')).toContainText('Wuthering Waves.exe');
   await reopened.getByTestId('groups-nav').click();
   await reopened.getByTestId('group-link').filter({ hasText: groupName }).click();
-  await expect(reopened.getByTestId('group-title')).toHaveText(groupName);
-  await expect(reopened.getByTestId('group-clock')).toContainText(groupTime);
-  await expect(reopened.getByTestId('group-retries')).toContainText('1');
+  await saved(reopened,groupName);
+  await expect(reopened.getByTestId('group-time')).toHaveValue(groupTime);
+  await expect(reopened.getByTestId('retry-value')).toHaveValue('1');
   await expectGameOrder(reopened, ['wuthering-waves']);
-  await expect(reopened.getByTestId('queue-task')).toContainText(table);
-  await reopened.getByRole('button', { name: '编辑分组' }).click();
-  await reopened.getByRole('button', { name: '删除分组' }).click();
-  await reopened.getByRole('button', { name: '确认删除' }).click();
+  await expect(reopened.getByTestId('group-profile').locator('option:checked')).toHaveText(table);
+  await reopened.getByTestId('delete-schedule').click();
+  await reopened.getByTestId('confirm-delete-schedule').click();
   await expect(reopened.getByTestId('group-link')).toHaveCount(1);
-  await expect(reopened.getByTestId('group-title')).toHaveText('鸣潮任务');
-  await reopened.getByTestId('history-nav').click();
+  await saved(reopened);
+  await dashboard(reopened);
   await expect(reopened.getByTestId('attempt-row')).toHaveText([/鸣潮.*首次执行.*失败/s]);
 });
 
-test('多游戏任务组可按按钮和拖拽排序，并可取消运行和定位历史', {
+test('旧版定时组关闭草稿跨页保存时保留最新任务表名称与路径', {
+  skip: process.platform !== 'win32' && '需要 Windows WebView2',
+  timeout: 45_000,
+}, async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const local = join(root, '.local');
+  await mkdir(local, { recursive: true });
+  const data = await mkdtemp(join(local, 'desktop-legacy-'));
+  const first = await launchDesktop(t, data);
+  await createTable(first.page,'旧任务表',join(data,'invalid.exe'));
+  await saveTable(first.page,'旧任务表');
+  await first.stop();
+  // 在隔离库中按 0.3.5 格式建立启用定时的旧组，不等待实际触发。
+  const db = new DatabaseSync(join(data,'groups.sqlite3'));
+  const name = '旧版定时';
+  try {
+    const profile = JSON.parse(db.prepare('SELECT data FROM profiles').get().data);
+    const time = new Date(Date.now() + 3600_000).toTimeString().slice(0,5);
+    const group = { id:'old', mode:'live', time, name, enabled:true, retries:0, items:[{
+      gameId:profile.gameId, taskId:profile.taskId, profileName:profile.name, profileId:profile.id,
+      config:profile.config, outcome:'success',
+    }] };
+    db.prepare('INSERT INTO groups(id,enabled,start_time,data) VALUES(?,1,?,?)').run(group.id,time,JSON.stringify(group));
+  } finally {
+    db.close();
+  }
+  const {page} = await launchDesktop(t,data);
+  const id = key => page.getByTestId(key);
+  await id('groups-nav').click();
+  await expect(id('schedule-enabled')).toBeChecked();
+  await id('schedule-enabled').uncheck();
+  await openGame(page);
+  await id('profile-name').fill('已更名');
+  await id('profile-save').click();
+  await id('profile-confirm').click();
+  await expect(id('profile-option')).toHaveText('已更名');
+  await id('game-settings-tab').click();
+  const path = join(data,'new-invalid.exe');
+  await id('field-gamePath').fill(path);
+  await id('game-settings-save').click();
+  await id('profile-confirm').click();
+  await expect(page.getByTestId('game-settings').getByText('游戏设置已保存')).toBeVisible();
+  await id('groups-nav').click();
+  await expect(id('schedule-enabled')).not.toBeChecked();
+  await id('save-group').click();
+  await saved(page,name);
+  await dashboard(page,name);
+  await expect(id('group-clock')).toHaveText('定时关闭');
+  await id('run-group').click();
+  await expect(page.getByRole('dialog')).toContainText(path);
+  await expect(page.getByRole('dialog')).toContainText('已更名');
+  await expect(id('run-status')).toHaveCount(0);
+});
+
+test('预设只复制为草稿，停用保留数据，每天和周六可以组合执行', {
+  skip: process.platform !== 'win32' && '需要 Windows WebView2',
+  timeout: 45_000,
+}, async t => {
+  const local = join(root, '.local');
+  await mkdir(local, {recursive:true});
+  const data = await mkdtemp(join(local, 'desktop-presets-'));
+  const {page} = await launchDesktop(t, data);
+  const id = key => page.getByTestId(key);
+  await id('plugins-nav').click();
+  await id('game-view-icons').click();
+  await id('game-filter-installed').click();
+  await expect(id('plugin-wuthering-waves')).toHaveCount(0);
+  await id('game-filter-all').click();
+  await expect(id('plugin-wuthering-waves')).toHaveAccessibleName('安装插件 鸣潮');
+  await id('plugin-wuthering-waves').click();
+  await openGame(page);
+  await id('game-settings-tab').click();
+  await id('field-gamePath').fill(join(data,'invalid.exe'));
+  await id('game-settings-save').click();
+  await expect(page.getByTestId('game-settings').getByText('游戏设置已保存')).toBeVisible();
+  await id('game-tasks-tab').click();
+  await id('profile-presets').click();
+  await expect(id('preset-read-only')).toHaveAttribute('aria-pressed','true');
+  await id('preset-daily').click();
+  await id('preset-copy').click();
+  await expect(id('profile-option')).toHaveCount(0);
+  await expect(id('task-row').nth(1)).toHaveAttribute('data-task-type','claim-daily');
+  await saveTable(page,'日常');
+  await id('profile-presets').click();
+  await id('preset-weekly').click();
+  await expect(id('preset-copy')).toBeDisabled();
+  await id('preset-review').check();
+  await id('preset-copy').click();
+  await expect(id('task-row').last()).toHaveAttribute('data-task-type','weekly-garden');
+  await saveTable(page,'周常');
+  await expect(id('group-link')).toHaveCount(0);
+  await newSchedule(page,'日常');
+  await id('add-schedule-rule').click();
+  const second = id('schedule-rule').nth(1);
+  await second.getByTestId('group-profile').selectOption({ label:'日常' });
+  await second.getByTestId('schedule-day-6').click();
+  await expect(id('save-group')).toBeDisabled();
+  await second.getByTestId('group-profile').selectOption({label:'周常'});
+  await id('save-group').click();
+  await saved(page);
+  await id('schedule-enabled').check();
+  await id('save-group').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('.plan').filter({hasText:'周六'}).locator('.games > li > b')).toHaveText(['鸣潮 · 日常','鸣潮 · 周常']);
+  await expect(dialog.locator('.plan').filter({hasText:'周一'}).locator('.games > li > b')).toHaveText(['鸣潮 · 日常']);
+  await dialog.getByRole('button',{name:'返回'}).click();
+  await id('schedule-enabled').uncheck();
+  await id('plugins-nav').click();
+  await id('game-settings-tab').click();
+  await id('game-disable').click();
+  await id('profile-confirm').click();
+  await expect(id('plugin-wuthering-waves')).toHaveAccessibleName('安装插件 鸣潮');
+  await dashboard(page);
+  await id('run-group').click();
+  await expect(id('confirm-live')).toBeDisabled();
+  await dialog.getByRole('button',{ name:'返回' }).click();
+  await id('plugins-nav').click();
+  await id('plugin-wuthering-waves').click();
+  await openGame(page);
+  await expect(id('profile-option')).toHaveText(['日常','周常']);
+  await expect(id('run-status')).toHaveCount(0);
+});
+
+test('多游戏任务组可按键盘和拖拽排序，并可取消运行和定位历史', {
   skip: process.platform !== 'win32' && '需要 Windows WebView2',
   timeout: 45_000,
 }, async (t) => {
@@ -408,7 +619,8 @@ test('多游戏任务组可按按钮和拖拽排序，并可取消运行和定�
     gameId, name, protocol: 1, taskId: task.id, version: '0.3.1', description: '', defaultConfig: {}, tasks: [task],
   }));
   const profiles = catalog.map(plugin => ({
-    id: `profile-${plugin.gameId}`, name: `${plugin.name}检查`, gameId: plugin.gameId, taskId: task.id, config: {},
+    id: `profile-${plugin.gameId}`, name: `${plugin.name}检查`, gameId: plugin.gameId, taskId: task.id,
+    config: {tasks:[{id:'a',taskId:task.id,params:{}},{id:'b',taskId:task.id,params:{}}]},
   }));
   const items = profiles.map(profile => ({
     gameId: profile.gameId, profileId: profile.id, profileName: profile.name, taskId: profile.taskId, config: profile.config,
@@ -438,6 +650,9 @@ test('多游戏任务组可按按钮和拖拽排序，并可取消运行和定�
         case 'snapshot':
           value = snapshot;
           break;
+        case 'game_settings':
+          value = catalog.map(({gameId}) => ({gameId, gamePath: '', paths: [], profileOrder: []}));
+          break;
         case 'plugin_catalog':
           value = catalog;
           break;
@@ -451,7 +666,8 @@ test('多游戏任务组可按按钮和拖拽排序，并可取消运行和定�
           const createdAt = Date.now();
           snapshot.runs.unshift({
             id: `run-${snapshot.runs.length}`, group, mode: 'live', trigger: 'manual', status: 'running', createdAt, finishedAt: null,
-            attempts: [{ gameId: group.items[0].gameId, number: 1, status: 'running', startedAt: createdAt, finishedAt: null }],
+            attempts: [{ gameId: group.items[0].gameId, itemIndex: 0, number: 1, status: 'running', startedAt: createdAt, finishedAt: null,
+              steps:[{id:'a',status:'success',message:'检查完成'},{id:'b',status:'running',message:'进行中'}] }],
           });
           calls.push([command, args]);
           value = null;
@@ -462,6 +678,7 @@ test('多游戏任务组可按按钮和拖拽排序，并可取消运行和定�
           run.status = 'cancelled';
           run.finishedAt = Date.now();
           Object.assign(run.attempts[0], { status: 'cancelled', finishedAt: run.finishedAt });
+          run.attempts[0].steps[1].status = 'cancelled';
           calls.push([command, args]);
           value = null;
           break;
@@ -474,34 +691,53 @@ test('多游戏任务组可按按钮和拖拽排序，并可取消运行和定�
   }, { catalog, snapshot: { groups: [group, nextGroup], runs: [initialRun], profiles } });
   await page.reload({ waitUntil: 'domcontentloaded' });
 
-  await expect(page.getByTestId('group-title')).toHaveText(group.name);
+  await dashboard(page,group.name);
+  await page.getByTestId('groups-nav').click();
   await expectGameOrder(page, ['wuthering-waves', 'zenless-zone-zero']);
-  await page.getByTestId('game-row').nth(1).getByTestId('move-up').click();
+  await page.getByTestId('game-row').nth(1).getByTestId('move-game').press('ArrowUp');
   const sorted = ['zenless-zone-zero', 'wuthering-waves'];
   await expectGameOrder(page, sorted);
+  await page.getByTestId('save-group').click();
+  await saved(page, group.name);
+  await dashboard(page, group.name);
   await page.getByTestId('run-status').click();
   await expect(page.getByTestId('attempt-row')).toHaveText([/绝区零.*首次执行.*失败/s, /绝区零.*重试 1.*失败/s, /鸣潮.*成功/s]);
-  await page.getByTestId('groups-nav').click();
   await page.getByTestId('run-group').click();
   await page.getByTestId('confirm-live').click();
-  await expect(page.getByTestId('run-status')).toContainText('执行中');
+  const newest = page.getByTestId('run-status').first();
+  await expect(newest).toContainText('执行中');
+  await expect(page.getByTestId('live-message')).toContainText('检查窗口');
+  await expect(page.locator('progress')).toHaveAttribute('value','1');
+  await page.getByTestId('plugins-nav').click();
+  await expect(page.locator('.live')).toContainText('绝区零检查');
+  await page.locator('.live').click();
   await page.getByTestId('cancel-run').click();
-  await expect(page.getByTestId('run-status')).toContainText('取消');
+  await expect(newest).toContainText('取消');
+  await newest.click();
+  await expect(page.getByTestId('report-step')).toHaveText([/已成功.*检查完成/s,/已取消/s]);
+  await newest.click();
 
+  await page.getByTestId('groups-nav').click();
   await page.getByTestId('group-link').filter({ hasText: nextGroup.name }).click();
   const rows = page.getByTestId('game-row');
-  await rows.nth(0).locator('[draggable=true]').dragTo(rows.nth(1));
+  await rows.nth(0).getByTestId('move-game').dragTo(rows.nth(1));
   await expectGameOrder(page, sorted);
+  await page.getByTestId('save-group').click();
+  await saved(page,nextGroup.name);
+  await dashboard(page,nextGroup.name);
   await page.getByTestId('run-group').click();
   await page.getByTestId('confirm-live').click();
-  await expect(page.getByTestId('run-status')).toContainText('执行中');
+  await expect(newest).toContainText('执行中');
+  await page.getByTestId('groups-nav').click();
   await page.getByTestId('group-link').filter({ hasText: group.name }).click();
-  await page.getByTestId('run-status').click();
+  await page.getByTestId('dashboard-nav').click();
+  await page.getByTestId('run-status').nth(1).click();
   await expect(page.getByRole('button', { expanded: true })).toContainText(group.name);
   await expect(page.getByRole('button', { expanded: false }).filter({ hasText: nextGroup.name })).toBeVisible();
-  await page.getByTestId('group-link').filter({ hasText: nextGroup.name }).click();
   await page.getByTestId('cancel-run').click();
-  await expect(page.getByTestId('run-status')).toContainText('取消');
+  await expect(newest).toContainText('取消');
+  await page.getByRole('button', { name: '已取消', exact:true }).click();
+  await expect(page.getByTestId('run-status')).toHaveCount(2);
 
   const commands = await page.evaluate(() => window.testCommands);
   expect(commands.map(([command]) => command)).toEqual(['save_group', 'run_group', 'cancel_run', 'save_group', 'run_group', 'cancel_run']);
@@ -523,11 +759,9 @@ test('按本地时钟自动启动，并在同一分钟内保持唯一', {
   const { page } = await launchDesktop(t, data);
   const table = '定时路径检查';
   const invalidPath = join(data, 'invalid.exe');
-  await createTable(page, table);
-  await page.getByTestId('field-gamePath').fill(invalidPath);
+  await createTable(page, table, invalidPath);
   await saveTable(page, table);
-  await page.getByTestId('create-live').click();
-  await page.getByTestId('group-name').fill('定时验证');
+  await newSchedule(page,table,'定时验证');
   // 等待真实的本地分钟边界，全程不改动系统时间。
   const due = (Math.floor((Date.now() + 10_000) / 60_000) + 1) * 60_000;
   await page.getByTestId('group-time').fill(new Date(due).toTimeString().slice(0, 5));
@@ -537,15 +771,17 @@ test('按本地时钟自动启动，并在同一分钟内保持唯一', {
   await expect(confirmation).toContainText(table);
   await expect(confirmation).toContainText(invalidPath);
   await confirmation.getByTestId('confirm-schedule').click();
-  await expect(page.getByTestId('group-title')).toHaveText('定时验证');
-  await expect(page.getByTestId('group-enabled')).toHaveAttribute('aria-checked', 'true');
+  await saved(page,'定时验证');
+  await expect(page.getByTestId('schedule-enabled')).toBeChecked();
+  await dashboard(page,'定时验证');
   await expect(page.getByTestId('run-status')).toHaveCount(0);
   await expect(page.getByTestId('run-status')).toContainText('失败', { timeout: 75_000 });
   expect(Date.now()).toBeGreaterThanOrEqual(due);
-  await page.getByTestId('history-nav').click();
+  await page.getByTestId('run-status').click();
+  await expect(page.locator('.details')).toContainText('定时真实运行');
   await expect(page.getByTestId('attempt-row')).toHaveText([/鸣潮.*失败/s]);
   await expect(page.getByTestId('attempt-message')).toContainText('Wuthering Waves.exe');
-  const scheduledRuns = page.getByRole('button').filter({ hasText: '定时验证' }).filter({ hasText: '定时真实运行' });
+  const scheduledRuns = page.getByRole('button').filter({ hasText: '定时验证' }).filter({ hasText: '定时' }).filter({has:page.getByTestId('run-status')});
   await expect(scheduledRuns).toHaveCount(1);
   await delay(1_500);
   await expect(scheduledRuns).toHaveCount(1);
@@ -561,8 +797,7 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
   const app = await launchDesktop(t, data);
   const page = app.page;
   const name = '插件配置验证';
-  await createTable(page, name);
-  await page.getByTestId('field-gamePath').fill('invalid.exe');
+  await createTable(page, name, join(data,'invalid.exe'));
   const save = page.getByTestId('profile-save');
   const caption = { 'farm-echo': ['boss','测试首领'], 'nightmare-nest': ['nestNames','甲地，乙地'],
     'claim-mail': ['mailSubject','测试附件'], 'use-daily-echo-box': ['boxName','测试声骸箱'] };
@@ -615,15 +850,17 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
   await saveTable(page, name);
   await app.stop();
   const { page: reopened } = await launchDesktop(t, data);
-  await reopened.getByTestId('plugins-nav').click();
+  await openGame(reopened);
   await reopened.getByTestId('profile-option').filter({ hasText: name }).click();
   await expect(reopened.getByTestId('task-row')).toHaveCount(wuthering.tasks.length);
   await reopened.getByTestId('task-row').filter({ hasText: '领取日常奖励' }).getByTestId('task-select').click();
   await expect(reopened.getByTestId('field-claimGoals')).not.toBeChecked();
   await expect(reopened.getByTestId('field-claimMilestones')).toBeChecked();
-  await reopened.getByTestId('create-live').click();
+  await newSchedule(reopened,name);
   await expect(reopened.getByTestId('schedule-enabled')).not.toBeChecked();
   await reopened.getByTestId('save-group').click();
+  await saved(reopened);
+  await dashboard(reopened);
   await reopened.getByTestId('run-group').click();
   const plan = reopened.getByRole('dialog');
   await expect(plan.getByTestId('confirmed-task')).toHaveCount(wuthering.tasks.length);
@@ -645,9 +882,11 @@ if (process.env.ONEMANAGER_ACCEPT_DAILY === 'claim-daily') {
     await expect(page.getByTestId('field-claimGoals')).toBeChecked();
     await expect(page.getByTestId('field-claimMilestones')).toBeChecked();
     await saveTable(page, '每日领奖');
-    await page.getByTestId('create-live').click();
+    await newSchedule(page,'每日领奖');
     await expect(page.getByTestId('schedule-enabled')).not.toBeChecked();
     await page.getByTestId('save-group').click();
+    await saved(page);
+    await dashboard(page);
     await page.getByTestId('run-group').click();
     const plan = page.getByRole('dialog');
     await expect(plan.getByTestId('confirmed-task').locator('strong')).toHaveText(['检查后台画面','领取日常奖励']);
@@ -656,6 +895,7 @@ if (process.env.ONEMANAGER_ACCEPT_DAILY === 'claim-daily') {
     await expect(page.getByTestId('run-group')).toBeVisible({ timeout: 60000 });
     await page.getByTestId('run-status').click();
     await expect(page.getByTestId('attempt-row')).toHaveCount(1);
+    if (await page.getByText('原始记录').count()) await page.getByText('原始记录').click();
     const result = page.getByTestId('attempt-message');
     console.log(await result.innerText());
     await expect(page.getByTestId('attempt-row')).toContainText('成功');

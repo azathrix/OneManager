@@ -1,22 +1,30 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { Check, Copy, Plus, Puzzle, RotateCw, Trash2 } from '@lucide/vue'
-import GameIcon from './GameIcon.vue'
+import { BookOpen, Check, ChevronLeft, Copy, GripVertical, LayoutTemplate, Monitor, Plus, RotateCw, Trash2 } from '@lucide/vue'
+import { coverFor, game, profileItem, type GameSettings, type Group, type Plugin, type Profile } from './model'
 import RunPlan from './RunPlan.vue'
-import { profileItem, type Group, type Plugin, type Profile } from './model'
+import GameCatalog from './plugins/GameCatalog.vue'
 import WutheringSettings, { validWutheringConfig } from './plugins/WutheringSettings.vue'
+import { moveTo, useSortable } from './plugins/sortable'
+import { wutheringPresets } from './plugins/wutheringPresets'
 
 const props = defineProps<{
   plugins: Plugin[]
   profiles: Profile[]
   groups: Group[]
+  settings: GameSettings[]
   loading: boolean
   error: string
   disabled: boolean
+  activeRun?: boolean
+  installGame: (id: string, path: string) => Promise<boolean>
+  disableGame: (id: string) => Promise<boolean>
+  savePath: (id: string, path: string, confirmedGroups: string[]) => Promise<boolean>
+  orderProfiles: (id: string, ids: string[]) => Promise<boolean>
   saveProfile: (profile: Profile, confirmedGroups: string[]) => Promise<Profile | undefined>
   deleteProfile: (id: string) => Promise<boolean>
 }>()
-const emit = defineEmits<{ create: [profile: Profile]; refresh: [] }>()
+const emit = defineEmits<{ refresh: [] }>()
 
 const editors = new Map<string, {
   component: Component
@@ -26,52 +34,64 @@ const editors = new Map<string, {
 ])
 
 const gameId = ref('')
-const plugin = computed(() => props.plugins.find(entry => entry.gameId === gameId.value) ?? props.plugins[0])
-const editor = computed(() => plugin.value && editors.get(plugin.value.gameId))
-const profiles = computed(() => props.profiles.filter(profile => profile.gameId === plugin.value?.gameId))
+const selectedGame = computed(() => game(gameId.value))
+const cover = computed(() => coverFor(gameId.value))
+const installed = computed(() => props.settings.map(entry => entry.gameId))
+const available = computed(() => props.plugins.filter(entry => editors.has(entry.gameId)).map(entry => entry.gameId))
+const plugin = computed(() => props.plugins.find(entry => entry.gameId === gameId.value))
+const gameSettings = computed(() => props.settings.find(entry => entry.gameId === gameId.value))
+const gameGroups = computed(() => props.groups.filter(group => group.items.some(item => item.gameId === gameId.value)))
+const scheduledGameGroups = computed(() => gameGroups.value.filter(group => group.enabled))
+const detectedPath = computed(() => getDetectedPath(plugin.value))
+const editor = computed(() => editors.get(gameId.value))
+const profiles = computed(() => {
+  const entries = props.profiles.filter(profile => profile.gameId === gameId.value)
+  const positions = new Map(gameSettings.value?.profileOrder.map((id, index) => [id, index]))
+  return entries.sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity))
+})
+const onlyInstalled = ref(false)
+const icons = ref(false)
+const tab = ref<'tasks' | 'settings'>('tasks')
 const draft = ref<Profile>()
 const original = ref<Profile>()
-const activeDraft = computed(() => draft.value?.gameId === plugin.value?.gameId ? draft.value : undefined)
-const storedProfile = computed(() => profiles.value.find(profile => profile.id === activeDraft.value?.id))
+const editorKey = ref(0)
+const storedProfile = computed(() => profiles.value.find(profile => profile.id === draft.value?.id))
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(original.value))
+const path = ref('')
+const savedPath = computed(() => gameSettings.value?.gamePath ?? '')
+const pathDirty = computed(() => path.value !== savedPath.value)
+const pathValid = computed(() => new TextEncoder().encode(path.value.trim()).length <= 1024 && !/\p{Cc}/u.test(path.value))
 const busy = ref(false)
 const requestError = ref('')
-const operationError = computed(() => requestError.value && (props.error || requestError.value))
+const status = ref('')
+
+watch(savedPath, (value, previous) => {
+  if (path.value === previous) path.value = value
+})
 
 const nameError = computed(() => {
-  const profile = activeDraft.value
-  if (!profile) return ''
-  const name = profile.name.trim()
+  const name = draft.value?.name.trim() ?? ''
   if (Array.from(name).length > 24) return '任务表名称最多 24 个字符。'
-  if (profiles.value.some(entry => entry.id !== profile.id && entry.name === name)) return '已有同名任务表。'
+  if (profiles.value.some(entry => entry.id !== draft.value?.id && entry.name === name)) return '已有同名任务表。'
   return ''
 })
 const valid = computed(() => {
-  const profile = activeDraft.value
-  return Boolean(profile && profile.name.trim() && !nameError.value && plugin.value &&
+  const profile = draft.value
+  return Boolean(profile?.name.trim() && !nameError.value && plugin.value &&
     editor.value?.validate(profile.config, plugin.value))
 })
 const references = computed(() => {
   const id = storedProfile.value?.id
-  return id ? props.groups.filter(group => group.items.some(item => item.profileId === id ||
-    Object.values(item.overrides ?? {}).includes(id))) : []
+  if (!id) return []
+  return gameGroups.value.filter(group => group.items.some(item => item.gameId === gameId.value &&
+    (item.rules?.some(rule => rule.profileId === id) || item.profileId === id ||
+      Object.values(item.overrides ?? {}).includes(id))))
 })
 const scheduledReferences = computed(() => references.value.filter(group => group.enabled))
 
-function cloneProfile(profile: Profile): Profile {
-  return JSON.parse(JSON.stringify(profile))
-}
-
-function edit(profile?: Profile) {
-  original.value = profile && cloneProfile(profile)
-  draft.value = profile && cloneProfile(profile)
-  requestError.value = ''
-}
-
-watch(profiles, entries => {
-  if (!gameId.value && plugin.value) gameId.value = plugin.value.gameId
-  if (!draft.value && entries.length) edit(entries[0])
-}, { immediate: true })
+const {
+  source: draggedProfile, target: dropTarget, start: startDrag, over: dragOver, drop: dropProfile, finish: finishDrag,
+} = useSortable((source, target) => void reorderProfiles(source, target))
 
 const dialog = ref<HTMLDialogElement>()
 const pending = ref<{
@@ -82,126 +102,227 @@ const pending = ref<{
   profile?: Profile
   action: () => void | Promise<void>
 }>()
+const presetsOpen = ref(false)
+const presetId = ref(wutheringPresets[0].id)
+const presetReviewed = ref(false)
+const preset = computed(() => wutheringPresets.find(entry => entry.id === presetId.value) ?? wutheringPresets[0])
+const presetTasks = computed(() => preset.value.tasks.flatMap(id => plugin.value?.tasks.find(task => task.id === id) ?? []))
+
+function getDetectedPath(entry?: Plugin) {
+  return typeof entry?.defaultConfig.gamePath === 'string' ? entry.defaultConfig.gamePath : ''
+}
+
+function cloneProfile(profile: Profile): Profile {
+  return JSON.parse(JSON.stringify(profile))
+}
+
+function edit(profile?: Profile, keepSelection = false) {
+  original.value = profile?.id ? cloneProfile(profile) : undefined
+  draft.value = profile && cloneProfile(profile)
+  if (!keepSelection) editorKey.value++
+  requestError.value = ''
+  status.value = ''
+}
 
 async function ask(question: NonNullable<typeof pending.value>) {
   pending.value = question
   requestError.value = ''
   await nextTick()
-  dialog.value?.showModal()
+  if (!dialog.value?.open) dialog.value?.showModal()
 }
 
 function closeDialog() {
   dialog.value?.close()
   pending.value = undefined
+  presetsOpen.value = false
 }
 
-function leaveDraft(action: () => void) {
-  if (!dirty.value) {
+function leaveDraft(action: () => void, includePath = false) {
+  const changedPath = includePath && pathDirty.value
+  if (!dirty.value && !changedPath) {
     action()
     return
   }
+  const subject = dirty.value && changedPath ? '任务表和游戏设置' : changedPath ? '游戏设置' : '当前任务表'
   void ask({
     heading: '放弃未保存的更改？',
-    message: '当前任务表有未保存的更改。返回可继续编辑或保存。',
+    message: subject + '有未保存的更改。返回可继续编辑或保存。',
     label: '放弃更改',
     action: () => { closeDialog(); action() },
   })
 }
 
-function selectPlugin(entry: Plugin) {
-  if (entry.gameId === plugin.value?.gameId && (!draft.value || entry.gameId === draft.value.gameId)) return
+function openGame(id: string) {
+  gameId.value = id
+  tab.value = 'tasks'
+  path.value = savedPath.value
+  edit(profiles.value[0])
+}
+
+function closeGame() {
   leaveDraft(() => {
-    gameId.value = entry.gameId
-    edit(profiles.value[0])
+    gameId.value = ''
+    path.value = ''
+    edit()
+  }, true)
+}
+
+function switchTab(next: 'tasks' | 'settings') {
+  tab.value = next
+  requestError.value = ''
+  status.value = ''
+}
+
+function locate(game: string, profileId?: string) {
+  if (busy.value) return
+  if (!installed.value.includes(game)) {
+    if (gameId.value) closeGame()
+    onlyInstalled.value = false
+    return
+  }
+  const show = () => {
+    if (gameId.value !== game) openGame(game)
+    const target = profiles.value.find(p => p.id === profileId)
+    if (target) selectProfile(target)
+    switchTab(target ? 'tasks' : 'settings')
+  }
+  if (gameId.value !== game) leaveDraft(show, true)
+  else show()
+}
+defineExpose({ locate })
+
+async function perform(failure: string, action: () => Promise<boolean>) {
+  if (busy.value || props.disabled) return
+  busy.value = true
+  requestError.value = ''
+  status.value = ''
+  try {
+    if (!await action()) requestError.value = props.error || failure
+  } catch (error) {
+    requestError.value = error instanceof Error ? error.message : String(error || failure)
+  } finally {
+    busy.value = false
+  }
+}
+
+function installGame(id: string) {
+  void perform('安装插件失败，请重试。', async () => {
+    const entry = props.plugins.find(candidate => candidate.gameId === id)
+    if (!entry || !await props.installGame(id, getDetectedPath(entry))) return false
+    status.value = game(id).title + '插件已安装'
+    return true
   })
 }
 
 function selectProfile(profile: Profile) {
-  if (profile.id !== activeDraft.value?.id) leaveDraft(() => edit(profile))
+  if (profile.id !== draft.value?.id) leaveDraft(() => edit(profile))
 }
 
-function newProfile(entry: Plugin) {
-  leaveDraft(() => edit({
-    id: '', gameId: entry.gameId, name: '', taskId: entry.taskId, config: entry.defaultConfig,
-  }))
+function makeDraft(name: string, tasks: unknown[]) {
+  const entry = plugin.value
+  if (!entry) return
+  edit({
+    id: '', gameId: entry.gameId, name, taskId: entry.taskId,
+    config: { gamePath: savedPath.value, tasks },
+  })
+}
+
+function newProfile() {
+  leaveDraft(() => makeDraft('', []))
+}
+
+function availableName(name: string, startingIndex = 0) {
+  const names = new Set(profiles.value.map(entry => entry.name))
+  const characters = Array.from(name)
+  for (let index = startingIndex; ; index++) {
+    const suffix = index === 0 ? '' : index === 1 ? '（副本）' : `（副本 ${index}）`
+    const candidate = characters.slice(0, 24 - suffix.length).join('') + suffix
+    if (!names.has(candidate)) return candidate
+  }
 }
 
 function copyProfile() {
   const profile = storedProfile.value
   if (!profile || dirty.value) return
-  const names = new Set(profiles.value.map(entry => entry.name))
-  const characters = Array.from(profile.name)
-  let index = 1
-  let name: string
-  do {
-    const suffix = index === 1 ? '（副本）' : `（副本 ${index}）`
-    name = characters.slice(0, 24 - suffix.length).join('') + suffix
-    index++
-  } while (names.has(name))
-  edit({ ...profile, id: '', name })
-  original.value = undefined
+  edit({ ...profile, id: '', name: availableName(profile.name, 1) })
+}
+
+async function openPresets() {
+  requestError.value = ''
+  presetReviewed.value = false
+  presetsOpen.value = true
+  await nextTick()
+  if (!dialog.value?.open) dialog.value?.showModal()
+}
+
+function selectPreset(id: string) {
+  presetId.value = id
+  presetReviewed.value = false
+}
+
+function copyPreset() {
+  if (preset.value.review && !presetReviewed.value) return
+  if (presetTasks.value.length !== preset.value.tasks.length) return
+  const name = availableName(preset.value.name)
+  const tasks = presetTasks.value.map(task => ({ id: task.id, taskId: task.id, params: task.defaults }))
+  closeDialog()
+  leaveDraft(() => makeDraft(name, tasks))
 }
 
 function cancelEdit() {
   leaveDraft(() => edit(storedProfile.value ?? profiles.value[0]))
 }
 
-async function persist(profile: Profile, confirmedGroups: string[]) {
-  busy.value = true
-  requestError.value = ''
-  try {
-    const saved = await props.saveProfile(profile, confirmedGroups)
-    if (!saved) {
-      requestError.value = '保存任务表失败，请重试。'
-      return
-    }
-    edit(saved)
-    closeDialog()
-  } catch (error) {
-    requestError.value = error instanceof Error ? error.message : '保存任务表失败，请重试。'
-  } finally {
-    busy.value = false
-  }
-}
-
-function requestSave() {
-  if (!activeDraft.value || !valid.value || busy.value || props.disabled) return
-  const profile = cloneProfile(activeDraft.value)
-  profile.name = profile.name.trim()
-  if (!scheduledReferences.value.length) {
-    void persist(profile, [])
-    return
-  }
-  const names = scheduledReferences.value.map(group => `「${group.name}」`).join('、')
-  const ids = scheduledReferences.value.map(group => group.id)
-  void ask({
-    heading: '确认修改定时使用的任务表',
-    message: `${names}已启用每日真实定时。保存后，这些分组后续运行会使用新设置。`,
-    label: '确认并保存',
-    profile,
-    action: () => persist(profile, ids),
+async function reorderProfiles(source: string, target: string) {
+  const ids = profiles.value.map(profile => profile.id)
+  const order = moveTo(ids, ids.indexOf(source), ids.indexOf(target))
+  if (!order) return
+  await perform('保存任务表顺序失败，请重试。', async () => {
+    if (!await props.orderProfiles(gameId.value, order)) return false
+    status.value = '任务表顺序已保存'
+    return true
   })
 }
 
-async function remove(profile: Profile) {
-  if (references.value.length) {
-    requestError.value = '请先解除分组对这张任务表的引用。'
+function moveProfileByKey(event: KeyboardEvent, index: number) {
+  const backward = event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+  if (!backward && event.key !== 'ArrowRight' && event.key !== 'ArrowDown') return
+  event.preventDefault()
+  const target = profiles.value[index + (backward ? -1 : 1)]
+  if (target) void reorderProfiles(profiles.value[index].id, target.id)
+}
+
+function persist(profile: Profile, confirmedGroups: string[]) {
+  return perform('保存任务表失败，请重试。', async () => {
+    const saved = await props.saveProfile(profile, confirmedGroups)
+    if (!saved) return false
+    edit(saved, true)
+    status.value = '任务表已保存'
+    closeDialog()
+    return true
+  })
+}
+
+function formatGroups(groups: Group[]) {
+  return groups.map(group => `「${group.name}」`).join('、')
+}
+
+function requestSave() {
+  if (!draft.value || !valid.value || busy.value || props.disabled) return
+  const profile = cloneProfile(draft.value)
+  profile.name = profile.name.trim()
+  const groups = scheduledReferences.value
+  if (!groups.length) {
+    void persist(profile, [])
     return
   }
-  busy.value = true
-  requestError.value = ''
-  try {
-    if (!await props.deleteProfile(profile.id)) {
-      requestError.value = '删除任务表失败，请重试。'
-      return
-    }
-    edit(profiles.value.find(entry => entry.id !== profile.id))
-    closeDialog()
-  } catch (error) {
-    requestError.value = error instanceof Error ? error.message : '删除任务表失败，请重试。'
-  } finally {
-    busy.value = false
-  }
+  void ask({
+    heading: '确认修改定时使用的任务表',
+    message: `${formatGroups(groups)}已开启定时。后续运行会使用新任务表设置。`,
+    label: '确认并保存',
+    profile,
+    action: () => persist(profile, groups.map(group => group.id)),
+  })
 }
 
 function requestDelete() {
@@ -212,93 +333,220 @@ function requestDelete() {
     message: dirty.value ? '删除任务表时也会放弃当前未保存的更改。' : '删除后需要重新创建此任务表。',
     label: '确认删除',
     danger: true,
-    action: () => remove(profile),
+    action: () => perform('删除任务表失败，请重试。', async () => {
+      if (!await props.deleteProfile(profile.id)) return false
+      edit(profiles.value.find(entry => entry.id !== profile.id))
+      closeDialog()
+      status.value = '任务表已删除'
+      return true
+    }),
+  })
+}
+
+function persistPath(value: string, groups: string[]) {
+  return perform('保存游戏设置失败，请重试。', async () => {
+    if (!await props.savePath(gameId.value, value, groups)) return false
+    path.value = value
+    if (draft.value) draft.value.config.gamePath = value
+    if (original.value) original.value.config.gamePath = value
+    closeDialog()
+    status.value = '游戏设置已保存'
+    return true
+  })
+}
+
+function requestPathSave() {
+  if (!pathValid.value || busy.value || props.disabled) return
+  const value = path.value.trim()
+  const groups = scheduledGameGroups.value
+  const conflict = Boolean(gameSettings.value?.paths.length)
+  if (!groups.length && !conflict) {
+    void persistPath(value, [])
+    return
+  }
+  void ask({
+    heading: '确认保存游戏启动设置',
+    message: [
+      conflict ? '保存后会为此游戏的全部任务表统一客户端路径。' : '',
+      groups.length ? `${formatGroups(groups)}已开启定时。后续运行会使用新的客户端路径。` : '',
+    ].filter(Boolean).join(''),
+    label: '确认并保存',
+    action: () => persistPath(value, groups.map(group => group.id)),
+  })
+}
+
+function requestDisable() {
+  if (scheduledGameGroups.value.length || props.activeRun) return
+  void ask({
+    heading: `停用${selectedGame.value.title}插件？`,
+    message: [
+      gameGroups.value.length ? `${formatGroups(gameGroups.value)}包含此游戏，重新安装插件后才可继续使用。` : '',
+      '已保存的任务表会保留。',
+      dirty.value || pathDirty.value ? '停用会放弃未保存的更改。' : '',
+    ].join(''),
+    label: '确认停用',
+    danger: true,
+    action: () => perform('停用插件失败，请重试。', async () => {
+      if (!await props.disableGame(gameId.value)) return false
+      gameId.value = ''
+      path.value = ''
+      edit()
+      closeDialog()
+      status.value = '插件已停用'
+      return true
+    }),
   })
 }
 </script>
 
 <template>
   <section class="plugin-page" data-testid="plugin-catalog">
-    <header class="top">
-      <h1>游戏插件</h1>
-      <button class="btn outline" type="button" :disabled="loading || busy" @click="emit('refresh')">
-        <RotateCw :class="{ spin: loading }"/>重新检测
-      </button>
-    </header>
-    <p v-if="error && !operationError" class="failed" role="alert">{{ error }}</p>
-    <div v-if="!plugin && !error" class="empty">
-      <Puzzle :size="38"/><h2>{{ loading ? '正在读取插件…' : '暂无可用的游戏插件' }}</h2>
-    </div>
-    <template v-if="plugin">
-      <nav class="catalog" aria-label="插件目录">
-        <button v-for="entry in plugins" :key="entry.gameId" class="catalog-entry" type="button"
-          :aria-current="entry.gameId === plugin.gameId ? 'true' : undefined" :disabled="busy"
-          :data-testid="'plugin-' + entry.gameId" @click="selectPlugin(entry)">
-          <GameIcon :id="entry.gameId"/><span>{{ entry.name }}</span>
-        </button>
-      </nav>
-
-      <p class="plugin-overview" v-if="plugin.description">
-        <small>v{{ plugin.version }}</small>{{ plugin.description }}
-      </p>
-
-      <div class="workspace">
-        <section class="card profiles" aria-labelledby="plugin-profiles-heading">
-          <header class="flex profile-heading">
-            <h2 id="plugin-profiles-heading">任务表</h2>
-            <button v-if="editor" class="btn" :class="profiles.length ? 'outline' : 'primary'" type="button" data-testid="profile-new"
-              :disabled="disabled || busy" @click="newProfile(plugin)"><Plus/>新建</button>
-          </header>
-          <ul class="profile-list" data-testid="profile-list">
-            <li v-for="profile in profiles" :key="profile.id">
-              <button class="profile-option" type="button" data-testid="profile-option" :data-profile-id="profile.id"
-                :aria-current="profile.id === activeDraft?.id ? 'true' : undefined" :disabled="busy"
-                :title="profile.name" @click="selectProfile(profile)"><span class="truncate">{{ profile.name }}</span></button>
-            </li>
-            <li v-if="activeDraft && !activeDraft.id" class="profile-option unsaved">
-              <span class="truncate" :title="activeDraft.name">{{ activeDraft.name.trim() || '新任务表' }}</span><small>未保存</small>
-            </li>
-          </ul>
-          <p v-if="!profiles.length && !activeDraft" class="muted no-profiles">暂无已保存的任务表</p>
-        </section>
-
-        <form v-if="editor && activeDraft" class="card profile-editor" @submit.prevent="requestSave">
-          <h2>{{ activeDraft.id ? '任务表设置' : '新任务表' }}</h2>
-          <fieldset :disabled="disabled || busy">
-            <label class="profile-name">任务表名称
-              <input v-model="activeDraft.name" type="text" placeholder="例如，后台画面检查" data-testid="profile-name"
-                :aria-invalid="Boolean(nameError)" :aria-describedby="nameError ? 'profile-name-error' : undefined" required>
-            </label>
-            <small v-if="nameError" id="profile-name-error" class="failed">{{ nameError }}</small>
-            <component :is="editor.component" :key="`${plugin.gameId}:${activeDraft.id}`" v-model:config="activeDraft.config" :plugin="plugin" />
-          </fieldset>
-
-          <p v-if="references.length" class="muted references" data-testid="profile-references">
-            「{{ references.map(group => group.name).join('」、「') }}」正在引用此任务表。解除引用后可删除。
-          </p>
-          <p v-if="operationError && !pending" class="failed" role="alert">{{ operationError }}</p>
-          <footer class="editor-actions">
-            <button v-if="storedProfile" class="btn outline" type="button" data-testid="profile-copy"
-              :disabled="disabled || busy || dirty" @click="copyProfile"><Copy/>复制</button>
-            <button v-if="storedProfile" class="btn outline profile-delete" type="button" data-testid="profile-delete"
-              :disabled="disabled || busy || Boolean(references.length)" @click="requestDelete"><Trash2/>删除</button>
-            <button v-if="dirty || !activeDraft.id" class="btn outline" type="button" data-testid="profile-cancel"
-              :disabled="busy" @click="cancelEdit">取消</button>
-            <button class="btn outline create-live" type="button" data-testid="create-live"
-              :disabled="disabled || busy || !storedProfile || dirty"
-              :title="!storedProfile || dirty ? '请先保存任务表' : undefined"
-              @click="storedProfile && emit('create', storedProfile)"><Plus/>创建任务组</button>
-            <button class="btn primary" type="submit" data-testid="profile-save"
-              :disabled="disabled || busy || !valid || Boolean(storedProfile && !dirty)"><Check/>保存任务表</button>
-          </footer>
-        </form>
-        <div v-else class="card profile-placeholder">
-          <p>{{ editor ? '为此游戏创建任务表，设置要执行的任务和顺序。' : '此插件暂未提供配置页。' }}</p>
-        </div>
-      </div>
+    <p v-if="(requestError || error) && !pending && !presetsOpen" class="failed operation-error" role="alert">{{ requestError || error }}</p>
+    <template v-if="!gameId">
+      <GameCatalog :installed="installed" :available="available" :busy="busy || disabled" :loading="loading"
+        v-model:only-installed="onlyInstalled" v-model:icons="icons" @open="openGame" @install="installGame"/>
+      <p v-if="status" class="feedback success" role="status">{{ status }}</p>
+      <button v-if="error && !requestError" class="btn outline" type="button" :disabled="loading"
+        @click="emit('refresh')"><RotateCw :class="{ spin: loading }"/>重新检测插件</button>
     </template>
 
-    <dialog ref="dialog" :class="{ 'scheduled-profile': pending?.profile }"
+    <template v-else>
+      <header class="detail-hero" :class="{ 'has-art': cover }">
+        <img v-if="cover" :src="cover" alt="" draggable="false">
+        <button class="back-link" type="button" data-testid="game-center-back" :disabled="busy"
+          @click="closeGame"><ChevronLeft :size="15"/>游戏中心</button>
+        <h1>{{ selectedGame.title }}</h1>
+      </header>
+      <nav class="detail-tabs" aria-label="游戏详情">
+        <button type="button" data-testid="game-tasks-tab" :aria-current="tab === 'tasks' ? 'page' : undefined"
+          :disabled="busy" @click="switchTab('tasks')"><BookOpen :size="16"/>任务表</button>
+        <button type="button" data-testid="game-settings-tab" :aria-current="tab === 'settings' ? 'page' : undefined"
+          :disabled="busy" @click="switchTab('settings')"><Monitor :size="16"/>游戏设置</button>
+      </nav>
+
+      <div v-show="tab === 'tasks'" data-testid="game-tasks">
+        <TransitionGroup tag="ul" name="profile-order" class="profile-list" data-testid="profile-list" aria-label="任务表">
+          <li v-for="(profile, index) in profiles" :key="profile.id" class="profile-tab"
+            :data-active="profile.id === draft?.id" :data-dragged="draggedProfile === profile.id"
+            :data-drop-target="dropTarget === profile.id"
+            @dragover="dragOver($event, profile.id)" @drop="dropProfile($event, profile.id)">
+            <button class="profile-grip" type="button" data-testid="profile-grip" :draggable="profiles.length > 1 && !busy && !disabled"
+              :aria-label="'排序 ' + profile.name" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
+              title="拖动排序，也可使用方向键" :disabled="busy || disabled || profiles.length < 2"
+              @dragstart="startDrag($event, profile.id)" @dragend="finishDrag" @keydown="moveProfileByKey($event, index)">
+              <GripVertical :size="15"/>
+            </button>
+            <button class="profile-option" type="button" data-testid="profile-option" :data-profile-id="profile.id"
+              :aria-current="profile.id === draft?.id ? 'true' : undefined" :disabled="busy"
+              @click="selectProfile(profile)">{{ profile.name }}</button>
+          </li>
+          <li v-if="draft && !draft.id" key="draft" class="profile-tab" data-active="true"><span class="new-label">未保存的任务表</span></li>
+          <li key="tools" class="profile-tools">
+            <button v-if="editor && plugin" class="btn text-button" type="button" data-testid="profile-new"
+              :disabled="busy || disabled" @click="newProfile"><Plus :size="16"/>新建</button>
+            <button v-if="plugin?.gameId === 'wuthering-waves'" class="btn text-button" type="button" data-testid="profile-presets"
+              :disabled="busy || disabled" @click="openPresets"><LayoutTemplate :size="16"/>预设</button>
+          </li>
+        </TransitionGroup>
+
+        <form v-if="draft && editor && plugin" class="profile-form" @submit.prevent="requestSave">
+          <fieldset :disabled="busy || disabled">
+            <component :is="editor.component" :key="editorKey" :plugin="plugin" v-model:config="draft.config">
+              <template #heading>
+                <div class="profile-name-line">
+                  <label class="profile-name">
+                    <span class="visually-hidden">任务表名称</span>
+                    <input v-model="draft.name" type="text" data-testid="profile-name" placeholder="任务表名称"
+                      :aria-invalid="!!nameError" :aria-describedby="nameError ? 'profile-name-error' : undefined" required>
+                  </label>
+                  <button v-if="storedProfile" class="btn text-button" type="button" data-testid="profile-copy"
+                    :disabled="dirty" @click="copyProfile"><Copy :size="15"/>复制</button>
+                  <button v-if="storedProfile" class="btn text-button delete-profile" type="button" data-testid="profile-delete"
+                    :disabled="Boolean(references.length)" @click="requestDelete"><Trash2 :size="15"/>删除</button>
+                </div>
+                <small v-if="nameError" id="profile-name-error" class="failed">{{ nameError }}</small>
+              </template>
+
+              <template #actions>
+                <p v-if="references.length" class="muted references" data-testid="profile-references">
+                  {{ formatGroups(references) }}正在引用此任务表。解除引用后可删除。
+                </p>
+                <footer class="editor-actions">
+                  <span class="feedback" :class="dirty ? 'muted' : 'success'" role="status">
+                    {{ dirty ? '有未保存的更改' : status || '已保存' }}
+                  </span>
+                  <button v-if="dirty" class="btn outline" type="button" data-testid="profile-cancel" @click="cancelEdit">取消</button>
+                  <button class="btn primary" type="submit" data-testid="profile-save" :disabled="!valid || !dirty">
+                    <Check :size="16"/>保存任务表
+                  </button>
+                </footer>
+              </template>
+            </component>
+          </fieldset>
+        </form>
+        <p v-else class="task-placeholder muted">
+          {{ editor && plugin ? '新建空白任务表，或从预设复制一张，再编排任务和参数。' : '当前无法读取此游戏的任务配置。' }}
+        </p>
+      </div>
+
+      <section v-show="tab === 'settings'" v-if="gameSettings" class="game-settings" data-testid="game-settings">
+        <form class="settings-card" @submit.prevent="requestPathSave">
+          <fieldset :disabled="busy || disabled">
+            <h2>启动设置</h2>
+            <div class="path-line">
+              <label class="path-input">客户端路径
+                <input v-model="path" type="text" data-testid="field-gamePath" :aria-invalid="!pathValid"
+                  aria-describedby="game-path-hint" spellcheck="false" placeholder="填写游戏程序的完整路径">
+              </label>
+              <button class="btn outline" type="button" data-testid="field-use-detected-path"
+                :disabled="!detectedPath || path === detectedPath" @click="path = detectedPath">使用检测路径</button>
+              <button class="btn outline" type="button" data-testid="game-detect" :disabled="loading" @click="emit('refresh')">
+                <RotateCw :class="{ spin: loading }"/>重新检测
+              </button>
+            </div>
+            <p id="game-path-hint" :class="pathValid ? 'muted' : 'failed'">
+              {{ !pathValid ? '请输入最多 1024 字节且不含控制字符的路径。' : detectedPath
+                ? '已检测到客户端。你也可以填写其他安装路径。' : '暂未检测到客户端，可以手动填写安装路径。' }}
+            </p>
+            <div v-if="gameSettings.paths.length" class="path-notice" data-testid="game-path-conflict">
+              <strong>已有任务表使用不同的客户端路径。</strong>
+              <ul><li v-for="entry in gameSettings.paths" :key="entry">{{ entry || '空路径' }}</li></ul>
+              <p>旧任务表会继续使用各自的路径。选择并保存客户端路径后，此游戏的任务表统一使用所选路径。</p>
+              <div class="legacy-paths">
+                <button v-for="entry in gameSettings.paths.filter(Boolean)" :key="entry" class="btn outline"
+                  type="button" @click="path = entry">{{ entry }}</button>
+              </div>
+            </div>
+            <dl class="connection">
+              <dt>启动方式</dt><dd>仅连接已打开的游戏</dd>
+            </dl>
+            <p class="window-hint muted">鸣潮使用简体中文、16:9 窗口。窗口可以被其他应用遮挡，请保持游戏窗口未最小化。</p>
+            <footer class="editor-actions">
+              <span class="feedback" :class="pathDirty ? 'muted' : 'success'" role="status">
+                {{ pathDirty ? '有未保存的更改' : status }}
+              </span>
+              <button v-if="pathDirty" class="btn outline" type="button" @click="path = savedPath">取消</button>
+              <button class="btn primary" type="submit" data-testid="game-settings-save"
+                :disabled="!pathValid || (!pathDirty && !gameSettings.paths.length)">保存游戏设置</button>
+            </footer>
+          </fieldset>
+        </form>
+        <section class="settings-card plugin-controls" aria-label="插件管理">
+          <div>
+            <h2>插件管理</h2>
+            <p v-if="gameGroups.length" class="muted" data-testid="game-disable-references">
+              {{ formatGroups(gameGroups) }}包含此游戏。
+            </p>
+            <p v-if="scheduledGameGroups.length" class="muted">停用前请关闭{{ formatGroups(scheduledGameGroups) }}的定时。</p>
+            <p v-if="activeRun" class="muted">当前有运行或排队任务，请等待结束后再停用。</p>
+          </div>
+          <button class="btn outline delete-profile" type="button" data-testid="game-disable"
+            :disabled="disabled || busy || activeRun || Boolean(scheduledGameGroups.length)" @click="requestDisable">停用插件</button>
+        </section>
+      </section>
+    </template>
+
+    <dialog ref="dialog" :class="{ 'wide-dialog': pending?.profile || presetsOpen }"
       aria-labelledby="plugin-confirm-heading" @cancel.prevent="!busy && closeDialog()">
       <template v-if="pending">
         <h2 id="plugin-confirm-heading">{{ pending.heading }}</h2>
@@ -307,11 +555,36 @@ function requestDelete() {
           <p>请核对任务和参数。操作类任务可向游戏发送输入，可能领取奖励、进入战斗或消耗游戏资源。</p>
           <RunPlan :items="[profileItem(pending.profile)]" :plugins="plugins"/>
         </template>
-        <p v-if="operationError" class="failed" role="alert">{{ operationError }}</p>
-        <footer class="flex confirm-actions">
+        <p v-if="requestError" class="failed" role="alert">{{ requestError }}</p>
+        <footer class="confirm-actions">
           <button class="btn secondary" type="button" :disabled="busy" autofocus @click="closeDialog">返回</button>
           <button class="btn" :class="pending.danger ? 'confirm-danger' : 'primary'" type="button"
             data-testid="profile-confirm" :disabled="busy || disabled" @click="pending.action">{{ pending.label }}</button>
+        </footer>
+      </template>
+      <template v-else-if="presetsOpen">
+        <h2 id="plugin-confirm-heading">鸣潮任务表预设</h2>
+        <div class="preset-options" role="group" aria-label="选择预设">
+          <button v-for="entry in wutheringPresets" :key="entry.id" class="btn outline" type="button"
+            :data-testid="'preset-' + entry.id" :aria-pressed="preset.id === entry.id"
+            @click="selectPreset(entry.id)">{{ entry.name }}</button>
+        </div>
+        <ol class="preset-tasks">
+          <li v-for="task in presetTasks" :key="task.id">{{ task.name }}</li>
+        </ol>
+        <dl class="preset-notes">
+          <dt>起始页面</dt><dd>{{ preset.page }}</dd>
+          <dt>操作与消耗</dt><dd>{{ preset.effects }}</dd>
+          <dt>验证范围</dt><dd>{{ preset.limits }}</dd>
+        </dl>
+        <label v-if="preset.review" class="preset-review">
+          <input v-model="presetReviewed" type="checkbox" data-testid="preset-review">{{ preset.review }}
+        </label>
+        <footer class="confirm-actions">
+          <button class="btn secondary" type="button" @click="closeDialog">返回</button>
+          <button class="btn primary" type="button" data-testid="preset-copy"
+            :disabled="Boolean(preset.review && !presetReviewed) || presetTasks.length !== preset.tasks.length"
+            @click="copyPreset"><Copy :size="16"/>复制为草稿</button>
         </footer>
       </template>
     </dialog>
@@ -319,68 +592,101 @@ function requestDelete() {
 </template>
 
 <style scoped>
-.plugin-page { container-type: inline-size; animation: enter .18s ease-out; }
-.catalog { display: flex; flex-wrap: wrap; gap: 9px; margin-bottom: 14px; }
-.catalog-entry {
-  gap: 9px; min-height: 42px; padding: 5px 13px; border: 1px solid var(--line);
-  border-radius: 8px; background: var(--surface); font-weight: 600;
+.plugin-page { --plugin-accent: #4d51c8; container-type: inline-size; padding-top: 18px; }
+.plugin-page .primary { background: var(--plugin-accent); box-shadow: 0 3px 9px #4d51c82e; }
+.plugin-page .primary:hover:not(:disabled) { background: #4146bb; }
+.operation-error { margin: 0 0 12px; overflow-wrap: anywhere; }
+.detail-hero {
+  position: relative; isolation: isolate; overflow: hidden; display: grid; gap: 11px; align-content: center;
+  min-height: 124px; padding: 18px 24px; border-radius: 15px;
+  background: linear-gradient(100deg, #f1f3ff, #e1e3fa);
 }
-.catalog-entry :deep(.game-icon) {
-  width: 29px; height: 29px; border-radius: 6px; box-shadow: none;
-  color: color-mix(in srgb, var(--accent) 45%, #133d6c);
-  background: color-mix(in srgb, var(--accent) 16%, #fff);
+.detail-hero img { position: absolute; inset: 0 0 0 auto; width: 49%; height: 100%; object-fit: cover; object-position: center 44%; z-index: -2; }
+.detail-hero.has-art::after {
+  position: absolute; inset: 0; z-index: -1; content: '';
+  background: linear-gradient(100deg, #f1f3ff 0%, #e7e7fb 53%, #e3e5f7ee 58%, #e3e5f700 67%);
 }
-.catalog-entry:hover, .catalog-entry[aria-current=true], .profile-option:hover, .profile-option[aria-current=true], .unsaved {
-  color: #145cc3; background: #eaf3ff;
+.detail-hero h1 { color: #19243d; font-size: 29px; width: fit-content; }
+.back-link { width: fit-content; gap: 4px; font-size: 12px; color: #465577; min-height: 23px; }
+.back-link:hover { color: var(--plugin-accent); }
+.detail-tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.detail-tabs button {
+  gap: 7px; min-height: 48px; padding: 0 2px; border-bottom: 2px solid transparent;
+  color: #4e5e7a; font-size: 14px; font-weight: 600;
 }
-.catalog-entry[aria-current=true] { border-color: #9cc6ff; }
-.card {
-  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
-  box-shadow: 0 2px 6px #25374d08; min-width: 0;
+.detail-tabs button[aria-current] { color: var(--plugin-accent); border-bottom-color: var(--plugin-accent); }
+.profile-list { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; padding: 0; margin: 0 0 10px; list-style: none; }
+.profile-tab {
+  display: flex; align-items: center; gap: 1px; max-width: 100%; border: 1px solid transparent;
+  background: #f0f2f7; border-radius: 8px; color: #384867; font-size: 13px;
+  transition: background-color .16s, border-color .16s, opacity .16s;
 }
-.plugin-overview { font-size: 13px; margin: 0 0 16px; line-height: 1.65; color: var(--muted); }
-.plugin-overview small { margin-right: 10px; padding-right: 10px; border-right: 1px solid #cdd6e0; }
-.workspace { display: grid; grid-template-columns: minmax(148px, 23%) minmax(0, 1fr); align-items: start; gap: 14px; }
-.profiles { padding: 13px 10px; position: sticky; top: 12px; max-height: calc(100vh - 32px); overflow: auto; }
-.profile-heading { justify-content: space-between; gap: 7px; margin-bottom: 10px; padding-left: 5px; }
-.profile-heading h2 { font-size: 14px; white-space: nowrap; }
-.profile-heading .btn { height: 29px; padding: 0 7px; gap: 3px; font-size: 12px; }
-.profile-heading .btn svg { width: 14px; }
-.profile-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; list-style: none; margin: 0; padding: 0; }
-.profile-option {
-  display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; min-height: 38px;
-  border-radius: 7px; padding: 6px 8px; text-align: left; font-size: 13px;
+.profile-tab[data-active=true] { color: var(--plugin-accent); background: #edf0ff; border-color: #d7dcff; }
+.profile-tab[data-dragged=true] { opacity: .5; }
+.profile-tab[data-drop-target=true] { border-color: var(--plugin-accent); }
+.profile-order-move { transition: transform .16s; }
+.profile-option { font-weight: 600; min-height: 32px; padding: 4px 8px 4px 0; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+.profile-grip { margin-left: 2px; min-height: 29px; cursor: grab; color: #68789a; }
+.profile-grip:active { cursor: grabbing; }
+.profile-grip:disabled { cursor: default; }
+.profile-tools { display: flex; gap: 2px; }
+.new-label { padding: 6px 8px; }
+.text-button { height: 32px; padding-inline: 7px; color: var(--plugin-accent); }
+.text-button:hover:not(:disabled) { background: #edf0ff; }
+fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+.profile-name-line { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.profile-name { width: min(100%, 270px); }
+.profile-name input, .path-input input {
+  display: block; width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: #fff; color: var(--white);
 }
-.unsaved small { flex-shrink: 0; margin-left: auto; }
-.no-profiles { margin: 8px 5px 6px; }
-.profile-editor, .profile-placeholder { padding: 19px 20px; }
-.profile-editor h2 { margin-bottom: 16px; }
-.profile-editor fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-.profile-name { display: grid; gap: 6px; width: min(100%, 330px); font-weight: 600; }
-.profile-name input {
-  width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px;
-  background: var(--surface); font-weight: 400;
+.profile-name input[aria-invalid=true], .path-input input[aria-invalid=true] { border-color: #d45c63; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.task-placeholder { margin: 0; padding: 18px 15px; border: 1px dashed var(--line); border-radius: 10px; line-height: 1.6; }
+.editor-actions {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
+  border-top: 1px solid var(--line); margin-top: 12px; padding: 12px 0 0;
 }
-.profile-name input[aria-invalid=true] { border-color: #d45c63; }
-.profile-editor small.failed { display: block; margin-top: 5px; }
-.profile-placeholder { color: var(--muted); }
-.profile-placeholder p { margin: 0; }
+.editor-actions .btn { white-space: nowrap; }
+.feedback { margin-right: auto; font-size: 12px; }
 .references { overflow-wrap: anywhere; line-height: 1.6; margin-bottom: 0; }
-.editor-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px -20px -19px; padding: 13px 20px; border-top: 1px solid var(--line); border-radius: 0 0 12px 12px; position: sticky; bottom: 0; z-index: 1; background: white; box-shadow: 0 -3px 12px #20395708; }
-.editor-actions .btn { padding-inline: 10px; white-space: nowrap; }
-.create-live { margin-left: auto; }
-.profile-delete:not(:disabled) { color: #b02535; }
-dialog { width: min(440px, calc(100vw - 36px)); max-height: calc(100vh - 36px); overflow-y: auto; background: var(--surface); border-color: var(--line); }
-dialog.scheduled-profile { width: min(640px, calc(100vw - 36px)); }
-dialog p { line-height: 1.65; overflow-wrap: anywhere; }
-.confirm-actions { justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.game-settings { display: grid; gap: 12px; width: min(100%, 760px); }
+.settings-card { padding: 17px 18px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.settings-card h2 { font-size: 15px; }
+.path-line { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.path-input { display: grid; flex: 1 1 245px; min-width: 0; font-size: 13px; font-weight: 600; gap: 6px; }
+.path-input input { font-weight: 400; }
+.settings-card p, .path-notice li { line-height: 1.6; overflow-wrap: anywhere; }
+.path-notice { margin-top: 10px; padding: 12px; background: #fff6e7; border: 1px solid #f2d9a7; border-radius: 9px; color: #634118; }
+.path-notice ul { margin: 6px 0; padding-left: 21px; }
+.path-notice p { margin: 5px 0; }
+.legacy-paths { display: flex; flex-wrap: wrap; gap: 6px; }
+.legacy-paths .btn { min-width: 0; max-width: 100%; height: auto; min-height: 31px; overflow-wrap: anywhere; text-align: left; }
+.connection { margin: 14px 0 4px; display: flex; gap: 12px; font-size: 13px; }
+.connection dt { font-weight: 600; }
+.connection dd { margin: 0; }
+.window-hint { margin: 6px 0; }
+.plugin-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.plugin-controls .btn { white-space: nowrap; }
+.plugin-controls p { margin: 5px 0 0; }
+.delete-profile:not(:disabled) { color: #a6293c; }
+dialog { width: min(440px, calc(100vw - 36px)); max-height: calc(100vh - 36px); overflow-y: auto; }
+dialog.wide-dialog { width: min(640px, calc(100vw - 36px)); }
+dialog p { overflow-wrap: anywhere; line-height: 1.65; }
+.confirm-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .confirm-danger { color: white; background: #bf3041; }
 .confirm-danger:hover:not(:disabled) { background: #a32535; }
-@container (max-width: 560px) {
-  .workspace { grid-template-columns: 1fr; }
-  .profiles { padding: 10px; position: static; }
-  .profile-list { display: flex; flex-wrap: wrap; }
-  .profile-list li { max-width: 100%; }
-  .profile-list .unsaved { width: auto; }
+.preset-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.preset-options button[aria-pressed=true] { background: #edf0ff; color: var(--plugin-accent); border-color: #d3d9ff; }
+.preset-tasks { margin-block: 12px; padding-inline-start: 20px; line-height: 1.7; }
+.preset-notes { display: grid; grid-template-columns: max-content 1fr; gap: 7px 12px; font-size: 13px; line-height: 1.6; }
+.preset-notes dt { font-weight: 600; }
+.preset-notes dd { margin: 0; }
+.preset-review { display: flex; align-items: center; gap: 7px; padding: 8px; border-radius: 7px; background: #f1f2ff; font-size: 13px; }
+.preset-review input { accent-color: var(--plugin-accent); }
+@container (max-width: 450px) {
+  .detail-hero { min-height: 108px; padding-inline: 15px; }
+  .detail-tabs { gap: 15px; }
+  .profile-name { flex: 1 1 160px; }
 }
 </style>

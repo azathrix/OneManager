@@ -3,7 +3,7 @@
   "gameId": "wuthering-waves",
   "name": "鸣潮",
   "taskId": "daily-checks",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "定向操作已打开的鸣潮窗口。按任务逐项核对，请检查所有会消耗游戏资源的选项。",
   "tasks": [
     {
@@ -24,7 +24,7 @@
       "id": "review-rewards",
       "defaults": { "sampleIntervalMs": 700, "requireExplicitStatus": false },
       "name": "检查领奖状态",
-      "description": "核对活跃度页上的可领取按钮和已领取状态，结果显示在运行记录中。仅提示，不代领。",
+      "description": "核对活跃度页上的可领取按钮和已领取状态，结果显示在控制台的运行报告中。仅提示，不代领。",
       "category": "只读检查"
     },
     {

@@ -1,6 +1,6 @@
 mod wuthering;
 
-use crate::scheduler::{Item, TaskResult};
+use crate::scheduler::{Item, Progress, TaskResult};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -45,10 +45,14 @@ struct Plugin {
     defaults: fn() -> Value,
     validate_manifest: fn(&[Task]) -> Result<(), String>,
     validate: fn(&Value) -> Result<(), String>,
-    run: fn(&Value, Arc<AtomicBool>, Sender<String>) -> TaskResult,
+    run: fn(&Value, Arc<AtomicBool>, Sender<Progress>) -> TaskResult,
 }
 
 const BUILTINS: &[Plugin] = &[wuthering::PLUGIN];
+
+pub fn is_available(id: &str) -> bool {
+    BUILTINS.iter().any(|plugin| plugin.game_id == id)
+}
 
 impl Plugin {
     fn describe(&self, source: &str, defaults: Value) -> Result<Manifest, String> {
@@ -107,7 +111,7 @@ fn fail(message: impl Into<String>) -> TaskResult {
     }
 }
 
-pub fn execute(item: Item, cancel: Arc<AtomicBool>, progress: Sender<String>) -> TaskResult {
+pub fn execute(item: Item, cancel: Arc<AtomicBool>, progress: Sender<Progress>) -> TaskResult {
     if cancel.load(Ordering::Acquire) {
         return fail("已取消");
     }

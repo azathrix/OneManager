@@ -15,7 +15,12 @@ const release = 'src-tauri/target/release/'
 const flags = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ?? process.env.RUSTFLAGS?.split(/\s+/).filter(Boolean) ?? []
 flags.push('--remap-path-prefix=' + homedir() + '=/build', '--remap-path-prefix=' + process.cwd() + '=/OneManager')
 process.env.CARGO_ENCODED_RUSTFLAGS = flags.join('\x1f')
-for (const plugin of previous ? [] : plugins) {
+function published(id, version) {
+  if (process.argv.includes('--rebuild=' + id)) return undefined
+  return previous?.plugins.find(item => item.id === id && item.version === version)
+}
+for (const plugin of plugins) {
+  if (published(plugin.gameId, plugin.version)) continue
   // tauri-build also embeds Windows version information into example binaries.
   const config = { version: plugin.version, productName: 'OneManager ' + plugin.gameId }
   execFileSync('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--release', '--locked',
@@ -43,8 +48,7 @@ function artwork(id, suffix) {
 }
 
 function pluginEntry({gameId: id, version, name, releaseNotes: notes}) {
-  const entry = previous ? previous.plugins.find(item => item.id === id && item.version === version)
-    : bundle(id, name, version, notes, 'examples/' + id + '.exe')
+  const entry = published(id, version) ?? bundle(id, name, version, notes, 'examples/' + id + '.exe')
   if (!entry || entry.name !== name || createHash('sha256').update(readFileSync('registry/' + id + '-' + version + '.exe')).digest('hex') !== entry.sha256) {
     throw new Error('已有插件版本或摘要不匹配，请重新编译 ' + id)
   }
@@ -52,7 +56,7 @@ function pluginEntry({gameId: id, version, name, releaseNotes: notes}) {
 }
 const index = {
   protocol: 1,
-  app: bundle('onemanager', 'OneManager', version, '应用启动时自动刷新一次插件目录。切换页面、从详情返回时直接使用当前列表，重新检测客户端路径无需刷新仓库。', 'onemanager.exe'),
+  app: bundle('onemanager', 'OneManager', version, '鸣潮新增常驻辅助、战斗配置、队伍管理和插件设置。可编排功能任务、配置双队海墟与自定义战斗轴。请同步更新鸣潮插件。', 'onemanager.exe'),
   plugins: plugins.map(pluginEntry),
 }
 writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

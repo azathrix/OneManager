@@ -4,8 +4,10 @@ use super::{
 };
 use std::time::Duration;
 
+mod axis;
 mod hud;
 mod rotation;
+pub(in crate::plugins::wuthering) use axis::RotationStep;
 pub(in crate::plugins::wuthering) use hud::{full_concerto, Element, Frame};
 use rotation::{Character, Move, Visit, VisitAction};
 use Move::{Attack, Echo, Liberation, Resonance};
@@ -31,6 +33,7 @@ pub(in crate::plugins::wuthering) struct Settings {
     healer: Option<u8>,
     threshold: u8,
     heavy_attack: Duration,
+    rotation: Vec<RotationStep>,
 }
 
 impl Settings {
@@ -71,7 +74,17 @@ impl Settings {
             healer: (healer != 0).then_some(healer),
             threshold,
             heavy_attack: Duration::ZERO,
+            rotation: Vec::new(),
         })
+    }
+
+    pub(in crate::plugins::wuthering) fn with_rotation(
+        mut self,
+        rotation: &[RotationStep],
+    ) -> Result<Self, String> {
+        RotationStep::validate(rotation)?;
+        self.rotation = rotation.to_vec();
+        Ok(self)
     }
 
     pub(in crate::plugins::wuthering) fn with_heavy_attack(
@@ -332,6 +345,7 @@ pub(in crate::plugins::wuthering) struct State {
     lost_since: Option<Duration>,
     party: Party,
     visit: Visit,
+    axis: axis::Cursor,
 }
 
 impl State {
@@ -344,11 +358,19 @@ impl State {
             lost_since: None,
             party: Party::default(),
             visit: Visit::default(),
+            axis: axis::Cursor::default(),
         }
     }
 
     pub(in crate::plugins::wuthering) fn uses_team(&self) -> bool {
-        self.settings.rotate || self.settings.healer.is_some() || self.settings.roster.is_some()
+        !self.settings.rotation.is_empty()
+            || self.settings.rotate
+            || self.settings.healer.is_some()
+            || self.settings.roster.is_some()
+    }
+
+    pub(in crate::plugins::wuthering) fn rotation_engaged(&self) -> bool {
+        self.engaged && !self.settings.rotation.is_empty()
     }
 
     pub(super) fn engaged(&self) -> bool {
@@ -385,6 +407,7 @@ impl State {
                 current,
                 concerto: None,
             },
+            enemy_confirmed(previous, current),
             elapsed,
         )
     }
@@ -396,6 +419,43 @@ impl State {
         current: &Frame,
         elapsed: Duration,
     ) -> Result<Option<Input>, String> {
+        self.observe_frame(
+            io,
+            previous,
+            current,
+            enemy_confirmed(previous, current),
+            elapsed,
+        )
+    }
+
+    pub(in crate::plugins::wuthering) fn next_confirmed_arena(
+        &mut self,
+        io: &impl Control,
+        previous: &Frame,
+        current: &Frame,
+        elapsed: Duration,
+    ) -> Result<Option<Input>, String> {
+        // The caller verifies live stage markers in both frames before reaching this method.
+        let live_hud = |lines: &[Line]| {
+            !blocked(lines) && unique(health_readings(lines)).is_some_and(|(hp, _)| hp > 0)
+        };
+        self.observe_frame(
+            io,
+            previous,
+            current,
+            live_hud(previous) && live_hud(current),
+            elapsed,
+        )
+    }
+
+    fn observe_frame(
+        &mut self,
+        io: &impl Control,
+        previous: &Frame,
+        current: &Frame,
+        confirmed: bool,
+        elapsed: Duration,
+    ) -> Result<Option<Input>, String> {
         self.observe(
             io,
             Sight {
@@ -405,6 +465,7 @@ impl State {
                     .concerto
                     .filter(|found| previous.concerto == Some(*found)),
             },
+            confirmed,
             elapsed,
         )
     }
@@ -413,18 +474,21 @@ impl State {
         &mut self,
         io: &impl Control,
         sight: Sight<'_>,
+        confirmed: bool,
         elapsed: Duration,
     ) -> Result<Option<Input>, String> {
         let (previous, current) = (sight.previous, sight.current);
         check_fault(previous, current)?;
         self.party.check_timeout(elapsed)?;
-        if !enemy_confirmed(previous, current) {
+        if !confirmed {
             self.observe_end(previous, current, elapsed)?;
             return Ok(None);
         }
         self.engaged = true;
         self.lost_since = None;
-        if self.uses_team() {
+        if self.rotation_engaged() {
+            self.rotation_input(io, &sight, elapsed)
+        } else if self.uses_team() {
             self.team_input(io, &sight, elapsed)
         } else {
             let input = basic_input(
@@ -465,11 +529,37 @@ impl State {
             self.rotation_attacks = 0;
             self.party = Party::default();
             self.visit = Visit::default();
+            self.axis = axis::Cursor::default();
             self.lost_since = None;
         } else if elapsed.saturating_sub(*self.lost_since.get_or_insert(elapsed)) >= HUD_TIMEOUT {
             return Err("战斗画面持续不明确，自动战斗已停止".into());
         }
         Ok(())
+    }
+
+    fn rotation_input(
+        &mut self,
+        io: &impl Control,
+        sight: &Sight<'_>,
+        elapsed: Duration,
+    ) -> Result<Option<Input>, String> {
+        let Some((slot, changed)) =
+            self.party
+                .confirm_slot(io, sight.previous, sight.current, elapsed)?
+        else {
+            return Ok(None);
+        };
+        if changed {
+            io.progress(&format!("已识别 {slot} 号位，按自定义战斗轴执行"));
+        }
+        let rotation = &self.settings.rotation;
+        let Some(step) = self.axis.ready(rotation, elapsed) else {
+            return Ok(None);
+        };
+        if slot != step.slot {
+            return Ok(Some(self.party.switch_to(slot, step.slot, elapsed)));
+        }
+        Ok(self.axis.run_step(step, rotation.len(), sight, elapsed))
     }
 
     fn team_input(

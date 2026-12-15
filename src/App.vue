@@ -12,7 +12,7 @@ import RunPlan from './RunPlan.vue'
 import brand from './assets/maid.png'
 
 const { data, busy, cancelling, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins,
-  settings, repository, reloadNeeded, installPackage, runManual, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
+  settings, repository, reloadNeeded, installPackage, runManual, startResident, saveWorkspace, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
   remove, run, runProfile, cancel } = useScheduler()
 const pages = [
   { id: 'dashboard', name: '控制台', icon: SquareTerminal },
@@ -192,7 +192,8 @@ async function confirmExecution() {
         <div v-show="page === 'plugins'">
           <PluginView ref="pluginView" :reload-needed="reloadNeeded" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
             :error="error" :disabled="!ready || busy" :save-profile="saveProfile" :active-run="!!active"
-            :settings="settings" :install-game="installGame" :disable-game="disableGame" :save-path="savePath"
+            :settings="settings" :start-resident="startResident" :save-workspace="saveWorkspace"
+            :active="active" :feed="repository.plugins" @stop="cancel" :install-game="installGame" :disable-game="disableGame" :save-path="savePath"
             :order-profiles="orderProfiles" :delete-profile="deleteProfile" @refresh="refreshPlugins" @run-profile="confirmProfile"/>
         </div>
         <div v-show="page === 'groups'">
@@ -225,10 +226,11 @@ async function confirmExecution() {
       <header class="flex"><CircleAlert/><h2 id="confirmation-title">
         {{ pending.kind === 'manual' ? '确认手动调度' : pending.kind === 'profile' ? '确认单表运行' : pending.kind === 'run' ? '确认真实运行' : '确认启用真实定时' }}
       </h2></header>
-      <p v-if="pending.kind === 'profile'">本次只运行「{{ pending.group.name }}」一次，不改变定时安排。{{ active ? '已在运行的任务结束后按队列执行。' : '' }}</p>
+      <p v-if="pending.kind === 'profile'">本次只运行「{{ pending.group.name }}」一次，不改变定时安排。{{ active?.group.id.startsWith('resident:') ? '本次运行会先停止常驻辅助。' : active ? '已在运行的任务结束后按队列执行。' : '' }}</p>
       <p v-else-if="pending.kind === 'manual'">按下列顺序执行一次，不改变定时安排。</p>
       <p v-else-if="pending.kind === 'run'">开始后将运行「{{ pending.group.name }}」中的游戏任务。</p>
       <p v-else>应用运行时，「{{ pending.group.name }}」将在本地时间按所选星期在 {{ pending.group.time }} 自动运行，无需再次确认。</p>
+      <p v-if="active?.group.id.startsWith('resident:') && (pending.kind === 'manual' || pending.kind === 'run')">本次调度会先停止常驻辅助。</p>
       <p class="window-scope" data-testid="execution-risk">请核对以下任务的顺序和参数。操作类任务可向游戏窗口发送输入，可能领取奖励、进入战斗或消耗游戏资源。</p>
       <div class="confirmed-plans">
         <section v-for="plan in confirmedPlans" :key="plan.key" class="plan">

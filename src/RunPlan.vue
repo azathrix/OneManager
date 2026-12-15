@@ -3,6 +3,8 @@ import { computed } from 'vue'
 import { game, type Item, type Plugin } from './model'
 import { fields as wutheringFields } from './plugins/wutheringFields'
 
+import { rotationActions, type RotationStep } from './plugins/combatLibrary'
+
 const props = defineProps<{ items: Item[]; plugins: Plugin[] }>()
 const zenlessFields: Record<string, string> = {
   gamePath: '游戏客户端路径', sampleIntervalMs: '识别间隔（毫秒）', requireHandbook: '要求快捷手册',
@@ -10,9 +12,16 @@ const zenlessFields: Record<string, string> = {
 
 function parameters(gameId: string, config: Record<string, unknown> = {}) {
   return Object.entries(config).flatMap(([key, value]) => {
-    if (gameId === 'wuthering-waves' && key === 'combat' && value && typeof value === 'object') {
-      return Object.entries(value).map(([field, setting]) => ({
-        key: 'combat-' + field, label: wutheringFields[field]?.label ?? field, value: format(setting),
+    if (gameId === 'wuthering-waves' && ['flowVersion', 'teamBindings'].includes(key)) return []
+    if (gameId === 'wuthering-waves' && key === 'useLiberation' && config.combat && typeof config.combat === 'object' &&
+      ('useLiberation' in config.combat || ('rotation' in config.combat && Array.isArray(config.combat.rotation) && config.combat.rotation.length))) return []
+    if (gameId === 'wuthering-waves' && ['combat', 'firstCombat', 'secondCombat'].includes(key) && value && typeof value === 'object') {
+      const prefix = key === 'firstCombat' ? '上半场 · ' : key === 'secondCombat' ? '下半场 · ' : ''
+      const custom = 'rotation' in value && Array.isArray(value.rotation) && value.rotation.length > 0
+      return Object.entries(value).filter(([field]) => !custom || ['rotation', 'teamCharacters'].includes(field)).map(([field, setting]) => ({
+        key: key + '-' + field, label: prefix + (field === 'rotation' ? '战斗轴' : wutheringFields[field]?.label ?? field),
+        value: field === 'rotation' && Array.isArray(setting) ? setting.map((step: RotationStep) =>
+          step.slot + ' 号位 ' + rotationActions[step.action] + ' ' + step.ms + 'ms').join(' → ') || '智能战斗' : format(setting),
       }))
     }
     if (gameId === 'wuthering-waves' && key === 'accounts' && Array.isArray(value)) {
@@ -54,7 +63,8 @@ const entries = computed(() => props.items.map(item => {
     id: item.gameId,
     title: plugin?.name ?? game(item.gameId).title,
     profile: item.profileName,
-    launch: item.launchOnDemand,
+    launch: item.launchOnDemand && !(item.gameId === 'wuthering-waves' &&
+      rows.find(row => !['probe-window', 'inspect-daily', 'review-rewards'].includes(row.taskId ?? ''))?.taskId === 'whimpering-wastes'),
     settings: parameters(item.gameId, settings),
     steps: rows.map(row => {
       const task = plugin?.tasks.find(t => t.id === row.taskId)

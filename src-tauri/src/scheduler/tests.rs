@@ -1660,6 +1660,96 @@ fn live_progress_and_retries_follow_plugin_results_using_the_run_snapshot() {
 }
 
 #[test]
+fn resident_yields_to_due_group_only_after_worker_releases_input() {
+    let (_directory, mut scheduler, calls) = mock_live_scheduler();
+    let mut morning = profiled_group(&mut scheduler, "morning", 1);
+    morning.enabled = true;
+    scheduler.initialize_games().unwrap();
+    let week = resolve_week(&scheduler, &morning);
+    scheduler.save_scheduled(morning, &week).unwrap();
+    scheduler
+        .db
+        .execute("UPDATE game_installations SET path='client'", [])
+        .unwrap();
+    let mut item = live_group("example", 1).items.remove(0);
+    let now = local_time(10, 12, 59);
+    assert!(scheduler.start_resident(item.clone(), now).is_err());
+    item.config = json!({"gamePath":"client","resident":true});
+    let mut invalid = scheduler.snapshot().unwrap().profiles.remove(0);
+    invalid.config["resident"] = json!(true);
+    assert!(scheduler.save_profile(invalid, &[]).is_err());
+    scheduler.start_resident(item.clone(), now).unwrap();
+    assert!(scheduler.start_resident(item, now).is_err());
+    tick(&mut scheduler, now).unwrap();
+    let resident = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert!(!resident.item.launch_on_demand);
+    let due = now + 60_000;
+    tick(&mut scheduler, due).unwrap();
+    assert!(resident.cancel.load(Ordering::Acquire));
+    assert!(calls.try_recv().is_err());
+    let snapshot = scheduler.snapshot().unwrap();
+    assert_eq!(snapshot.runs[0].status, RunStatus::Queued);
+    assert_eq!(snapshot.runs[1].status, RunStatus::Cancelled);
+    resident.finish(&mut scheduler, true, false, "停止");
+    tick(&mut scheduler, due + 1).unwrap();
+    let task = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    assert!(task.item.profile_id.is_some());
+    task.finish(&mut scheduler, true, false, "完成");
+    tick(&mut scheduler, due + 2).unwrap();
+    let snapshot = scheduler.snapshot().unwrap();
+    assert_eq!(snapshot.runs.len(), 2);
+    assert_eq!(snapshot.runs[0].status, RunStatus::Success);
+    assert_eq!(snapshot.runs[1].status, RunStatus::Cancelled);
+}
+
+#[test]
+fn workspace_and_linked_profiles_are_atomic_and_require_scheduled_confirmation() {
+    let (_directory, mut scheduler, _calls) = mock_live_scheduler();
+    let mut group = profiled_group(&mut scheduler, "morning", 1);
+    group.enabled = true;
+    scheduler.initialize_games().unwrap();
+    let week = resolve_week(&scheduler, &group);
+    scheduler.save_scheduled(group, &week).unwrap();
+    let profile = scheduler.snapshot().unwrap().profiles.remove(0);
+    let config = json!({"value":2});
+    let data = json!({"teams":["A","B"]});
+    let changes = vec![(profile.clone(), config.clone())];
+    assert!(scheduler
+        .save_workspace("game-1", None, data.clone(), changes.clone(), &[])
+        .is_err());
+    assert_eq!(profiles::workspace(&scheduler.db, "game-1").unwrap(), None);
+    assert_eq!(scheduler.snapshot().unwrap().profiles[0], profile);
+    scheduler
+        .save_workspace(
+            "game-1",
+            None,
+            data.clone(),
+            changes.clone(),
+            &["morning".into()],
+        )
+        .unwrap();
+    let snapshot = scheduler.snapshot().unwrap();
+    assert_eq!(snapshot.profiles[0].config, config);
+    assert_eq!(snapshot.groups[0].items[0].config, config);
+    assert!(scheduler
+        .save_workspace("game-1", None, json!({}), vec![], &[])
+        .is_err());
+    assert!(scheduler
+        .save_workspace(
+            "game-1",
+            Some(data.clone()),
+            json!({}),
+            changes,
+            &["morning".into()]
+        )
+        .is_err());
+    assert_eq!(
+        profiles::workspace(&scheduler.db, "game-1").unwrap(),
+        Some(data)
+    );
+}
+
+#[test]
 fn cancelled_live_worker_blocks_the_queue_until_it_exits_and_cannot_overwrite_the_record() {
     let (_directory, mut scheduler, calls) = mock_live_scheduler();
     let first = profiled_group(&mut scheduler, "first", 2);

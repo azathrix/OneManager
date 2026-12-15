@@ -3,17 +3,17 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.3.17",
-    "notes": "应用启动时自动刷新一次插件目录。切换页面、从详情返回时直接使用当前列表，重新检测客户端路径无需刷新仓库。",
-    "sha256": "67a38a1bce340dace82ba68f69c62079fa3622ce9422cee48823d3029d2b9ffb"
+    "version": "0.3.18",
+    "notes": "鸣潮新增常驻辅助、战斗配置、队伍管理和插件设置。可编排功能任务、配置双队海墟与自定义战斗轴。请同步更新鸣潮插件。",
+    "sha256": "7fa191f99978e9cb4d4062b02f39d669ff25ac42b31ee64ff80c1ef78ef3cedf"
   },
   "plugins": [
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.15",
-      "notes": "按需启动后，常规操作表自动使用客户端保留的登录状态进入游戏。只读表不发送输入。新增独立插件包。",
-      "sha256": "45c97a18a66975b5adb85e20105ff1db0dd42fef8447694a38a1d78e313616a3",
+      "version": "0.3.18",
+      "notes": "新增常驻辅助、队伍和战斗轴，支持冥歌海墟上下半场分别使用战斗方案。新版任务表领取日常或福利后自动核对场景并返回大世界。",
+      "sha256": "3c79f12400361bf5b1d600d7d960dffe8215764d1060c959058d6d2328ab4733",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

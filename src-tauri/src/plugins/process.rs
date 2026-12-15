@@ -151,6 +151,7 @@ impl Process {
             return Ok(Err("已取消。".into()));
         }
         let running = matches!(&action, Action::Run { .. });
+        let resident = matches!(&action, Action::Run { config, .. } if config["resident"] == true);
         let id = self.next_id;
         self.next_id += 1;
         self.send(Input::Request {
@@ -172,7 +173,8 @@ impl Process {
                 return Err("插件未及时响应取消，进程已终止。".into());
             }
             if if running {
-                started.elapsed() >= RUN_TIMEOUT || latest_progress.elapsed() >= RUN_SILENCE
+                (!resident && started.elapsed() >= RUN_TIMEOUT)
+                    || latest_progress.elapsed() >= RUN_SILENCE
             } else {
                 started.elapsed() >= CONTROL_TIMEOUT
             } {

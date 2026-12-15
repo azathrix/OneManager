@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { BookOpen, Check, ChevronLeft, Copy, GripVertical, LayoutTemplate, Monitor, Play, Plus, RotateCw, Trash2 } from '@lucide/vue'
-import { coverFor, game, profileItem, type GameSettings, type Group, type Plugin, type Profile } from './model'
+import { Activity, Swords, SlidersHorizontal, Users, BookOpen, Check, ChevronLeft, Copy, GripVertical, LayoutTemplate, Monitor, Play, Plus, RotateCw, Trash2 } from '@lucide/vue'
+import { coverFor, game, profileItem, type GameSettings, type Item, type Run, type Group, type Plugin, type Profile } from './model'
 import RunPlan from './RunPlan.vue'
 import GenericSettings, { validGenericConfig } from './plugins/GenericSettings.vue'
 import GameCatalog from './plugins/GameCatalog.vue'
@@ -10,7 +10,11 @@ import WutheringSettings, { validWutheringConfig } from './plugins/WutheringSett
 import { moveTo, useSortable } from './plugins/sortable'
 import ZenlessSettings, { validZenlessConfig } from './plugins/ZenlessSettings.vue'
 import { zenlessPresets } from './plugins/zenlessPresets'
-import { wutheringPresets, type TablePreset } from './plugins/wutheringPresets'
+import type { FeedEntry } from './useScheduler'
+import WutheringCombat from './plugins/WutheringCombat.vue'
+import WutheringOptions from './plugins/WutheringOptions.vue'
+import { assistOptions, bindTeams, equalConfig, initialWorkspace, isFunctionalTask, newParams, residentParams, supportsWorkspace, workspaceIssue, type WutheringWorkspace } from './plugins/wutheringWorkspace'
+import { functionalPresets, wutheringPresets, type TablePreset } from './plugins/wutheringPresets'
 
 const props = defineProps<{
   plugins: Plugin[]
@@ -22,6 +26,10 @@ const props = defineProps<{
   error: string
   disabled: boolean
   activeRun?: boolean
+  active?: Run
+  feed: FeedEntry[]
+  startResident: (item: Item) => Promise<boolean>
+  saveWorkspace: (params: Record<string, unknown>) => Promise<boolean>
   installGame: (id: string) => Promise<boolean | undefined>
   disableGame: (id: string) => Promise<boolean>
   savePath: (id: string, path: string, confirmedGroups: string[], launchOnDemand: boolean) => Promise<boolean>
@@ -29,7 +37,7 @@ const props = defineProps<{
   saveProfile: (profile: Profile, confirmedGroups: string[]) => Promise<Profile | undefined>
   deleteProfile: (id: string) => Promise<boolean>
 }>()
-const emit = defineEmits<{ refresh: [cached?: boolean]; runProfile: [profile: Profile] }>()
+const emit = defineEmits<{ stop: [id: string]; refresh: [cached?: boolean]; runProfile: [profile: Profile] }>()
 
 const editors = new Map<string, {
   component: Component
@@ -57,7 +65,7 @@ const profiles = computed(() => {
 })
 const onlyInstalled = ref(false)
 const icons = ref(false)
-const tab = ref<'tasks' | 'settings'>('tasks')
+const tab = ref<DetailTab>('tasks')
 const draft = ref<Profile>()
 const original = ref<Profile>()
 const editorKey = ref(0)
@@ -76,6 +84,113 @@ const pathValid = computed(() => new TextEncoder().encode(path.value.trim()).len
 const busy = ref(false)
 const requestError = ref('')
 const status = ref('')
+
+const pluginTabs = [
+  { id: 'resident', label: '常驻辅助', icon: Activity },
+  { id: 'combat', label: '战斗配置', icon: Swords },
+  { id: 'teams', label: '队伍管理', icon: Users },
+  { id: 'options', label: '插件设置', icon: SlidersHorizontal },
+] as const
+type DetailTab = 'tasks' | 'settings' | typeof pluginTabs[number]['id']
+const enhanced = computed(() => supportsWorkspace(plugin.value))
+const update = computed(() => props.feed.find(row => row.id === gameId.value && row.installedVersion
+  && row.version.localeCompare(row.installedVersion, 'en', { numeric: true }) > 0))
+const workspace = ref(initialWorkspace())
+const expected = ref<unknown>(null)
+const savedWorkspace = computed(() => (expected.value ?? initialWorkspace()) as WutheringWorkspace)
+const workspaceDirty = computed(() => enhanced.value && !equalConfig(savedWorkspace.value, workspace.value))
+const running = computed(() => props.active?.group.id.startsWith('resident:') && props.active.group.items[0]?.gameId === gameId.value)
+const blocked = computed(() => props.active ? '请等待当前调度结束。' : pathDirty.value || !savedPath.value
+  ? '请先在游戏设置中保存客户端路径。' : workspaceDirty.value ? '请先保存插件配置。' : '')
+function resetWorkspace() {
+  expected.value = gameSettings.value?.workspace ?? null
+  workspace.value = JSON.parse(JSON.stringify(savedWorkspace.value))
+}
+function changesForWorkspace(): [Profile, Profile['config']][] {
+  const changes: [Profile, Profile['config']][] = []
+  for (const profile of profiles.value) {
+    if (!profile.config.teamBindings) continue
+    try {
+      const config = bindTeams(profile.config, workspace.value.library)
+      if (!equalConfig(profile.config, config)) changes.push([profile, config])
+    } catch (error) {
+      throw Error('「' + profile.name + '」' + (error as Error).message)
+    }
+  }
+  return changes
+}
+const issue = computed(() => {
+  if (!enhanced.value) return ''
+  const error = workspaceIssue(workspace.value)
+  if (error) return error
+  try {
+    changesForWorkspace()
+    if (draft.value) bindTeams(draft.value.config, workspace.value.library)
+  } catch (error) { return (error as Error).message }
+  return ''
+})
+function requestWorkspaceSave() {
+  if (issue.value || !workspaceDirty.value) return
+  const changes = changesForWorkspace()
+  const ids = new Set(changes.map(([profile]) => profile.id))
+  const groups = scheduledGameGroups.value.filter(group => group.items.some(item =>
+    item.gameId === gameId.value && (ids.has(item.profileId ?? '') || item.rules?.some(rule => ids.has(rule.profileId)) ||
+      Object.values(item.overrides ?? {}).some(id => ids.has(id)))))
+  const save = () => perform('保存插件配置失败。', async () => {
+    const wasDirty = dirty.value
+    const success = await props.saveWorkspace({ gameId: gameId.value, expected: expected.value,
+      workspace: workspace.value, changes, confirmedGroups: groups.map(group => group.id) })
+    if (!success) return false
+    resetWorkspace()
+    if (wasDirty && draft.value) {
+      draft.value.config = bindTeams(draft.value.config, savedWorkspace.value.library)
+      if (storedProfile.value) original.value = cloneProfile(storedProfile.value)
+    } else if (storedProfile.value) edit(storedProfile.value, true)
+    status.value = '插件配置已保存'
+    closeDialog()
+    return true
+  })
+  if (!groups.length) return void save()
+  void ask({
+    heading: '同步战斗配置到定时任务？',
+    message: formatGroups(groups) + '已开启定时。下次运行会使用新的队伍和战斗方案，已入队的任务保持原配置。',
+    label: '确认并保存', action: save,
+  })
+}
+function requestResident() {
+  if (blocked.value || !plugin.value || issue.value) return
+  const data = savedWorkspace.value
+  const options = assistOptions.filter(([key]) => data.resident[key]).map(([, name]) => name)
+  if (!options.length) return
+  const params = residentParams(plugin.value, data)
+  const item = { gameId: gameId.value, taskId: plugin.value.taskId,
+    config: { gamePath: savedPath.value, resident: true, tasks: [{ id: 'resident', taskId: 'continuous-assist', params }] } }
+  void ask({
+    heading: '开启常驻辅助？',
+    message: options.join('、') + '将作用于已打开的鸣潮。可在这里或控制台停止，调度开始时自动停止。',
+    label: '确认开启',
+    action: () => perform('启动辅助失败。', async () => {
+      if (!await props.startResident(item)) return false
+      closeDialog()
+      return true
+    }),
+  })
+}
+const legacyRows = computed(() => {
+  const config = draft.value?.config
+  if (!enhanced.value || !config || config.flowVersion || !Array.isArray(config.tasks)) return []
+  return config.tasks.filter(row => plugin.value?.tasks.some(task => task.id === row.taskId && isFunctionalTask(task)))
+})
+function simplify() {
+  if (!draft.value || dirty.value || !legacyRows.value.length) return
+  const name = availableName(draft.value.name + ' · 精简')
+  const rows = JSON.parse(JSON.stringify(legacyRows.value))
+  const labels = legacyRows.value.map(row => plugin.value?.tasks.find(task => task.id === row.taskId)?.name)
+  void ask({ heading: '从旧表创建功能任务表？',
+    message: '保留 ' + labels.join('、') + '。窗口检查、返回与领奖核对交给插件处理，常驻辅助与账号步骤不复制。原表和定时安排不变。',
+    label: '创建副本', action: () => { closeDialog(); makeDraft(name, rows, false) },
+  })
+}
 
 watch(savedPath, (value, previous) => {
   if (path.value === previous) path.value = value
@@ -115,7 +230,7 @@ const pending = ref<{
   action: () => void | Promise<void>
 }>()
 const presetsOpen = ref(false)
-const presets = computed(() => editor.value?.presets ?? [])
+const presets = computed(() => enhanced.value ? functionalPresets : editor.value?.presets ?? [])
 const presetId = ref('')
 const presetReviewed = ref(false)
 const preset = computed(() => presets.value.find(entry => entry.id === presetId.value) ?? presets.value[0])
@@ -152,11 +267,12 @@ function closeDialog() {
 
 function leaveDraft(action: () => void, includePath = false) {
   const changedPath = includePath && pathDirty.value
-  if (!dirty.value && !changedPath) {
+  const changedWorkspace = includePath && workspaceDirty.value
+  if (!dirty.value && !changedPath && !changedWorkspace) {
     action()
     return
   }
-  const subject = dirty.value && changedPath ? '任务表和游戏设置' : changedPath ? '游戏设置' : '当前任务表'
+  const subject = changedWorkspace ? '当前游戏' : dirty.value && changedPath ? '任务表和游戏设置' : changedPath ? '游戏设置' : '当前任务表'
   void ask({
     heading: '放弃未保存的更改？',
     message: subject + '有未保存的更改。返回可继续编辑或保存。',
@@ -169,6 +285,7 @@ function openGame(id: string) {
   gameId.value = id
   presetId.value = ''
   tab.value = 'tasks'
+  resetWorkspace()
   resetSettings()
   edit(profiles.value[0])
 }
@@ -181,7 +298,7 @@ function closeGame() {
   }, true)
 }
 
-function switchTab(next: 'tasks' | 'settings') {
+function switchTab(next: DetailTab) {
   tab.value = next
   requestError.value = ''
   status.value = ''
@@ -239,12 +356,14 @@ function selectProfile(profile: Profile) {
   if (profile.id !== draft.value?.id) leaveDraft(() => edit(profile))
 }
 
-function makeDraft(name: string, tasks: unknown[]) {
+function makeDraft(name: string, tasks: { id: string; params: Record<string, unknown> }[], useDefaults = true) {
   const entry = plugin.value
   if (!entry) return
   edit({
     id: '', gameId: entry.gameId, name, taskId: entry.taskId,
-    config: { gamePath: savedPath.value, tasks },
+    config: { gamePath: savedPath.value, tasks, ...(enhanced.value ? { flowVersion: 1,
+      teamBindings: Object.fromEntries(tasks.filter(row => useDefaults && row.params.combat && savedWorkspace.value.defaultTeamId)
+        .map(row => [row.id, { combat: savedWorkspace.value.defaultTeamId }])) } : {}) },
   })
 }
 
@@ -286,7 +405,7 @@ function copyPreset() {
   if (presetTasks.value.length !== preset.value.tasks.length) return
   const name = availableName(preset.value.name)
   const tasks = presetTasks.value.map((task, index) => ({
-    id: task.id + '-' + index, taskId: task.id, params: { ...task.defaults, ...preset.value.options?.[task.id] },
+    id: task.id + '-' + index, taskId: task.id, params: { ...(enhanced.value ? newParams(task, savedWorkspace.value) : task.defaults), ...preset.value.options?.[task.id] },
   }))
   closeDialog()
   leaveDraft(() => makeDraft(name, tasks))
@@ -331,8 +450,9 @@ function formatGroups(groups: Group[]) {
 }
 
 function requestSave() {
-  if (!draft.value || !valid.value || busy.value || props.disabled) return
+  if (!draft.value || !valid.value || workspaceDirty.value || busy.value || props.disabled) return
   const profile = cloneProfile(draft.value)
+  if (enhanced.value) profile.config = bindTeams(profile.config, savedWorkspace.value.library)
   profile.name = profile.name.trim()
   const groups = scheduledReferences.value
   if (!groups.length) {
@@ -406,7 +526,7 @@ function requestDisable() {
     message: [
       gameGroups.value.length ? `${formatGroups(gameGroups.value)}包含此游戏，重新安装插件后才可继续使用。` : '',
       '已保存的任务表会保留。',
-      dirty.value || pathDirty.value ? '停用会放弃未保存的更改。' : '',
+      dirty.value || pathDirty.value || workspaceDirty.value ? '停用会放弃未保存的更改。' : '',
     ].join(''),
     label: '确认停用',
     danger: true,
@@ -442,10 +562,34 @@ function requestDisable() {
       <nav class="detail-tabs" aria-label="游戏详情">
         <button type="button" data-testid="game-tasks-tab" :aria-current="tab === 'tasks' ? 'page' : undefined"
           :disabled="busy" @click="switchTab('tasks')"><BookOpen :size="16"/>任务表</button>
+        <template v-if="enhanced">
+          <button v-for="page in pluginTabs" :key="page.id" type="button" :data-testid="'game-' + page.id + '-tab'"
+            :aria-current="tab === page.id ? 'page' : undefined" :disabled="busy" @click="switchTab(page.id)">
+            <component :is="page.icon" :size="16"/>{{ page.label }}<i v-if="page.id === 'resident' && running" class="live-dot"/>
+          </button>
+        </template>
         <button type="button" data-testid="game-settings-tab" :aria-current="tab === 'settings' ? 'page' : undefined"
           :disabled="busy" @click="switchTab('settings')"><Monitor :size="16"/>游戏设置</button>
       </nav>
 
+      <div v-if="update" class="update-plugin">
+        <span>新版 v{{ update.version }} · {{ update.notes }}</span>
+        <button class="btn outline" type="button" :disabled="busy || disabled || activeRun || dirty || workspaceDirty || pathDirty"
+          @click="installGame(gameId)">更新插件</button>
+      </div>
+      <section v-if="enhanced && tab !== 'tasks' && tab !== 'settings'" class="workspace">
+        <WutheringCombat v-if="tab === 'teams' || tab === 'combat'" :page="tab" v-model:library="workspace.library" :disabled="busy || disabled"/>
+        <WutheringOptions v-else :page="tab" v-model:data="workspace" :disabled="busy || disabled" :running="!!running"
+          :blocked="issue || blocked" @start="requestResident" @stop="active && emit('stop', active.id)"/>
+        <footer class="editor-actions">
+          <span class="feedback" role="status" :class="issue ? 'failed' : workspaceDirty ? 'muted' : 'success'">
+            {{ issue || (workspaceDirty ? '有未保存的更改，保存时将同步所有引用的任务表' : status || '已保存') }}
+          </span>
+          <button v-if="workspaceDirty" class="btn outline" :disabled="disabled || busy" @click="resetWorkspace">取消</button>
+          <button class="btn primary" data-testid="workspace-save" :disabled="disabled || busy || !workspaceDirty || !!issue"
+            @click="requestWorkspaceSave"><Check :size="16"/>保存插件配置</button>
+        </footer>
+      </section>
       <div v-show="tab === 'tasks'" data-testid="game-tasks">
         <TransitionGroup tag="ul" name="profile-order" class="profile-list" data-testid="profile-list" aria-label="任务表">
           <li v-for="(profile, index) in profiles" :key="profile.id" class="profile-tab"
@@ -471,9 +615,14 @@ function requestDisable() {
           </li>
         </TransitionGroup>
 
+        <p v-if="workspaceDirty" class="update-plugin">先保存或取消其他页的插件配置，任务表将使用已保存的方案。</p>
+        <div v-if="legacyRows.length" class="update-plugin">
+          <span>此表保留旧版步骤。可创建一张只包含功能任务的新表，原表不变。</span>
+          <button class="btn outline" data-testid="simplify-profile" :disabled="dirty || busy || disabled" @click="simplify">精简为新表</button>
+        </div>
         <form v-if="draft && editor && plugin" class="profile-form" @submit.prevent="requestSave">
           <fieldset :disabled="busy || disabled">
-            <component :is="editor.component" :key="editorKey" :plugin="plugin" v-model:config="draft.config">
+            <component :is="editor.component" :key="editorKey" :plugin="plugin" v-bind="enhanced ? { workspace: savedWorkspace } : {}" v-model:config="draft.config">
               <template #heading>
                 <div class="profile-name-line">
                   <label class="profile-name">
@@ -498,10 +647,10 @@ function requestDisable() {
                     {{ dirty ? '有未保存的更改' : status || '已保存' }}
                   </span>
                   <button v-if="storedProfile && !dirty" class="btn primary" type="button" data-testid="run-profile"
-                    :disabled="!valid || pathDirty" :title="pathDirty ? '请先保存或取消启动设置更改' : '只运行本表一次，不改变定时安排'"
+                    :disabled="!valid || pathDirty || workspaceDirty" :title="pathDirty ? '请先保存或取消启动设置更改' : '只运行本表一次，不改变定时安排'"
                     @click="emit('runProfile', storedProfile)"><Play :size="15"/>运行此表</button>
                   <button v-if="dirty" class="btn outline" type="button" data-testid="profile-cancel" @click="cancelEdit">取消</button>
-                  <button class="btn" :class="dirty ? 'primary' : 'outline'" type="submit" data-testid="profile-save" :disabled="!valid || !dirty">
+                  <button class="btn" :class="dirty ? 'primary' : 'outline'" type="submit" data-testid="profile-save" :disabled="!valid || !dirty || workspaceDirty">
                     <Check :size="16"/>保存任务表
                   </button>
                 </footer>
@@ -619,7 +768,7 @@ function requestDisable() {
         <dl class="preset-notes">
           <dt>起始页面</dt><dd>{{ preset.page }}</dd>
           <dt>操作与消耗</dt><dd>{{ preset.effects }}</dd>
-          <dt>验证范围</dt><dd>{{ preset.limits }}</dd>
+          <dt>注意事项</dt><dd>{{ preset.limits }}</dd>
         </dl>
         <label v-if="preset.review" class="preset-review">
           <input v-model="presetReviewed" type="checkbox" data-testid="preset-review">{{ preset.review }}
@@ -653,7 +802,11 @@ function requestDisable() {
 .detail-hero h1 { color: #19243d; font-size: 29px; width: fit-content; }
 .back-link { width: fit-content; gap: 4px; font-size: 12px; color: #465577; min-height: 23px; }
 .back-link:hover { color: var(--plugin-accent); }
-.detail-tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+.workspace > footer { position: sticky; z-index: 2; bottom: 0; background: white; padding: 12px 0; }
+.update-plugin { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 14px; margin: 0 0 14px; border-radius: 10px; background: #f4f6ff; color: #465577; font-size: 13px; }
+.update-plugin button, .detail-tabs button { flex-shrink: 0; }
+.live-dot { background: #00ab84; width: 7px; height: 7px; border-radius: 50%; }
+.detail-tabs { display: flex; flex-wrap: wrap; gap: 22px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
 .detail-tabs button {
   gap: 7px; min-height: 48px; padding: 0 2px; border-bottom: 2px solid transparent;
   color: #4e5e7a; font-size: 14px; font-weight: 600;

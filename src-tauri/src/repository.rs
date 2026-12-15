@@ -28,7 +28,21 @@ pub fn initialize(dir: &Path, testing: bool) -> io::Result<()> {
     fs::create_dir_all(&root)?;
     let _ = ROOT.set(root);
     if cfg!(debug_assertions) && testing {
-        let _ = TEST_REPO.set(Path::new(env!("CARGO_MANIFEST_DIR")).join("../registry"));
+        let repository = match std::env::var_os("ONEMANAGER_DEV_REGISTRY_DIR") {
+            None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../registry"),
+            Some(path) => {
+                let data = dir.canonicalize()?;
+                let fixture = PathBuf::from(path).canonicalize()?;
+                if !fixture.is_dir() || fixture == data || !fixture.starts_with(&data) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "测试仓库必须位于隔离数据目录内。",
+                    ));
+                }
+                fixture
+            }
+        };
+        let _ = TEST_REPO.set(repository);
     }
     Ok(())
 }

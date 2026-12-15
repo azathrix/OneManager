@@ -82,6 +82,7 @@ fn compatible(check: &Check) -> bool {
             | Assist::AutoCombat { .. }
             | Assist::ResetMouse { .. }
             | Assist::Combined {
+                duration_seconds: 1..,
                 auto_login: false,
                 fast_travel: false,
                 ..

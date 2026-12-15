@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 pub(super) mod combat;
 mod single_login;
 
+const ASSIST_HEARTBEAT: Duration = Duration::from_secs(60);
+
 pub(super) fn prepare_login(io: &impl Control, starting: bool) -> Result<(), String> {
     single_login::prepare(io, starting)
 }
@@ -56,6 +58,8 @@ pub(super) enum Assist {
         healer_slot: u8,
         #[serde(default = "default_heal_percent")]
         heal_below_percent: u8,
+        #[serde(default)]
+        rotation: Vec<combat::RotationStep>,
     },
     ResetMouse {
         duration_seconds: u64,
@@ -89,6 +93,8 @@ pub(super) enum Assist {
         healer_slot: u8,
         #[serde(default = "default_heal_percent")]
         heal_below_percent: u8,
+        #[serde(default)]
+        rotation: Vec<combat::RotationStep>,
     },
 }
 
@@ -217,6 +223,7 @@ impl Assist {
             team_characters,
             healer_slot,
             heal_below_percent,
+            rotation,
             ..
         }
         | Self::Combined {
@@ -228,6 +235,7 @@ impl Assist {
             team_characters,
             healer_slot,
             heal_below_percent,
+            rotation,
             ..
         }) = self
         else {
@@ -242,7 +250,8 @@ impl Assist {
             *healer_slot,
             *heal_below_percent,
         )?
-        .with_heavy_attack(*heavy_attack_ms)?;
+        .with_heavy_attack(*heavy_attack_ms)?
+        .with_rotation(rotation)?;
         Ok((!matches!(
             self,
             Self::Combined {
@@ -255,10 +264,15 @@ impl Assist {
 
     pub(super) fn validate(&self) -> Result<(), String> {
         let (seconds, interval) = self.timing();
-        if !(2..=3600).contains(&seconds) {
-            return Err("辅助时长须为 2 至 3600 秒".into());
+        let combined = matches!(self, Self::Combined { .. });
+        if !(combined && seconds == 0 || (2..=3600).contains(&seconds)) {
+            return Err(if combined {
+                "持续辅助时长须为 0（直到取消）或 2 至 3600 秒".into()
+            } else {
+                "辅助时长须为 2 至 3600 秒".into()
+            });
         }
-        if !(300..=3000).contains(&interval) || interval >= seconds * 1000 {
+        if !(300..=3000).contains(&interval) || (seconds != 0 && interval >= seconds * 1000) {
             return Err("识别间隔须为 300 至 3000 毫秒，且短于辅助时长".into());
         }
         match self {
@@ -313,8 +327,8 @@ impl Assist {
         }
         let interval = Duration::from_millis(interval_ms);
         let start = Instant::now();
-        let limit = Duration::from_secs(seconds);
-        let deadline = start + limit;
+        let deadline = (seconds > 0).then(|| start + Duration::from_secs(seconds));
+        let mut samples = deadline.map(|_| seconds * 1000 / interval_ms);
         let options = self.options();
         let mut combat = self.combat_options()?.map(combat::State::new);
         let team_ocr = combat.as_ref().is_some_and(combat::State::uses_team);
@@ -325,25 +339,42 @@ impl Assist {
                 io.read(false).map(combat::Frame::from)
             }
         };
-        let mut counts = [0; Kind::NAMES.len()];
+        let mut counts = [0_u64; Kind::NAMES.len()];
         let mut last: Option<Action> = None;
         let mut dialog_requested = None;
-        io.progress(&format!("正在观察辅助画面，最长 {seconds} 秒"));
+        let mut last_heartbeat = start;
+        if deadline.is_some() {
+            io.progress(&format!("正在观察辅助画面，最长 {seconds} 秒"));
+        } else {
+            io.progress("正在持续观察辅助画面，直到取消");
+        }
         let mut previous_lines = read()?;
         let mut previous = options.observe(&previous_lines, false)?;
 
-        for _ in 0..(seconds * 1000 / interval_ms) {
-            if limit.saturating_sub(start.elapsed()) <= interval {
+        loop {
+            if let Some(left) = &mut samples {
+                if *left == 0 {
+                    break;
+                }
+                *left -= 1;
+            }
+            if deadline.is_some_and(|end| end.saturating_duration_since(Instant::now()) <= interval)
+            {
                 break;
             }
             io.wait(interval_ms)?;
-            if start.elapsed() >= limit {
+            if deadline.is_some_and(|end| Instant::now() >= end) {
                 break;
             }
             let current_lines = read()?;
-            let elapsed = start.elapsed();
-            if elapsed >= limit {
+            let sampled_at = Instant::now();
+            let elapsed = sampled_at.duration_since(start);
+            if deadline.is_some_and(|end| sampled_at >= end) {
                 break;
+            }
+            if deadline.is_none() && sampled_at.duration_since(last_heartbeat) >= ASSIST_HEARTBEAT {
+                io.progress("持续辅助仍在观察画面");
+                last_heartbeat = sampled_at;
             }
             let skip_requested = dialog_requested.is_some_and(|requested| {
                 elapsed.saturating_sub(requested) < Duration::from_secs(8)
@@ -451,6 +482,7 @@ impl Kind {
 pub(super) enum Input {
     Click(Point),
     HoldLeft(Point, Duration),
+    RotationHeavy(Point, Duration),
     Key(u16),
     Move(Point),
 }
@@ -459,23 +491,49 @@ impl Input {
     fn send(self, io: &impl Control) -> Result<(), String> {
         match self {
             Self::Click(point) => io.click(point),
-            Self::HoldLeft(point, duration) => io.hold_left(point, duration, combat::watch_hold),
+            Self::HoldLeft(point, duration) | Self::RotationHeavy(point, duration) => {
+                io.hold_left(point, duration, combat::watch_hold)
+            }
             Self::Key(key) => io.key(key),
             Self::Move(point) => io.move_to(point),
         }
     }
 
-    pub(super) fn send_combat(self, io: &impl Control, deadline: Instant) -> Result<(), String> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+    pub(super) fn send_combat(
+        self,
+        io: &impl Control,
+        deadline: impl Into<Option<Instant>>,
+    ) -> Result<(), String> {
+        self.send_combat_guarded(io, deadline, |_| Ok(()))
+    }
+
+    pub(super) fn send_combat_guarded(
+        self,
+        io: &impl Control,
+        deadline: impl Into<Option<Instant>>,
+        mut observe: impl FnMut(&[Line]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let remaining = deadline
+            .into()
+            .map(|end| end.saturating_duration_since(Instant::now()));
+        if remaining == Some(Duration::ZERO) {
             return Err("战斗观察时限已到。".into());
         }
-        if let Self::HoldLeft(point, duration) = self {
-            if remaining < duration {
-                return io.click(point);
+        match self {
+            Self::HoldLeft(point, duration) if remaining.is_some_and(|left| left < duration) => {
+                io.click(point)
             }
+            Self::RotationHeavy(_, duration) if remaining.is_some_and(|left| left < duration) => {
+                Err("战斗观察时限不足以完成战斗轴重击，未按下鼠标。".into())
+            }
+            Self::HoldLeft(point, duration) | Self::RotationHeavy(point, duration) => {
+                io.hold_left(point, duration, |lines| {
+                    combat::watch_hold(lines)?;
+                    observe(lines)
+                })
+            }
+            _ => self.send(io),
         }
-        self.send(io)
     }
 }
 
@@ -538,7 +596,7 @@ fn find_button<'a>(
     }))
 }
 
-fn blocked(lines: &[Line]) -> bool {
+pub(super) fn blocked(lines: &[Line]) -> bool {
     has(
         lines,
         &[
@@ -689,7 +747,7 @@ fn health_number(text: &str) -> Option<(u32, u32)> {
     (current <= total && total >= 100).then_some((current, total))
 }
 
-fn health_readings(lines: &[Line]) -> impl Iterator<Item = (u32, u32)> + '_ {
+pub(super) fn health_readings(lines: &[Line]) -> impl Iterator<Item = (u32, u32)> + '_ {
     lines.iter().filter_map(|line| {
         if !(0.32..0.68).contains(&line.x) || !(0.83..0.995).contains(&line.y) {
             return None;
@@ -720,7 +778,7 @@ fn is_f_key(line: &Line) -> bool {
         })
 }
 
-fn f_prompt(lines: &[Line]) -> Option<(&Line, &Line, String)> {
+pub(super) fn f_prompt(lines: &[Line]) -> Option<(&Line, &Line, String)> {
     let key = unique(lines.iter().filter(|line| is_f_key(line)))?;
     let combined = compact(key);
     if combined != "F" {
@@ -1051,6 +1109,167 @@ mod tests {
         assert!(parse(config.clone()).is_err());
         config["params"]["unexpected"] = json!(true);
         assert!(serde_json::from_value::<Assist>(config).is_err());
+    }
+
+    #[test]
+    fn only_combined_assist_can_observe_until_cancelled() {
+        let mut config = combo();
+        config["params"]["durationSeconds"] = json!(0);
+        let task: Assist = serde_json::from_value(config).unwrap();
+        let io = Fake {
+            cancel_on_wait: true,
+            ..Default::default()
+        };
+        assert_eq!(task.run(&io), Err("任务已取消".into()));
+        assert_eq!(*io.messages.borrow(), ["正在持续观察辅助画面，直到取消"]);
+        assert!(io.sent.borrow().is_empty());
+
+        let single: Assist = serde_json::from_value(json!({"taskId":"auto-combat","params":{
+            "durationSeconds":0,"sampleIntervalMs":400,"useResonanceSkill":true,"useLiberation":false
+        }}))
+        .unwrap();
+        assert!(single.validate().is_err());
+    }
+
+    #[test]
+    fn custom_rotation_checks_bounds_and_keeps_empty_rotation_optional() {
+        let parse = |rotation| {
+            let mut config = combo();
+            config["params"]["autoCombat"] = json!(true);
+            config["params"]["rotation"] = rotation;
+            serde_json::from_value::<Assist>(config)
+                .map_err(|error| error.to_string())?
+                .combat_options()
+                .map(|settings| combat::State::new(settings.unwrap()).uses_team())
+        };
+        let step = json!({"slot":1,"action":"basic","ms":80});
+        assert_eq!(parse(json!([])), Ok(false));
+        assert_eq!(
+            parse(json!([{"slot":3,"action":"wait","ms":5000}])),
+            Ok(true)
+        );
+        assert_eq!(parse(json!(vec![step.clone(); 32])), Ok(true));
+        assert!(parse(json!(vec![step; 33])).is_err());
+        for step in [
+            json!({"slot":0,"action":"basic","ms":80}),
+            json!({"slot":4,"action":"basic","ms":80}),
+            json!({"slot":1,"action":"basic","ms":79}),
+            json!({"slot":1,"action":"basic","ms":5001}),
+            json!({"slot":1,"action":"attack","ms":80}),
+            json!({"slot":1,"action":"basic","ms":80,"extra":true}),
+        ] {
+            assert!(parse(json!([step])).is_err());
+        }
+    }
+
+    #[test]
+    fn custom_rotation_waits_for_confirmed_switch_and_loops_at_configured_intervals() {
+        let task: Assist = serde_json::from_value(json!({"taskId":"auto-combat","params":{
+            "durationSeconds":10,"sampleIntervalMs":400,"useResonanceSkill":false,"useLiberation":false,
+            "rotation":[{"slot":2,"action":"wait","ms":500},{"slot":2,"action":"skill","ms":80},
+                {"slot":2,"action":"echo","ms":80},{"slot":2,"action":"ultimate","ms":80},
+                {"slot":2,"action":"jump","ms":80},{"slot":2,"action":"dodge","ms":80},
+                {"slot":2,"action":"heavy","ms":750},{"slot":2,"action":"basic","ms":80}]
+        }}))
+        .unwrap();
+        let io = Fake::default();
+        let mut state = combat::State::new(task.combat_options().unwrap().unwrap());
+        let first = fight(1, "12000/12000");
+        let second = fight(2, "12000/12000");
+        let mut cooling = second.clone();
+        cooling.push(line("3.2", 0.84, 0.9));
+        let mut next = |before: &[Line], after: &[Line], ms| {
+            state
+                .next(&io, before, after, Duration::from_millis(ms))
+                .unwrap()
+        };
+        assert!(next(&hud(), &first, 0).is_none());
+        assert!(matches!(next(&first, &first, 100), Some(Input::Key(50))));
+        assert!(next(&first, &second, 200).is_none());
+        assert!(next(&second, &second, 300).is_none()); // wait step
+        assert!(next(&second, &second, 799).is_none());
+        assert!(next(&cooling, &second, 800).is_none()); // confirmed skill cooldown in one frame
+        assert!(next(&second, &second, 879).is_none());
+        assert!(matches!(next(&second, &second, 880), Some(Input::Key(81))));
+        assert!(matches!(next(&second, &second, 960), Some(Input::Key(82))));
+        assert!(matches!(next(&second, &second, 1040), Some(Input::Key(32))));
+        assert!(matches!(
+            next(&second, &second, 1120),
+            Some(Input::Key(0xA0))
+        ));
+        let heavy = next(&second, &second, 1200).unwrap();
+        assert!(
+            matches!(heavy, Input::RotationHeavy(_, duration) if duration == Duration::from_millis(750))
+        );
+        assert!(next(&second, &second, 1949).is_none());
+        assert!(matches!(
+            next(&second, &second, 1950),
+            Some(Input::Click(_))
+        ));
+        assert!(next(&second, &second, 2030).is_none()); // returned to wait step
+        assert!(matches!(next(&second, &second, 2530), Some(Input::Key(69))));
+    }
+
+    #[test]
+    fn custom_heavy_respects_deadlines_and_releases_on_cancel_or_guard() {
+        let heavy = Input::RotationHeavy((0.5, 0.5), Duration::from_millis(750));
+        let io = Fake::default();
+        assert!(heavy
+            .send_combat(&io, Instant::now() + Duration::from_millis(500))
+            .is_err());
+        assert!(io.sent.borrow().is_empty());
+
+        let io = Fake {
+            cancel_during_hold: true,
+            ..Default::default()
+        };
+        assert_eq!(heavy.send_combat(&io, None), Err("任务已取消".into()));
+        assert_eq!(io.released.get(), 1);
+
+        let io = Fake {
+            held_frames: vec![hud()],
+            ..Default::default()
+        };
+        assert_eq!(
+            heavy.send_combat_guarded(&io, None, |_| Err("已切换场次".into())),
+            Err("已切换场次".into())
+        );
+        assert_eq!(io.released.get(), 1);
+    }
+
+    #[test]
+    fn confirmed_arena_still_needs_positive_health_and_unambiguous_slots() {
+        let rotation = serde_json::from_value::<Vec<combat::RotationStep>>(
+            json!([{"slot":1,"action":"basic","ms":80}]),
+        )
+        .unwrap();
+        let settings = combat::Settings::new(false, false, false, false, "", 0, 40)
+            .unwrap()
+            .with_rotation(&rotation)
+            .unwrap();
+        let mut state = combat::State::new(settings);
+        let io = Fake::default();
+        let mut lines = fight(1, "12000/12000");
+        lines[0].text = "特征码：123456789".into();
+        lines.remove(2); // Unlike field combat, the caller verifies arena-specific markers.
+        let valid = combat::Frame::from(lines.clone());
+        let mut zero_hp = lines.clone();
+        zero_hp[1].text = "0/12000".into();
+        let zero_hp = combat::Frame::from(zero_hp);
+        lines.pop();
+        let missing_slot = combat::Frame::from(lines);
+        assert!(state
+            .next_confirmed_arena(&io, &valid, &zero_hp, Duration::ZERO)
+            .unwrap()
+            .is_none());
+        assert!(state
+            .next_confirmed_arena(&io, &valid, &missing_slot, Duration::ZERO)
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            state.next_confirmed_arena(&io, &valid, &valid, Duration::ZERO),
+            Ok(Some(Input::Click(_)))
+        ));
     }
 
     #[test]

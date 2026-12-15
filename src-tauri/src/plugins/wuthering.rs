@@ -7,6 +7,8 @@ mod echo;
 mod farm;
 #[cfg(test)]
 mod fixtures;
+mod flows;
+mod wastes;
 use super::desktop::{Job, Session};
 use super::{fail, input_access, Diagnosis, Plugin, Task};
 use crate::{
@@ -41,6 +43,17 @@ pub(super) const PLUGIN: Plugin = Plugin {
 struct Settings {
     game_path: String,
     tasks: Vec<Step>,
+    flow_version: Option<u8>,
+    #[serde(default)]
+    resident: bool,
+    #[serde(rename = "teamBindings")]
+    _team_bindings: Option<Value>,
+}
+
+struct Table {
+    path: String,
+    checks: Vec<(String, Check)>,
+    automatic_handoff: bool,
 }
 
 #[derive(Deserialize)]
@@ -88,6 +101,11 @@ enum Check {
         claim_goals: bool,
         claim_milestones: bool,
     },
+    WhimperingWastes {
+        max_minutes: u64,
+        first_combat: farm::FarmCombat,
+        second_combat: farm::FarmCombat,
+    },
     ReviewRewards {
         sample_interval_ms: u64,
         require_explicit_status: bool,
@@ -128,6 +146,14 @@ impl Check {
                 a.validate()?;
                 Ok(check)
             }
+            Self::WhimperingWastes {
+                max_minutes,
+                ref first_combat,
+                ref second_combat,
+            } => {
+                wastes::validate(max_minutes, first_combat, second_combat)?;
+                Ok(check)
+            }
             Self::ClaimDaily {
                 claim_goals: false,
                 claim_milestones: false,
@@ -158,6 +184,7 @@ impl Check {
             Self::Farm(a) => a.name(),
             Self::Assist(a) => a.name(),
             Self::ClaimDaily { .. } => "领取日常奖励",
+            Self::WhimperingWastes { .. } => "冥歌海墟",
             Self::ReturnWorld { .. } => "返回大世界",
             Self::ProbeWindow { .. } => "检查后台画面",
             Self::InspectDaily { .. } => "检查日常活跃度",
@@ -174,6 +201,9 @@ impl Check {
 }
 
 fn automatic_launch_login(checks: &[(String, Check)]) -> bool {
+    if needs_open_challenge(checks) {
+        return false;
+    }
     let mut needs_login = false;
     for (_, check) in checks {
         match check {
@@ -190,8 +220,15 @@ fn automatic_launch_login(checks: &[(String, Check)]) -> bool {
     needs_login
 }
 
+fn needs_open_challenge(checks: &[(String, Check)]) -> bool {
+    checks
+        .iter()
+        .find(|(_, check)| !check.read_only())
+        .is_some_and(|(_, check)| matches!(check, Check::WhimperingWastes { .. }))
+}
+
 fn validate_manifest(tasks: &[Task]) -> Result<(), String> {
-    if tasks.len() != 28 {
+    if tasks.len() != 29 {
         return Err("鸣潮插件缺少任务类型".into());
     }
     for task in tasks {
@@ -216,14 +253,22 @@ fn validate_manifest(tasks: &[Task]) -> Result<(), String> {
     Ok(())
 }
 
-fn parse(value: &Value) -> Result<(String, Vec<(String, Check)>), String> {
+fn parse(value: &Value) -> Result<Table, String> {
     let settings: Settings = serde_json::from_value(value.clone())
         .map_err(|_| "鸣潮任务表参数无效，请在插件页重新保存".to_owned())?;
+    let automatic_handoff = match settings.flow_version {
+        None => false,
+        Some(1) => true,
+        Some(_) => return Err("鸣潮任务表的流程版本不受支持".into()),
+    };
     if settings.game_path.chars().any(char::is_control) || settings.game_path.len() > 1024 {
         return Err("客户端路径格式无效".into());
     }
     if !(1..=32).contains(&settings.tasks.len()) {
         return Err("每张鸣潮任务表须包含 1 至 32 项任务".into());
+    }
+    if settings.resident && (settings.tasks.len() != 1 || !settings.tasks[0].enabled) {
+        return Err("常驻辅助任务表须包含一项已启用的持续辅助".into());
     }
     let mut ids = std::collections::HashSet::new();
     let mut checks = Vec::with_capacity(settings.tasks.len());
@@ -237,6 +282,16 @@ fn parse(value: &Value) -> Result<(String, Vec<(String, Check)>), String> {
         }
         let check = Check::parse(&step.task_id, &step.params)
             .map_err(|e| format!("第 {} 项任务，{e}", index + 1))?;
+        let indefinite = matches!(
+            check,
+            Check::Assist(assist::Assist::Combined {
+                duration_seconds: 0,
+                ..
+            })
+        );
+        if indefinite != settings.resident {
+            return Err("仅常驻辅助任务表可使用不限时的持续辅助".into());
+        }
         if step.enabled {
             checks.push((step.id.clone(), check));
         }
@@ -244,7 +299,11 @@ fn parse(value: &Value) -> Result<(String, Vec<(String, Check)>), String> {
     if checks.is_empty() {
         return Err("请至少启用一项任务。".into());
     }
-    Ok((settings.game_path, checks))
+    Ok(Table {
+        path: settings.game_path,
+        checks,
+        automatic_handoff,
+    })
 }
 
 type Point = (f32, f32);
@@ -435,6 +494,11 @@ fn execute_step(io: &impl Control, check: &Check) -> (StepStatus, String) {
         Check::Assist(task) => return task.outcome(io),
         Check::Echo(task) => return task.outcome(io),
         Check::Farm(task) => return task.outcome(io),
+        Check::WhimperingWastes {
+            max_minutes,
+            first_combat,
+            second_combat,
+        } => return wastes::run(io, *max_minutes, first_combat, second_combat),
         Check::Accounts(accounts) => accounts.run(io),
         _ => run_check(io, check),
     };
@@ -460,6 +524,7 @@ fn run_check(io: &impl Control, check: &Check) -> Result<String, String> {
         Check::Echo(ref a) => a.run(io),
         Check::Farm(ref a) => a.run(io),
         Check::Assist(ref a) => a.run(io),
+        Check::WhimperingWastes { .. } => Err("冥歌海墟须从主任务表运行".into()),
         Check::ClaimDaily {
             sample_interval_ms,
             auto_navigate,
@@ -551,12 +616,16 @@ fn run(
     };
     let mut retryable = false;
     let mut execute = || -> Result<String, String> {
-        let (path, checks) = parse(value)?;
+        let Table {
+            path,
+            checks,
+            automatic_handoff,
+        } = parse(value)?;
         job.check()?;
         job.progress("正在核对游戏安装、签名和后台窗口…");
         let (w, starting) = crate::game_window::connect_wuthering(
             &path,
-            allow_start,
+            allow_start && !needs_open_challenge(&checks),
             || job.check(),
             |ms| job.wait(ms),
             |note| job.progress(note),
@@ -586,7 +655,11 @@ fn run(
                         require_daily_page: false
                     }
                 );
-            let (mut status, mut text) = execute_step(&io, check);
+            let (mut status, mut text) = if automatic_handoff {
+                flows::execute_step(&io, check, checks.get(index + 1).map(|(_, check)| check))
+            } else {
+                execute_step(&io, check)
+            };
             if matches!(check, Check::ProbeWindow { .. }) && status == StepStatus::Success {
                 let access = input_access(w.check_input_access())
                     .unwrap_or_else(|reason| format!("受限，{reason}"));
@@ -635,7 +708,7 @@ mod tests {
             "durationSeconds":10,"sampleIntervalMs":500
         }});
         let prepares = |tasks: Vec<Value>| {
-            let (_, checks) = parse(&json!({"gamePath":"","tasks":tasks})).unwrap();
+            let Table { checks, .. } = parse(&json!({"gamePath":"","tasks":tasks})).unwrap();
             automatic_launch_login(&checks)
         };
         assert!(!prepares(vec![probe.clone(), inspect]));
@@ -651,7 +724,7 @@ mod tests {
             {"id":"off","enabled":false,"taskId":"probe-window","params":{"requireDailyPage":true}},
             {"id":"on","taskId":"probe-window","params":{"requireDailyPage":false}}
         ]});
-        let (_, steps) = parse(&config).unwrap();
+        let Table { checks: steps, .. } = parse(&config).unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].0, "on");
         config["tasks"][1]["enabled"] = json!(false);
@@ -662,12 +735,41 @@ mod tests {
     }
 
     #[test]
+    fn flow_version_and_resident_are_validated_independently_of_team_references() {
+        let manifest: Value = serde_json::from_str(PLUGIN.manifest).unwrap();
+        let continuous = manifest["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["id"] == "continuous-assist")
+            .unwrap();
+        let mut config = json!({
+            "gamePath":"","flowVersion":1,"teamBindings":{"assist":"test-team"},
+            "tasks":[{"id":"assist","taskId":"continuous-assist","params":continuous["defaults"]}]
+        });
+        assert!(parse(&config).unwrap().automatic_handoff);
+        config["flowVersion"] = json!(2);
+        assert!(parse(&config).is_err());
+        config.as_object_mut().unwrap().remove("flowVersion");
+        assert!(!parse(&config).unwrap().automatic_handoff);
+        config["resident"] = json!(true);
+        assert!(parse(&config).is_err());
+        config["tasks"][0]["params"]["durationSeconds"] = json!(0);
+        assert!(parse(&config).is_ok());
+        config["resident"] = json!(false);
+        assert!(parse(&config).is_err());
+        config["resident"] = json!(true);
+        config["tasks"][0]["enabled"] = json!(false);
+        assert!(parse(&config).is_err());
+    }
+
+    #[test]
     fn ordered_instances_keep_their_individual_parameters() {
         let mut v = json!({"gamePath":"","tasks":[
             {"id":"a","taskId":"inspect-daily","params":{"sampleIntervalMs":400,"minimumScore":0}},
             {"id":"b","taskId":"inspect-daily","params":{"sampleIntervalMs":1500,"minimumScore":120}}
         ]});
-        let (_, tasks) = parse(&v).unwrap();
+        let Table { checks: tasks, .. } = parse(&v).unwrap();
         assert_eq!(
             tasks,
             [

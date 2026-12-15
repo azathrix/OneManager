@@ -14,6 +14,7 @@ const emit = defineEmits<{
   select: [id: string]; games: []; schedule: []; cancel: [id: string]; run: [group: Group]
   manual: [profiles: Profile[]]; createTable: [gameId: string]; locate: [gameId: string, profileId?: string]
 }>()
+const resident = computed(() => props.active?.group.id.startsWith('resident:'))
 const items = computed(() => props.active?.group.items ?? [])
 const savedItems = computed(() => props.current ? resolveGroup(props.current, props.profiles, props.today)?.items : undefined)
 const taskCount = (item: Item) => Array.isArray(item.config?.tasks) ? item.config.tasks.filter(row => row.enabled !== false).length : 1
@@ -54,16 +55,17 @@ const completed = computed(() => {
         <h2 class="truncate">{{ active.group.name }}</h2>
         <div v-if="focus" class="flex stage">
           <GameIcon :id="focus.gameId" :title="gameTitle(focus.gameId)"/><b>{{ gameTitle(focus.gameId) }}</b>
-          <span class="truncate">{{ focus.profileName || '旧版任务' }}</span><ChevronRight :size="13"/>
+          <span class="truncate">{{ resident ? '常驻辅助' : focus.profileName || '旧版任务' }}</span><ChevronRight :size="13"/>
           <span class="truncate" :title="message" data-testid="live-message">{{ step?.name || message || '等待执行' }}</span>
         </div>
         <small v-if="progressNote" class="progress-note" data-testid="live-detail" aria-live="polite">{{ progressNote }}</small>
-        <progress :value="completed + Math.max(0,position)" :max="total || 1" aria-label="任务进度"/>
+        <progress v-if="!resident" :value="completed + Math.max(0,position)" :max="total || 1" aria-label="任务进度"/>
         <div class="flex actions">
           <button class="btn danger" data-testid="cancel-run" :disabled="cancelling" @click="emit('cancel', active.id)">
-            <Square :size="12" fill="currentColor"/>取消本轮
+            <Square :size="12" fill="currentColor"/>{{ resident ? '停止辅助' : '取消本轮' }}
           </button>
-          <small class="truncate">
+          <small v-if="resident" class="truncate">调度开始前自动停止</small>
+          <small v-else class="truncate">
             {{ last && last.number > 1 ? '重试 ' + (last.number - 1) + ' · ' : '' }}
             {{ step ? '表内第 ' + (position + 1) + ' / ' + rows.length + ' 项' : '已完成 ' + completed + ' / ' + total + ' 项' }}
             {{ next ? ' · 下一步 ' + next : '' }}
@@ -74,7 +76,7 @@ const completed = computed(() => {
     <ManualQueue v-if="ready" :profiles="profiles" :installed="installed" :busy="busy"
       @run="emit('manual', $event)" @games="emit('games')" @create-table="emit('createTable', $event)"/>
     <p v-else class="loading" role="status">正在读取任务表…</p>
-    <section v-if="current && !active" class="saved-schedules" aria-labelledby="saved-schedule-title">
+    <section v-if="current && (!active || resident)" class="saved-schedules" aria-labelledby="saved-schedule-title">
       <div class="schedule-icon"><CalendarClock :size="19"/></div>
       <div class="saved-title">
         <h2 id="saved-schedule-title">已保存的调度表</h2>

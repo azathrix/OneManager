@@ -2,7 +2,7 @@ import routes from '../../src-tauri/src/plugins/wuthering/routes.json'
 
 export const echoRoutes = routes
 export const teamExample = '安可，维里奈，散华'
-const specialists = ['安可', '维里奈', '散华', '守岸人', '白芷']
+export const combatCharacters = ['通用', '安可', '维里奈', '散华', '守岸人', '白芷'] as const
 
 interface Field {
   label: string
@@ -89,13 +89,27 @@ export function validField(key: string, value: unknown, initial: unknown) {
   return size >= (field.min ?? 0) && Array.from(value).length <= (field.max ?? 40)
 }
 
-export function optionIssue(id: string, params: Record<string, unknown>) {
-  if (params.combat && typeof params.combat === 'object') params = { ...params, ...params.combat }
+function battleIssue(params: Record<string, unknown>) {
   if (Number(params.heavyAttackMs) > 0 && Number(params.heavyAttackMs) < 200) return '重击时长须为 0 或 200–1500 毫秒。'
   if (Number(params.healerSlot) > 0 && !(params.useResonanceSkill || params.useLiberation)) return '启用治疗位需要开启共鸣技能或共鸣解放。'
   if (typeof params.teamCharacters === 'string' && params.teamCharacters.trim()) {
     const team = params.teamCharacters.split(/[,，]/).map(name => name.trim())
-    if (team.length !== 3 || team.some(name => name !== '通用' && !specialists.includes(name))) return '请按队伍顺序填写三个受支持的角色名，其他角色填通用。'
+    if (team.length !== 3 || team.some(name => !combatCharacters.some(character => character === name))) return '请按队伍顺序填写三个受支持的角色名，其他角色填通用。'
+  }
+  return ''
+}
+
+export function optionIssue(id: string, params: Record<string, unknown>) {
+  if (params.combat && typeof params.combat === 'object') params = { ...params, ...params.combat }
+  const invalidCombat = battleIssue(params)
+  if (invalidCombat) return invalidCombat
+  if (id === 'whimpering-wastes') {
+    for (const [key, half] of [['firstCombat', '上半场'], ['secondCombat', '下半场']]) {
+      const combat = params[key]
+      if (!combat || typeof combat !== 'object' || Array.isArray(combat)) continue
+      const message = battleIssue(combat as Record<string, unknown>)
+      if (message) return `${half}：${message}`
+    }
   }
   if (id === 'claim-daily' && !(params.claimGoals || params.claimMilestones)) return '请至少选择一类日常奖励。'
   if (id === 'continuous-assist' && !['autoLogin', 'skipDialog', 'fastTravel', 'autoPickup', 'autoCombat', 'resetMouse'].some(key => params[key])) return '请至少开启一项辅助。'

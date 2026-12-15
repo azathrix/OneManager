@@ -4,7 +4,7 @@ mod materials;
 mod routes;
 
 use super::{assist, compact, daily, has, same, Control, Line, Point, StepStatus};
-use assist::combat::{self, Frame, Settings, State};
+use assist::combat::{self, Frame, RotationStep, Settings, State};
 use serde::Deserialize;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -102,10 +102,11 @@ pub(super) struct FarmCombat {
     healer_slot: u8,
     heal_below_percent: Option<u8>,
     heavy_attack_ms: u64,
+    rotation: Vec<RotationStep>,
 }
 
 impl FarmCombat {
-    fn settings(&self, use_liberation: bool) -> Result<Settings, String> {
+    pub(super) fn settings(&self, use_liberation: bool) -> Result<Settings, String> {
         Settings::new(
             self.use_resonance_skill.unwrap_or(true),
             self.use_liberation.unwrap_or(use_liberation),
@@ -115,7 +116,8 @@ impl FarmCombat {
             self.healer_slot,
             self.heal_below_percent.unwrap_or(40),
         )?
-        .with_heavy_attack(self.heavy_attack_ms)
+        .with_heavy_attack(self.heavy_attack_ms)?
+        .with_rotation(&self.rotation)
     }
 }
 
@@ -1527,6 +1529,9 @@ impl Plan<'_> {
                     previous.clear();
                     continue;
                 }
+                if combat.rotation_engaged() {
+                    continue;
+                }
             }
             let action = if !fought
                 && confirmed_target
@@ -1665,6 +1670,48 @@ mod tests {
     fn simulate_paid_exit(io: &Screens) {
         io.twice(paid_receipt(), false);
         io.twice(world_frame(), false);
+    }
+
+    #[test]
+    fn simulation_confirms_rotation_slot_before_action_and_settlement() {
+        let io = Screens::default();
+        setup_simulation(&io, 40);
+        let mut frames = io.frames.borrow_mut();
+        let slot = |number: &str, y| Line {
+            width: 0.01,
+            ..line(number, 0.909, y)
+        };
+        let fight = &mut frames[4].0;
+        fight.extend([slot("2", 0.328), slot("3", 0.450)]);
+        let first = frames[4].clone();
+        frames[5] = first.clone();
+        let mut switched = first.clone();
+        switched.0[3] = slot("1", 0.206);
+        frames.insert(6, first);
+        frames.insert(7, switched.clone()); // The first pair disagrees on the active slot.
+        frames.insert(8, switched.clone());
+        frames.insert(9, switched);
+        drop(frames);
+        simulate_paid_exit(&io);
+
+        let task: Farm =
+            serde_json::from_value(serde_json::json!({"taskId":"simulation","params":{
+                "material":"贝币","runs":1,"waveplateLimit":40,"untilDaily":false,
+                "combat":{"rotation":[{"slot":2,"action":"skill","ms":80}]}
+            }}))
+            .unwrap();
+        assert!(task.run(&io).unwrap().contains("已核实 1 轮，消耗 40/40"));
+        assert_eq!(
+            *io.actions.borrow(),
+            [
+                "click 0.9 0.61",
+                "click 0.83 0.9",
+                "key 50",
+                "key 69",
+                "click 0.64 0.7",
+                "click 0.36 0.84"
+            ]
+        );
     }
 
     #[test]

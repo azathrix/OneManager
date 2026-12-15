@@ -126,6 +126,23 @@ fn delete_group(engine: State<Engine>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn save_workspace(
+    engine: State<Engine>,
+    game_id: String,
+    expected: Option<serde_json::Value>,
+    workspace: serde_json::Value,
+    changes: Vec<(Profile, serde_json::Value)>,
+    confirmed_groups: Vec<String>,
+) -> Result<(), String> {
+    engine
+        .lock()?
+        .save_workspace(&game_id, expected, workspace, changes, &confirmed_groups)
+}
+#[tauri::command]
+fn start_resident(engine: State<Engine>, item: scheduler::Item) -> Result<(), String> {
+    engine.lock()?.start_resident(item, now())
+}
+#[tauri::command]
 fn run_manual(engine: State<Engine>, confirmed_items: Vec<scheduler::Item>) -> Result<(), String> {
     engine.lock()?.enqueue_manual(&confirmed_items, now())
 }
@@ -216,6 +233,8 @@ fn main() {
             repository::save_repository_settings,
             repository::download_manager,
             run_manual,
+            save_workspace,
+            start_resident,
             save_profile,
             delete_profile,
             save_group,

@@ -12,6 +12,7 @@ pub struct GameSettings {
     launch_on_demand: bool,
     paths: Vec<String>,
     profile_order: Vec<String>,
+    workspace: Option<Value>,
 }
 
 fn check_path(path: &str) -> Result<()> {
@@ -120,7 +121,10 @@ impl Scheduler {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error_message)?;
         tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS game_installations (
+            "CREATE TABLE IF NOT EXISTS plugin_workspaces (
+                game_id TEXT PRIMARY KEY, data TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS game_installations (
                 game_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL,
                 path TEXT, profile_order TEXT NOT NULL DEFAULT '[]',
                 launch_on_demand INTEGER NOT NULL DEFAULT 0
@@ -196,6 +200,7 @@ impl Scheduler {
                 Vec::new()
             };
             settings.push(GameSettings {
+                workspace: super::profiles::workspace(&self.db, &game_id)?,
                 game_id,
                 launch_on_demand,
                 game_path: path.unwrap_or_default(),

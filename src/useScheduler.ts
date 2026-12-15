@@ -142,6 +142,8 @@ export function useScheduler() {
       return true
     },
     runManual: (confirmedItems: Item[]) => change('run_manual', { confirmedItems }),
+    startResident: async (item: Item) => Boolean(await change('start_resident', { item })),
+    saveWorkspace: async (params: Record<string, unknown>) => Boolean(await change('save_workspace', params)),
     savePath: async (gameId: string, gamePath: string, confirmedGroups: string[], launchOnDemand: boolean) =>
       Boolean(await change('save_game_path', { gameId, gamePath, confirmedGroups, launchOnDemand })),
     orderProfiles: async (gameId: string, ids: string[]) => Boolean(await change('order_profiles', { gameId, ids })),

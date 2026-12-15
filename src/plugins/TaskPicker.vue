@@ -6,21 +6,18 @@ import type { PluginTask } from '../model'
 interface TaskNotes {
   page: string
   effects: string
-  verification?: string
 }
 
 const readOnly = '只读取画面，无资源消耗'
 const noWaveplates = '不消耗波片'
 const dailyPage = '索拉指南的活跃度页'
-const needsGameCheck = '待实机验证'
 const notes: Record<string, TaskNotes> = {
-  'probe-window': { page: '已打开的鸣潮窗口，可要求停在活跃度页', effects: readOnly, verification: '已实机验证后台读图' },
-  'inspect-daily': { page: dailyPage, effects: readOnly, verification: '已实机读取活跃度' },
-  'review-rewards': { page: dailyPage, effects: readOnly, verification: '已实机核对可见状态，里程碑样本待补充' },
+  'probe-window': { page: '已打开的鸣潮窗口，可要求停在活跃度页', effects: readOnly },
+  'inspect-daily': { page: dailyPage, effects: readOnly },
+  'review-rewards': { page: dailyPage, effects: readOnly },
   'claim-daily': {
     page: '大世界、索拉指南或活跃度页。关闭自动导航时须先打开活跃度页',
     effects: '领取已达成的日常奖励，不消耗波片',
-    verification: '已实机确认五档均已领取，实际领取和自动导航待验证',
   },
   'return-world': { page: '挑战结算、索拉指南、终端或已处理的福利页', effects: noWaveplates },
   'auto-login': {
@@ -45,6 +42,7 @@ const notes: Record<string, TaskNotes> = {
     page: '当前首领附近，或索拉指南中的讨伐强敌、周本或特殊梦魇入口',
     effects: '仅刷取声骸，不消耗波片或周本领奖次数',
   },
+  'whimpering-wastes': { page: '在冥歌海墟中配好两队并进入挑战', effects: '根据上下半场切换战斗方案，不调整游戏内编队，不领取奖励' },
   'weekly-garden': { page: '大世界、索拉指南或周常乐园主页', effects: '不消耗波片，默认关闭每周奖励领取' },
   'claim-mail': { page: '大世界、终端或邮件页', effects: '领取完整标题匹配的邮件附件，不删除邮件' },
   'claim-all-mail': { page: '大世界、终端或显示批量领取按钮的邮件列表', effects: '领取全部可领附件，不删除邮件' },
@@ -75,7 +73,6 @@ const results = computed(() => {
     notes: notes[task.id] ?? { page: '见任务说明', effects: '见任务参数' },
   })).filter(task => (!category.value || task.category === category.value) && [
     task.name, task.id, task.category, task.description, task.notes.page, task.notes.effects,
-    task.notes.verification ?? needsGameCheck,
   ].some(value => value.toLowerCase().includes(search)))
 })
 
@@ -139,9 +136,6 @@ function add(taskId: string) {
           <dl>
             <dt>起始页面</dt><dd>{{ task.notes.page }}</dd>
             <dt>操作与消耗</dt><dd>{{ task.notes.effects }}</dd>
-            <dt>实机状态</dt><dd class="verification" :class="{ verified: task.notes.verification }">
-              {{ task.notes.verification ?? needsGameCheck }}
-            </dd>
           </dl>
         </li>
       </ul>
@@ -205,8 +199,6 @@ function add(taskId: string) {
 }
 .picker-card dt { color: var(--muted); }
 .picker-card dd { margin: 0; }
-.verification { color: #8a540b; }
-.verification.verified { color: #23654d; }
 @media (max-width: 640px) {
   .picker-heading, .picker-filters, .picker-results { padding-inline: 14px; }
 }

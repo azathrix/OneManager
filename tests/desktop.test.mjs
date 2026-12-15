@@ -9,13 +9,34 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { expect as playwrightExpect } from 'playwright/test';
+import { registerWutheringDesktopTests } from './desktop-wuthering.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const executable = join(root, 'src-tauri', 'target', 'debug', 'onemanager.exe');
 const expect = playwrightExpect.configure({ timeout: 5_000 });
 const windowTasks = ['probe-window', 'inspect-daily', 'review-rewards'];
-const wuthering = JSON.parse(await readFile(new URL('../src-tauri/src/plugins/wuthering.json', import.meta.url), 'utf8'));
+const legacyWuthering = {
+  id: 'wuthering-waves',
+  version: '0.3.15',
+  notes: '按需启动后，常规操作表自动使用客户端保留的登录状态进入游戏。只读表不发送输入。新增独立插件包。',
+  sha256: '45c97a18a66975b5adb85e20105ff1db0dd42fef8447694a38a1d78e313616a3',
+};
+const legacyWutheringTasks = [
+  ['只读检查', ['probe-window', 'inspect-daily', 'review-rewards']],
+  ['日常', ['claim-daily', 'return-world']],
+  ['持续辅助', ['auto-login', 'skip-dialog', 'fast-travel', 'auto-pickup', 'auto-combat', 'reset-mouse', 'continuous-assist']],
+  ['刷取与养成', ['tacet', 'forgery', 'simulation', 'cultivation', 'nightmare-nest', 'farm-echo', 'weekly-garden']],
+  ['其他奖励', ['claim-mail', 'claim-all-mail', 'claim-monthly-card', 'claim-battle-pass', 'use-daily-echo-box']],
+  ['声骸处理', ['merge-discarded-echoes', 'enhance-echoes', 'reconstruct-echo-primary']],
+  ['账号', ['multi-account-daily']],
+].flatMap(([category, tasks]) => tasks.map(id => ({ id, category })));
 const zenless = JSON.parse(await readFile(new URL('../src-tauri/src/plugins/zenless.json', import.meta.url), 'utf8'));
+
+async function desktopData(prefix) {
+  const local = join(root, '.local');
+  await mkdir(local, { recursive: true });
+  return mkdtemp(join(local, prefix + '-'));
+}
 
 async function findLocalPort() {
   const server = createServer().listen(0, '127.0.0.1');
@@ -27,7 +48,7 @@ async function findLocalPort() {
   return port;
 }
 
-async function launchDesktop(t, dataDirectory) {
+async function launchDesktop(t, dataDirectory, { repositoryDirectory } = {}) {
   const webviewDirectory = await mkdtemp(join(dataDirectory, 'webview-'));
   const port = await findLocalPort();
   const child = spawn(executable, [], {
@@ -37,6 +58,7 @@ async function launchDesktop(t, dataDirectory) {
     env: {
       ...process.env,
       ONEMANAGER_DEV_DATA_DIR: dataDirectory,
+      ONEMANAGER_DEV_REGISTRY_DIR: repositoryDirectory,
       WEBVIEW2_USER_DATA_FOLDER: webviewDirectory,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: [
         `--remote-debugging-port=${port}`, '--disable-renderer-backgrounding',
@@ -105,6 +127,22 @@ async function launchDesktop(t, dataDirectory) {
   return { page, stop };
 }
 
+async function launchLegacyDesktop(t, dataDirectory) {
+  const source = join(root, 'registry');
+  const repositoryDirectory = join(dataDirectory, 'legacy-registry');
+  const index = JSON.parse(await readFile(join(source, 'index.json'), 'utf8'));
+  index.plugins = index.plugins.map(plugin => plugin.id === legacyWuthering.id
+    ? { ...plugin, ...legacyWuthering } : plugin);
+  const files = new Set([index.app, ...index.plugins].filter(Boolean).flatMap(entry => [
+    `${entry.id}-${entry.version}.exe`,
+    ...[entry.coverSha256, entry.iconSha256].filter(Boolean).map(hash => `${hash}.jpg`),
+  ]));
+  await mkdir(repositoryDirectory, { recursive: true });
+  await Promise.all([...files].map(file => copyFile(join(source, file), join(repositoryDirectory, file))));
+  await writeFile(join(repositoryDirectory, 'index.json'), JSON.stringify(index));
+  return launchDesktop(t, dataDirectory, { repositoryDirectory });
+}
+
 async function expectGameOrder(page, ids) {
   const rows = page.getByTestId('game-row');
   await expect.poll(() => rows.evaluateAll((elements) =>
@@ -139,13 +177,18 @@ async function saveGamePath(page, path) {
   await expect(page.getByRole('dialog')).toHaveCount(0);
 }
 
-async function createTable(page, name, path) {
+async function installWuthering(page) {
   await page.getByTestId('plugins-nav').click();
   const card = page.getByTestId('plugin-wuthering-waves');
   await expect(card).toHaveAccessibleName('安装插件 鸣潮');
   await card.click();
   await openGame(page);
+}
+
+async function createTable(page, name, path) {
+  await installWuthering(page);
   await page.getByTestId('game-settings-tab').click();
+  await expect(page.getByTestId('plugin-version')).toHaveText('v' + legacyWuthering.version);
   await expect(page.getByTestId('launch-on-demand')).toBeChecked();
   if (path) {
     await saveGamePath(page, path);
@@ -161,7 +204,7 @@ async function createTable(page, name, path) {
   await page.getByTestId('profile-name').fill(name);
   await expect.poll(() => page.getByTestId('task-type-to-add').locator('option').evaluateAll(options =>
     options.map(option => [option.value, option.closest('optgroup')?.label]),
-  )).toEqual(wuthering.tasks.map(task => [task.id, task.category]));
+  )).toEqual(legacyWutheringTasks.map(task => [task.id, task.category]));
   await expect(page.getByTestId('task-row')).toHaveCount(0);
   await addTask(page, 'probe-window');
   await expect(page.getByTestId('task-row')).toHaveCount(1);
@@ -256,7 +299,7 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   const local = join(root, '.local');
   await mkdir(local, { recursive: true });
   const data = await mkdtemp(join(local, 'desktop-plugin-'));
-  const app = await launchDesktop(t, data);
+  const app = await launchLegacyDesktop(t, data);
   const { page } = app;
   const capture = async name => {
     if (process.env.ONEMANAGER_SCREENSHOTS) {
@@ -430,7 +473,7 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   await expect(page.getByTestId('profile-name')).toHaveValue(actual);
   await app.stop();
 
-  const { page: restarted } = await launchDesktop(t, data);
+  const { page: restarted } = await launchLegacyDesktop(t, data);
   await openGame(restarted);
   await expect(restarted.getByTestId('profile-option')).toHaveText([weekend,standard]);
   await expect(restarted.getByTestId('profile-option')).toHaveCount(2);
@@ -442,6 +485,18 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   await expect(restarted.getByTestId('attempt-row')).toContainText(actual);
 });
 
+// The old editor creates the explicit probe rows. Only the current plugin runs them.
+async function openUpgradedTable(t, data, first, name) {
+  await first.stop();
+  const { page } = await launchDesktop(t, data);
+  await openGame(page);
+  await page.getByRole('button', { name: '更新插件', exact: true }).click();
+  await expect(page.getByTestId('game-teams-tab')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('profile-name')).toHaveValue(name);
+  await expect(page.getByTestId('connect-only')).toBeChecked();
+  return page;
+}
+
 // 只读实机验收需显式选择任务。
 const windowAcceptanceTask = process.env.ONEMANAGER_ACCEPT_WINDOW;
 if (windowTasks.includes(windowAcceptanceTask)) {
@@ -449,13 +504,14 @@ if (windowTasks.includes(windowAcceptanceTask)) {
     const local = join(root, '.local');
     await mkdir(local, { recursive: true });
     const data = await mkdtemp(join(local, 'accept-window-'));
-    const { page } = await launchDesktop(t, data);
-    await createTable(page, '只读验收');
-    await expect(page.getByTestId('field-gamePath')).toHaveValue(/Wuthering Waves\.exe$/i);
+    const first = await launchLegacyDesktop(t, data);
+    await createTable(first.page, '只读验收');
+    await expect(first.page.getByTestId('field-gamePath')).toHaveValue(/Wuthering Waves\.exe$/i);
     if (windowAcceptanceTask !== 'probe-window') {
-      await addTask(page, windowAcceptanceTask);
+      await addTask(first.page, windowAcceptanceTask);
     }
-    await saveTable(page, '只读验收');
+    await saveTable(first.page, '只读验收');
+    const page = await openUpgradedTable(t, data, first, '只读验收');
     await newSchedule(page,'只读验收');
     await expect(page.getByTestId('schedule-enabled')).not.toBeChecked();
     await page.getByTestId('save-group').click();
@@ -491,7 +547,7 @@ test('空白桌面引导配置插件，任务组和真实运行记录重启后�
   const local = join(root, '.local');
   await mkdir(local, { recursive: true });
   const dataDirectory = await mkdtemp(join(local, 'desktop-test-'));
-  const first = await launchDesktop(t, dataDirectory);
+  const first = await launchLegacyDesktop(t, dataDirectory);
   const page = first.page;
   const capture = async name => {
     if (process.env.ONEMANAGER_SCREENSHOTS) {
@@ -556,7 +612,7 @@ test('空白桌面引导配置插件，任务组和真实运行记录重启后�
   await capture('history');
 
   await first.stop();
-  const restarted = await launchDesktop(t, dataDirectory);
+  const restarted = await launchLegacyDesktop(t, dataDirectory);
   const reopened = restarted.page;
   await reopened.getByTestId('run-status').click();
   await expect(reopened.getByTestId('attempt-row')).toHaveText([/鸣潮.*首次执行.*失败/s]);
@@ -584,7 +640,7 @@ test('旧版定时组关闭草稿跨页保存时保留最新任务表名称与�
   const local = join(root, '.local');
   await mkdir(local, { recursive: true });
   const data = await mkdtemp(join(local, 'desktop-legacy-'));
-  const first = await launchDesktop(t, data);
+  const first = await launchLegacyDesktop(t, data);
   await createTable(first.page,'旧任务表',join(data,'invalid.exe'));
   await saveTable(first.page,'旧任务表');
   await first.stop();
@@ -609,7 +665,7 @@ test('旧版定时组关闭草稿跨页保存时保留最新任务表名称与�
   // Simulate the first upgrade from the bundled manager with only its SQLite database.
   const upgraded = await mkdtemp(join(local, 'desktop-upgrade-'));
   await copyFile(join(data, 'groups.sqlite3'), join(upgraded, 'groups.sqlite3'));
-  const {page} = await launchDesktop(t,upgraded);
+  const {page} = await launchLegacyDesktop(t, upgraded);
   const id = key => page.getByTestId(key);
   const warning = /定时任务在安装前无法执行/;
   const dashboardWarning = page.getByRole('alert').filter({ hasText: warning });
@@ -664,7 +720,7 @@ test('预设只复制为草稿，停用保留数据，每天和周六可以组�
   const local = join(root, '.local');
   await mkdir(local, {recursive:true});
   const data = await mkdtemp(join(local, 'desktop-presets-'));
-  const {page} = await launchDesktop(t, data);
+  const {page} = await launchLegacyDesktop(t, data);
   const id = key => page.getByTestId(key);
   await id('plugins-nav').click();
   await id('game-view-icons').click();
@@ -895,7 +951,7 @@ test('按本地时钟自动启动，并在同一分钟内保持唯一', {
   const local = join(root, '.local');
   await mkdir(local, { recursive: true });
   const data = await mkdtemp(join(local, 'desktop-clock-'));
-  const { page } = await launchDesktop(t, data);
+  const { page } = await launchLegacyDesktop(t, data);
   const table = '定时路径检查';
   const invalidPath = join(data, 'invalid.exe');
   await createTable(page, table, invalidPath);
@@ -933,7 +989,7 @@ test('任务面板可复制和禁用任务，单表运行只执行确认内容�
   const local = join(root, '.local');
   await mkdir(local, { recursive: true });
   const data = await mkdtemp(join(local, 'desktop-single-'));
-  const first = await launchDesktop(t, data);
+  const first = await launchLegacyDesktop(t, data);
   let page = first.page;
   const id = name => page.getByTestId(name);
   const capture = async name => {
@@ -946,6 +1002,8 @@ test('任务面板可复制和禁用任务，单表运行只执行确认内容�
   await id('task-picker-search').fill('inspect-daily');
   await expect(id('task-picker-card')).toHaveCount(1);
   await expect(id('task-picker-card')).toHaveAttribute('data-task-type', 'inspect-daily');
+  await expect(id('task-picker-card')).toContainText('只读取画面，无资源消耗');
+  await expect(id('task-picker-card')).not.toContainText('实机状态');
   await id('task-picker-add').click();
   await id('field-minimumScore').fill('30');
   await id('task-copy').last().click();
@@ -978,7 +1036,7 @@ test('任务面板可复制和禁用任务，单表运行只执行确认内容�
   await expect(id('game-settings').getByText('游戏设置已保存')).toBeVisible();
   await capture('launch');
   await first.stop();
-  page = (await launchDesktop(t, data)).page;
+  page = (await launchLegacyDesktop(t, data)).page;
   await openGame(page);
   await expect(id('task-toggle').last()).toHaveAttribute('aria-checked','false');
   await id('task-select').last().click();
@@ -1019,7 +1077,7 @@ test('鸣潮和绝区零分开配置，第一款路径错误时继续第二款',
   const local = join(root, '.local');
   await mkdir(local, { recursive: true });
   const data = await mkdtemp(join(local, 'desktop-cross-game-'));
-  const { page } = await launchDesktop(t, data);
+  const { page } = await launchLegacyDesktop(t, data);
   const id = key => page.getByTestId(key);
   await createTable(page, '鸣潮巡检', join(data, 'invalid-ww.exe'));
   await saveTable(page, '鸣潮巡检');
@@ -1206,7 +1264,7 @@ test('缺表游戏可加入定时草稿，手动队列独立保存顺序并生�
   const local = join(root, '.local');
   await mkdir(local, { recursive: true });
   const data = await mkdtemp(join(local, 'desktop-manual-queue-'));
-  const { page } = await launchDesktop(t, data);
+  const { page } = await launchLegacyDesktop(t, data);
   const id = name => page.getByTestId(name);
   const standard = '鸣潮巡检一';
   const later = '鸣潮巡检二';
@@ -1343,14 +1401,14 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
   const local = join(root, '.local');
   await mkdir(local, { recursive: true });
   const data = await mkdtemp(join(local, 'desktop-tasks-'));
-  const app = await launchDesktop(t, data);
+  const app = await launchLegacyDesktop(t, data);
   const page = app.page;
   const name = '插件配置验证';
   await createTable(page, name, join(data,'invalid.exe'));
   const save = page.getByTestId('profile-save');
   const caption = { 'farm-echo': ['boss','测试首领'], 'nightmare-nest': ['nestNames','甲地，乙地'],
     'claim-mail': ['mailSubject','测试附件'], 'use-daily-echo-box': ['boxName','测试声骸箱'] };
-  for (const task of wuthering.tasks.slice(1)) {
+  for (const task of legacyWutheringTasks.slice(1)) {
     await addTask(page, task.id);
     if (caption[task.id]) {
       const [key, text] = caption[task.id];
@@ -1452,10 +1510,10 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
   }
   await saveTable(page, name);
   await app.stop();
-  const { page: reopened } = await launchDesktop(t, data);
+  const { page: reopened } = await launchLegacyDesktop(t, data);
   await openGame(reopened);
   await reopened.getByTestId('profile-option').filter({ hasText: name }).click();
-  await expect(reopened.getByTestId('task-row')).toHaveCount(wuthering.tasks.length);
+  await expect(reopened.getByTestId('task-row')).toHaveCount(legacyWutheringTasks.length);
   await reopened.getByTestId('task-row').filter({ hasText: '自动战斗' }).getByTestId('task-select').click();
   await expect(reopened.getByTestId('field-heavyAttackMs')).toHaveValue('450');
   await expect(reopened.getByTestId('field-teamCharacters')).toHaveValue('通用，通用，白芷');
@@ -1478,7 +1536,7 @@ test('鸣潮常规任务参数可保存，账号卡独立且运行前可核对',
   await dashboard(reopened);
   await reopened.getByTestId('run-group').click();
   const plan = reopened.getByRole('dialog');
-  await expect(plan.getByTestId('confirmed-task')).toHaveCount(wuthering.tasks.length);
+  await expect(plan.getByTestId('confirmed-task')).toHaveCount(legacyWutheringTasks.length);
   await expect(plan).toContainText('UID 尾号 654321');
   await expect(plan).toContainText('波片总上限');
   await expect(plan).not.toContainText('138****');
@@ -1491,12 +1549,14 @@ if (process.env.ONEMANAGER_ACCEPT_DAILY === 'claim-daily') {
     const local = join(root, '.local');
     await mkdir(local, { recursive: true });
     const data = await mkdtemp(join(local, 'accept-daily-'));
-    const { page } = await launchDesktop(t, data);
-    await createTable(page, '每日领奖');
-    await addTask(page, 'claim-daily');
+    const first = await launchLegacyDesktop(t, data);
+    await createTable(first.page, '每日领奖');
+    await addTask(first.page, 'claim-daily');
+    await saveTable(first.page, '每日领奖');
+    const page = await openUpgradedTable(t, data, first, '每日领奖');
+    await page.getByTestId('task-select').last().click();
     await expect(page.getByTestId('field-claimGoals')).toBeChecked();
     await expect(page.getByTestId('field-claimMilestones')).toBeChecked();
-    await saveTable(page, '每日领奖');
     await newSchedule(page,'每日领奖');
     await expect(page.getByTestId('schedule-enabled')).not.toBeChecked();
     await page.getByTestId('save-group').click();
@@ -1518,3 +1578,8 @@ if (process.env.ONEMANAGER_ACCEPT_DAILY === 'claim-daily') {
     if (process.env.ONEMANAGER_SCREENSHOTS) await page.screenshot({ path: join(data, 'daily-result.png'), animations: 'disabled' });
   });
 }
+
+registerWutheringDesktopTests({
+  root, expect, desktopData, launchDesktop, launchLegacyDesktop, openUpgradedTable, installWuthering, openGame, saveGamePath,
+  addTask, saveTable, newSchedule, saved, dashboard,
+});

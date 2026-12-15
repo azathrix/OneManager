@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::Weekday;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -45,7 +45,108 @@ impl Profile {
     }
 }
 
+pub(super) fn workspace(db: &Connection, game_id: &str) -> Result<Option<Value>> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT data FROM plugin_workspaces WHERE game_id=?1",
+            [game_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(error_message)?;
+    raw.map(|data| serde_json::from_str(&data).map_err(error_message))
+        .transpose()
+}
+
 impl Scheduler {
+    // A library edit and all affected task snapshots must become visible in the same tick.
+    pub fn save_workspace(
+        &mut self,
+        game_id: &str,
+        expected: Option<Value>,
+        data: Value,
+        changes: Vec<(Profile, Value)>,
+        confirmed_groups: &[String],
+    ) -> Result<()> {
+        if !data.is_object() || data.to_string().len() > 512 * 1024 {
+            return Err("插件配置格式错误或内容过大。".into());
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error_message)?;
+        super::game_settings::launch_setting(&tx, game_id)?;
+        if workspace(&tx, game_id)? != expected {
+            return Err("插件配置已更改，请重新打开游戏详情。".into());
+        }
+        let mut linked = HashSet::new();
+        for (mut profile, config) in changes {
+            if profile.game_id != game_id
+                || store::profile(&tx, &profile.id)?.as_ref() != Some(&profile)
+            {
+                return Err("引用的任务表已变化，请重新核对。".into());
+            }
+            profile.config = config;
+            if profile.config["resident"] == true {
+                return Err("常驻辅助不能保存为任务表。".into());
+            }
+            super::game_settings::validate_installation(&tx, &profile)?;
+            (self.validate_task)(&profile.to_item())?;
+            store::save_profile(&tx, &profile)?;
+            for mut group in referencing_groups(&tx, &profile.id)? {
+                if group.enabled {
+                    linked.insert(group.id.clone());
+                }
+                for item in group
+                    .items
+                    .iter_mut()
+                    .filter(|i| i.profile_id.as_deref() == Some(&profile.id))
+                {
+                    profile.update_item(item);
+                }
+                store::save_group(&tx, &group)?;
+            }
+        }
+        if linked != confirmed_groups.iter().cloned().collect() {
+            return Err("关联的定时安排已变化，请重新核对。".into());
+        }
+        tx.execute(
+            "INSERT INTO plugin_workspaces(game_id,data) VALUES(?1,?2)
+            ON CONFLICT(game_id) DO UPDATE SET data=excluded.data",
+            [game_id, &data.to_string()],
+        )
+        .map_err(error_message)?;
+        tx.commit().map_err(error_message)
+    }
+
+    pub fn start_resident(&mut self, item: Item, now: i64) -> Result<()> {
+        if self.shutting_down.get()
+            || self.live_worker.is_some()
+            || !store::active_runs(&self.db)?.is_empty()
+        {
+            return Err("请等待调度队列空闲后再开启常驻辅助。".into());
+        }
+        let path = self.diagnostic_path(&item.game_id)?;
+        if item.config["resident"] != true
+            || item.launch_on_demand
+            || item.profile_id.is_some()
+            || item.rules.is_some()
+            || !item.overrides.is_empty()
+            || item.config["gamePath"].as_str() != Some(path.as_str())
+        {
+            return Err("游戏启动设置已变化，请重新核对。".into());
+        }
+        (self.validate_task)(&item)?;
+        insert_temporary_run(
+            &self.db,
+            format!("resident:{}", Uuid::new_v4()),
+            "常驻辅助".into(),
+            vec![item],
+            &HashSet::new(),
+            now,
+        )
+    }
+
     /// 临时运行只创建运行快照，不写调度表或当天的定时触发记录。
     pub fn enqueue_profile(&mut self, confirmed: &Item, now: i64) -> Result<()> {
         if self.shutting_down.get() {
@@ -124,6 +225,9 @@ impl Scheduler {
         confirmed_groups: &[String],
     ) -> Result<Profile> {
         profile.name = profile.name.trim().to_owned();
+        if profile.config["resident"] == true {
+            return Err("常驻辅助不能保存为任务表。".into());
+        }
         if !(1..=24).contains(&profile.name.chars().count())
             || profile.name.chars().any(char::is_control)
         {

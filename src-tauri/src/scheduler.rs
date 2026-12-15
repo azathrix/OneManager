@@ -79,6 +79,9 @@ impl Group {
             if !game_ids.insert(&item.game_id) {
                 return Err("同一任务组不能重复添加同一款游戏。".into());
             }
+            if item.config["resident"] == true {
+                return Err("请从插件页独立开启常驻辅助。".into());
+            }
             if !item.config.is_object() {
                 return Err("游戏任务配置须为 JSON 对象。".into());
             }
@@ -562,6 +565,25 @@ impl Scheduler {
                 }
             }
         }
+        // Process the last progress/failure before yielding. Never launch a second worker
+        // until the cancelled plugin has released its input and returned a result.
+        let mut yield_resident = false;
+        if let Some(mut resident) =
+            store::next_run(&tx)?.filter(|run| run.group.id.starts_with("resident:"))
+        {
+            if store::active_runs(&tx)?
+                .iter()
+                .any(|r| !r.group.id.starts_with("resident:"))
+            {
+                yield_resident = self
+                    .live_worker
+                    .as_ref()
+                    .is_some_and(|worker| worker.run_id == resident.id);
+                resident.stop(StopReason::Cancelled, now);
+                store::update_run(&tx, &resident)?;
+                changed = true;
+            }
+        }
         if !waiting && launch.is_none() {
             while let Some(mut run) = store::next_run(&tx)? {
                 run.start_live(self.validate_task, event_time)?;
@@ -575,6 +597,11 @@ impl Scheduler {
             }
         }
         tx.commit().map_err(error_message)?;
+        if yield_resident {
+            if let Some(worker) = &self.live_worker {
+                worker.cancel();
+            }
+        }
         if self
             .live_worker
             .as_ref()

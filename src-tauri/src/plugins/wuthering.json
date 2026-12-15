@@ -3,8 +3,8 @@
   "gameId": "wuthering-waves",
   "name": "鸣潮",
   "taskId": "daily-checks",
-  "version": "0.3.15",
-  "releaseNotes": "按需启动后，常规操作表自动使用客户端保留的登录状态进入游戏。只读表不发送输入。新增独立插件包。",
+  "version": "0.3.18",
+  "releaseNotes": "新增常驻辅助、队伍和战斗轴，支持冥歌海墟上下半场分别使用战斗方案。新版任务表领取日常或福利后自动核对场景并返回大世界。",
   "description": "默认自动启动鸣潮，已打开时直接连接。请逐项核对会消耗游戏资源的设置。",
   "tasks": [
     {
@@ -139,6 +139,13 @@
       "category": "刷取与养成",
       "description": "确认每周积分、选择祝福和挑战，达到 6000 分后停止。",
       "defaults": { "maxMinutes": 10, "claimRewards": false, "blessing": "金色" }
+    },
+    {
+      "id": "whimpering-wastes",
+      "name": "冥歌海墟",
+      "category": "刷取与养成",
+      "description": "请先配好两队并在游戏内开启冥歌海墟挑战。按上下半场使用对应战斗方案，确认入口后接续下半场，确认结算后停止。若找不到转场入口，请在游戏中前往下半场。",
+      "defaults": { "maxMinutes": 10, "firstCombat": {}, "secondCombat": {} }
     },
     {
       "id": "claim-mail",

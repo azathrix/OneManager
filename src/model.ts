@@ -8,6 +8,7 @@ export interface GameSettings {
   launchOnDemand: boolean
   paths: string[]
   profileOrder: string[]
+  workspace?: unknown
 }
 export interface Rule { profileId: string; days: number }
 export interface Item {

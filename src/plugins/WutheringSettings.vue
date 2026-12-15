@@ -1,9 +1,15 @@
 <script lang="ts">
-import type { Plugin, Profile } from '../model'
+import type { Plugin, PluginTask, Profile } from '../model'
 import AccountCards, { cardIssue, type AccountCard } from './AccountCards.vue'
+import { combatDefaults, teamCombat, validRotation } from './combatLibrary'
 import { echoRoutes, teamExample, fields, validField, optionIssue, selectedStats, stats } from './wutheringFields'
+import { isFunctionalTask, newParams, type WutheringWorkspace } from './wutheringWorkspace'
 
 type TaskRow = { id: string; taskId: string; enabled?: boolean; params: Record<string, unknown> }
+type TeamSlot = 'combat' | 'firstCombat' | 'secondCombat'
+type TeamBinding = Partial<Record<TeamSlot, string>>
+type TeamBindings = Record<string, TeamBinding>
+const wastesTaskId = 'whimpering-wastes'
 
 const tableLimit = 32
 const minInterval = 300
@@ -23,6 +29,28 @@ function taskRows(value: unknown) {
 
 function validNumber(value: unknown, min: number, max: number) {
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+function validCombat(value: unknown, initial: unknown) {
+  return isRecord(value) && isRecord(initial) &&
+    Object.entries(initial).every(([key, defaultValue]) => key === 'rotation' || validField(key, value[key], defaultValue)) &&
+    Object.entries(value).every(([key, setting]) => key === 'rotation' ? validRotation(setting) : validField(key, setting, combatDefaults[key]))
+}
+
+function bindingsFor(config: Profile['config'], rowId: string): TeamBinding {
+  const bindings = config.teamBindings
+  return isRecord(bindings) && Object.hasOwn(bindings, rowId) && isRecord(bindings[rowId]) ? bindings[rowId] as TeamBinding : {}
+}
+
+function bindingIssue(row: TaskRow, config: Profile['config']) {
+  if (row.taskId !== wastesTaskId) return ''
+  const { firstCombat, secondCombat } = bindingsFor(config, row.id)
+  return typeof firstCombat === 'string' && firstCombat.trim() && typeof secondCombat === 'string' && secondCombat.trim()
+    ? '' : '请选择冥歌海墟上半场和下半场的队伍。'
 }
 
 const allowedExtras = new Set([
@@ -70,14 +98,11 @@ function validParams(row: TaskRow, plugin: Plugin): boolean {
       return validNumber(params.sampleIntervalMs, minInterval, maxInterval) && typeof params.requireExplicitStatus === 'boolean'
     default: {
       const schema = plugin.tasks.find(task => task.id === taskId)?.defaults
-      return !!schema && Object.keys(params).length === Object.keys(schema).length &&
+      return !!schema && Object.keys(params).every(key => Object.hasOwn(schema, key) ||
+        (key === 'rotation' && ['auto-combat', 'continuous-assist'].includes(taskId) && validRotation(params.rotation))) &&
         Object.entries(schema).every(([key, initial]) => {
-          if (key === 'combat') {
-            const settings = params.combat as Record<string, unknown>
-            return !!settings && typeof settings === 'object' && !!initial && typeof initial === 'object' &&
-              Object.keys(settings).length === Object.keys(initial).length &&
-              Object.entries(initial).every(([field, value]) => validField(field, settings[field], value))
-          }
+          if (key === 'combat' || key === 'firstCombat' || key === 'secondCombat') return validCombat(params[key], initial)
+          if (key === 'rotation') return params.rotation === undefined || validRotation(params.rotation)
           if (key !== 'accounts') return validField(key, params[key], initial)
           const cards = params.accounts as AccountCard[]
           return Array.isArray(cards) && !cardIssue(cards, params) && cards.every(card =>
@@ -92,19 +117,21 @@ export function validWutheringConfig(config: Profile['config'], plugin: Plugin) 
   const rows = taskRows(config.tasks)
   return Array.isArray(config.tasks) && rows.length === config.tasks.length &&
     rows.length >= 1 && rows.length <= tableLimit && new Set(rows.map(row => row.id)).size === rows.length &&
-    rows.some(row => row.enabled !== false) && rows.every(row =>
-      (!('enabled' in row) || typeof row.enabled === 'boolean') &&
-      row.id.trim() && plugin.tasks.some(task => task.id === row.taskId) && validParams(row, plugin))
+    rows.some(row => row.enabled !== false) && rows.every(row => {
+      const task = plugin.tasks.find(item => item.id === row.taskId)
+      return (!('enabled' in row) || typeof row.enabled === 'boolean') && Boolean(row.id.trim()) &&
+        Boolean(task && (config.flowVersion !== 1 || isFunctionalTask(task))) && !bindingIssue(row, config) && validParams(row, plugin)
+    })
 }
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useId } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { ArrowDown, ArrowUp, ChevronRight, Copy, Eye, Gamepad2, Gift, GripVertical, Monitor, Plus, ToggleLeft, ToggleRight, Trash2, X } from '@lucide/vue'
 import TaskPicker from './TaskPicker.vue'
 import { moveTo, useSortable } from './sortable'
 
-const props = defineProps<{ plugin: Plugin; embedded?: boolean }>()
+const props = defineProps<{ plugin: Plugin; embedded?: boolean; workspace?: WutheringWorkspace }>()
 const uid = useId()
 const maxTasks = computed(() => props.embedded ? 8 : tableLimit)
 const subPlugin = computed(() => ({
@@ -116,18 +143,33 @@ const subPlugin = computed(() => ({
   }),
 }))
 const config = defineModel<Profile['config']>('config', { required: true })
+const v1 = computed(() => config.value.flowVersion === 1)
 const rows = computed(() => taskRows(config.value.tasks).map(row => resolvedRow(row, props.plugin)))
 const activeCount = computed(() => rows.value.filter(row => row.enabled !== false).length)
 const taskTypes = computed(() => new Map(props.plugin.tasks.map(task => [task.id, task])))
-const categories = computed(() => [...new Set(props.plugin.tasks.map(task => task.category))])
-const pickerTasks = computed(() => props.plugin.tasks.filter(task => task.id !== 'multi-account-daily'))
-const typeToAdd = ref(props.plugin.tasks[0]?.id ?? '')
+const addableTasks = computed(() => props.plugin.tasks.filter(task => v1.value ? isFunctionalTask(task) : task.id !== wastesTaskId))
+const categories = computed(() => [...new Set(addableTasks.value.map(task => task.category))])
+const pickerTasks = computed(() => addableTasks.value.filter(task => task.id !== 'multi-account-daily'))
+const typeToAdd = ref('')
+watch(addableTasks, tasks => {
+  if (!tasks.some(task => task.id === typeToAdd.value)) typeToAdd.value = tasks[0]?.id ?? ''
+}, { immediate: true })
 const selectedId = ref('')
 const parametersOpen = ref(true)
 const selected = computed(() => rows.value.find(row => row.id === selectedId.value) ?? rows.value[0])
 const selectedType = computed(() => selected.value && taskTypes.value.get(selected.value.taskId))
 const combatSchema = computed(() => selectedType.value?.defaults.combat as Record<string, unknown> | undefined)
 const combatValues = computed(() => (selected.value?.params.combat ?? {}) as Record<string, unknown>)
+const selectedBinding = computed(() => selected.value ? bindingsFor(config.value, selected.value.id) : {})
+const bindingSlots = computed(() => {
+  if (!v1.value || !props.workspace || !selectedType.value) return []
+  if (selectedType.value.id === wastesTaskId) return [
+    { key: 'firstCombat', label: '上半场队伍' }, { key: 'secondCombat', label: '下半场队伍' },
+  ] as const
+  return combatSchema.value ? [{ key: 'combat', label: '战斗队伍' }] as const : []
+})
+const selectedIssue = computed(() => selected.value &&
+  (bindingIssue(selected.value, config.value) || optionIssue(selected.value.taskId, selected.value.params)))
 const taskList = ref<HTMLDivElement>()
 const taskSymbols = new Map([
   ['probe-window', { icon: Monitor, color: '#356dc3', summary: '窗口与画面' }],
@@ -143,8 +185,13 @@ const {
   reorder(from, to)
 })
 
-function updateRows(tasks: TaskRow[]) {
-  config.value = { ...config.value, tasks }
+function updateRows(tasks: TaskRow[], changed?: TeamBindings) {
+  const next: Profile['config'] = { ...config.value, tasks }
+  if (changed) {
+    if (Object.keys(changed).length) next.teamBindings = changed
+    else delete next.teamBindings
+  }
+  config.value = next
 }
 
 function selectTask(id: string) {
@@ -152,12 +199,12 @@ function selectTask(id: string) {
   parametersOpen.value = true
 }
 
-async function insertTask(row: Omit<TaskRow, 'id'>, index = rows.value.length) {
+async function insertTask(row: Omit<TaskRow, 'id'>, index = rows.value.length, binding?: TeamBinding) {
   if (rows.value.length >= maxTasks.value) return
   const id = Array.from(crypto.getRandomValues(new Uint32Array(3)), value => value.toString(16).padStart(8, '0')).join('')
   const next = rows.value.slice()
   next.splice(index, 0, { ...row, id, params: JSON.parse(JSON.stringify(row.params)) })
-  updateRows(next)
+  updateRows(next, binding && Object.keys(binding).length ? { ...config.value.teamBindings as TeamBindings, [id]: { ...binding } } : undefined)
   selectTask(id)
   await nextTick()
   const list = taskList.value
@@ -166,8 +213,19 @@ async function insertTask(row: Omit<TaskRow, 'id'>, index = rows.value.length) {
 }
 
 function addTask(taskId: string) {
-  const task = taskTypes.value.get(taskId)
-  if (task) void insertTask({ taskId, params: task.defaults })
+  const task = addableTasks.value.find(item => item.id === taskId)
+  if (!task) return
+  const workspace = props.workspace
+  const params = v1.value && workspace ? newParams(task, workspace) : task.defaults
+  const defaultTeamId = v1.value && workspace && isRecord(task.defaults.combat) ? workspace.defaultTeamId : ''
+  const combat = defaultTeamId && workspace ? teamCombat(workspace.library, defaultTeamId) : undefined
+  void insertTask({ taskId, params: combat ? { ...params, combat } : params }, rows.value.length,
+    combat ? { combat: defaultTeamId } : undefined)
+}
+
+function copyTask(row: TaskRow, index: number) {
+  const { taskId, enabled, params } = row
+  void insertTask({ taskId, params, ...('enabled' in row ? { enabled } : {}) }, index, bindingsFor(config.value, row.id))
 }
 
 function toggleTask(row: TaskRow) {
@@ -175,11 +233,37 @@ function toggleTask(row: TaskRow) {
 }
 
 function removeTask(index: number) {
+  const id = rows.value[index]?.id
+  if (!id) return
   const remaining = rows.value.filter((_, position) => position !== index)
-  if (rows.value[index]?.id === selected.value?.id) {
+  if (id === selected.value?.id) {
     selectedId.value = remaining[Math.min(index, remaining.length - 1)]?.id ?? ''
   }
-  updateRows(remaining)
+  const bindings = { ...config.value.teamBindings as TeamBindings }
+  delete bindings[id]
+  updateRows(remaining, bindings)
+}
+
+function setBinding(slot: TeamSlot, event: Event) {
+  const row = selected.value
+  const task = selectedType.value
+  const workspace = props.workspace
+  if (!row || !task || !workspace) return
+  const id = (event.target as HTMLSelectElement).value
+  const combat = id ? teamCombat(workspace.library, id) : undefined
+  if (id && !combat) return
+  const binding = { ...selectedBinding.value }
+  if (combat) binding[slot] = id
+  else delete binding[slot]
+  const bindings = { ...config.value.teamBindings as TeamBindings, [row.id]: binding }
+  if (!Object.keys(binding).length) delete bindings[row.id]
+  const updated = { ...row, params: { ...row.params, [slot]: combat ?? task.defaults[slot] } }
+  updateRows(rows.value.map(item => item.id === row.id ? updated : item), bindings)
+}
+
+function showParam(task: PluginTask, key: string) {
+  if (key === 'combat' || key === 'firstCombat' || key === 'secondCombat' || key === 'rotation') return false
+  return !(key === 'useLiberation' && selectedBinding.value.combat && isRecord(task.defaults.combat))
 }
 
 function reorder(from: number, to: number) {
@@ -262,7 +346,8 @@ function patchTask(options: Record<string, unknown>) {
               </span>
               <span class="task-text" :class="{ 'embedded-task-text': embedded }">
                 <strong>{{ taskTypes.get(row.taskId)?.name ?? row.taskId }}</strong>
-                <small v-if="!validParams(row, plugin)" class="failed">参数无效</small>
+                <small v-if="bindingIssue(row, config)" class="failed">需选择两队</small>
+                <small v-else-if="!validParams(row, plugin)" class="failed">参数无效</small>
                 <small v-else-if="!embedded && row.enabled === false">已禁用</small>
                 <small v-else class="task-summary">{{ taskSymbols.get(row.taskId)?.summary ?? taskTypes.get(row.taskId)?.category }}</small>
               </span>
@@ -276,7 +361,7 @@ function patchTask(options: Record<string, unknown>) {
               </button>
               <button v-if="!embedded" class="icon-btn" type="button" data-testid="task-copy"
                 :disabled="rows.length >= maxTasks" :aria-label="`复制第 ${index + 1} 项`"
-                title="复制任务" @click="insertTask(row, index + 1)"><Copy/></button>
+                title="复制任务" @click="copyTask(row, index + 1)"><Copy/></button>
               <button class="icon-btn" type="button" data-testid="task-move-up" :disabled="index === 0"
                 :aria-label="`上移第 ${index + 1} 项`" title="上移" @click="reorder(index, index - 1)"><ArrowUp/></button>
               <button class="icon-btn" type="button" data-testid="task-move-down" :disabled="index === rows.length - 1"
@@ -294,7 +379,7 @@ function patchTask(options: Record<string, unknown>) {
         <select v-model="typeToAdd" data-testid="task-type-to-add" aria-label="选择要添加的任务"
           :disabled="rows.length >= maxTasks">
           <optgroup v-for="category in categories" :key="category" :label="category ?? plugin.name">
-            <option v-for="task in plugin.tasks.filter(t => t.category === category)" :key="task.id" :value="task.id">{{ task.name }}</option>
+            <option v-for="task in addableTasks.filter(t => t.category === category)" :key="task.id" :value="task.id">{{ task.name }}</option>
           </optgroup>
         </select>
         <button class="btn outline" type="button" data-testid="task-add" :disabled="!typeToAdd || rows.length >= maxTasks"
@@ -344,9 +429,9 @@ function patchTask(options: Record<string, unknown>) {
           </div>
         </div>
         <template v-else>
-          <div class="task-parameters">
+          <div class="task-parameters" :class="{ 'reward-options': selected.taskId === 'claim-daily' }">
             <template v-for="(initial, key) in selectedType.defaults" :key="key">
-              <template v-if="(key === 'approachTarget' && embedded) || (key === 'guideIndex' && selected.taskId === 'farm-echo' && selected.params.approachTarget)" />
+              <template v-if="!showParam(selectedType, key) || (key === 'approachTarget' && embedded) || (key === 'guideIndex' && selected.taskId === 'farm-echo' && selected.params.approachTarget)" />
               <fieldset v-else-if="key === 'effectiveStats'" class="stats">
                 <legend>有效词条</legend>
                 <label v-for="stat in stats" :key="stat" class="check-control">
@@ -358,7 +443,7 @@ function patchTask(options: Record<string, unknown>) {
                   @change="setParam(key, $event)">
                 {{ fields[key]?.label ?? key }}
               </label>
-              <label v-else-if="key !== 'accounts' && key !== 'combat' && !(embedded && key === 'heavyAttackMs')" class="control">{{ fields[key]?.label ?? key }}
+              <label v-else-if="key !== 'accounts' && !(embedded && key === 'heavyAttackMs')" class="control">{{ fields[key]?.label ?? key }}
                 <select v-if="fields[key]?.choices" :data-testid="'field-' + key" :value="selected.params[key]"
                   @change="setParam(key, $event)">
                   <option v-for="choice in fields[key].choices" :key="choice">{{ choice }}</option>
@@ -372,17 +457,32 @@ function patchTask(options: Record<string, unknown>) {
             </template>
           </div>
           <aside v-if="!embedded && echoRoutes.some(r => r.task === selected.taskId)" class="task-advice">
-            <strong>接近路线 · 待实机验证</strong>
+            <strong>接近路线</strong>
             <button v-for="route in echoRoutes.filter(r => r.task === selected.taskId)" :key="route.target" type="button"
               data-testid="fill-route" @click="fillRoute(route)">填入{{ route.page }} · {{ route.target }}</button>
             <small>填入会替换目标，首领沿用当前等级。开启接近后按名称定位，只在传送后目标居中且能读到距离时短按前进，偏离即停。</small>
           </aside>
           <small v-else-if="!embedded && selected.params.approachTarget">只在挑战目标已核对、能读到场地入口或奖励标记与距离时直行。方向或距离异常时停止。</small>
-          <details v-if="!embedded && combatSchema" class="combat-options">
+          <fieldset v-if="bindingSlots.length && workspace" class="task-team-binding">
+            <legend>出战设置</legend>
+            <p v-if="selected.taskId === wastesTaskId">按游戏中的上下半场分别选择队伍。开始挑战前，请在游戏中完成配队。</p>
+            <div class="task-parameters">
+              <label v-for="slot in bindingSlots" :key="slot.key" class="control">{{ slot.label }}
+                <select :data-testid="'task-team-' + slot.key" :value="selectedBinding[slot.key] ?? ''" @change="setBinding(slot.key, $event)">
+                  <option value="">{{ slot.key === 'combat' ? '使用任务默认设置' : '选择队伍' }}</option>
+                  <option v-for="item in workspace.library.teams" :key="item.id" :value="item.id">{{ item.name }}</option>
+                </select>
+              </label>
+            </div>
+            <small v-if="!workspace.library.teams.length">先到队伍管理新建队伍，再回来选择。</small>
+            <small v-else-if="selectedBinding.combat">队伍角色和战斗方案在游戏详情中维护。</small>
+          </fieldset>
+          <details v-if="!embedded && combatSchema && !selectedBinding.combat" class="combat-options">
             <summary data-testid="combat-options">战斗策略 · {{ combatValues.rotateTeam ? '队伍轮换' : '当前角色' }}</summary>
             <div class="task-parameters">
               <template v-for="(initial, key) in combatSchema" :key="key">
-                <label v-if="typeof initial === 'boolean'" class="check-control switch-control">
+                <template v-if="key === 'rotation'"/>
+                <label v-else-if="typeof initial === 'boolean'" class="check-control switch-control">
                   <input type="checkbox" role="switch" :data-testid="'combat-' + key" :checked="combatValues[key] === true"
                     @change="setParam(key, $event, true)">
                   {{ fields[key].label }}
@@ -396,7 +496,7 @@ function patchTask(options: Record<string, unknown>) {
               </template>
             </div>
           </details>
-          <aside v-if="!embedded && (combatSchema || 'teamCharacters' in selectedType.defaults)" class="task-advice">
+          <aside v-if="!embedded && !v1 && (combatSchema || 'teamCharacters' in selectedType.defaults)" class="task-advice">
             <strong>专属策略 · 安可、维里奈、散华、守岸人、白芷</strong>
             <small>未适配的角色填「通用」。以游戏内队伍顺序为准，轮换、解放与重击需单独开启。</small>
             <button type="button" data-testid="fill-team" @click="fillTeam">填入{{ teamExample }} · 治疗位 2</button>
@@ -408,7 +508,7 @@ function patchTask(options: Record<string, unknown>) {
             </template>
           </AccountCards>
           <small v-if="embedded && extraIssue(selected)" class="failed">{{ extraIssue(selected) }}</small>
-          <small v-if="optionIssue(selected.taskId, selected.params)" class="failed">{{ optionIssue(selected.taskId, selected.params) }}</small>
+          <small v-if="selectedIssue" class="failed" role="status">{{ selectedIssue }}</small>
         </template>
       </section>
   </div>
@@ -477,6 +577,10 @@ h3, h4 { margin: 0; font-size: 14px; font-weight: 600; }
 .task-parameters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 9px 12px; }
 .combat-options { margin-top: 12px; border-top: 1px solid var(--line); }
 .combat-options summary { padding: 12px 0 6px; font-size: 13px; color: var(--plugin-accent); font-weight: 600; cursor: pointer; }
+.task-parameters.reward-options { grid-template-columns: 1fr; gap: 4px; }
+.task-team-binding { display: grid; gap: 8px; min-width: 0; padding: 8px 10px 10px; margin: 13px 0 0; border: 1px solid var(--line); border-radius: 8px; }
+.task-team-binding legend { padding: 0 4px; font-size: 13px; font-weight: 600; }
+.task-team-binding p { margin: 0; }
 .check-control { display: flex; align-items: center; gap: 8px; font-size: 13px; min-height: 32px; line-height: 1.45; }
 .check-control input { margin: 0; accent-color: var(--plugin-accent, var(--accent)); }
 .switch-control { flex-direction: row-reverse; justify-content: space-between; }

@@ -120,6 +120,7 @@ impl Scheduler {
     }
 
     pub fn start_resident(&mut self, item: Item, now: i64) -> Result<()> {
+        self.ensure_dispatch()?;
         if self.shutting_down.get()
             || self.live_worker.is_some()
             || !store::active_runs(&self.db)?.is_empty()
@@ -149,6 +150,7 @@ impl Scheduler {
 
     /// 临时运行只创建运行快照，不写调度表或当天的定时触发记录。
     pub fn enqueue_profile(&mut self, confirmed: &Item, now: i64) -> Result<()> {
+        self.ensure_dispatch()?;
         if self.shutting_down.get() {
             return Err("调度器正在退出。".into());
         }
@@ -175,6 +177,7 @@ impl Scheduler {
     }
 
     pub fn enqueue_manual(&mut self, confirmed_items: &[Item], now: i64) -> Result<()> {
+        self.ensure_dispatch()?;
         if self.shutting_down.get() {
             return Err("调度器正在退出。".into());
         }

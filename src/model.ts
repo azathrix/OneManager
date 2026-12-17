@@ -58,7 +58,7 @@ export interface Profile {
   taskId: string
   config: Record<string, unknown>
 }
-export interface Snapshot { groups: Group[]; runs: Run[]; profiles: Profile[] }
+export interface Snapshot { paused?: boolean; groups: Group[]; runs: Run[]; profiles: Profile[] }
 export interface PluginTask {
   id: string
   name: string

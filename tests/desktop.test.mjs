@@ -849,10 +849,15 @@ test('空白桌面引导配置插件，任务组和真实运行记录重启后�
   await expect(page.getByTestId('attempt-row')).toHaveText([/鸣潮.*首次执行.*失败/s]);
   await expect(page.getByTestId('attempt-message')).toContainText('Wuthering Waves.exe');
   await capture('history');
+  await page.getByTestId('pause-all').click();
+  await expect(page.getByTestId('pause-all')).toHaveText('恢复调度');
 
   await first.stop();
   const restarted = await launchLegacyDesktop(t, dataDirectory);
   const reopened = restarted.page;
+  await expect(reopened.getByTestId('pause-all')).toHaveText('恢复调度');
+  await reopened.getByTestId('pause-all').click();
+  await expect(reopened.getByTestId('pause-all')).toHaveText('全部停止');
   await reopened.getByTestId('run-status').click();
   await expect(reopened.getByTestId('attempt-row')).toHaveText([/鸣潮.*首次执行.*失败/s]);
   await expect(reopened.getByTestId('attempt-message')).toContainText('Wuthering Waves.exe');

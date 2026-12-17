@@ -212,6 +212,11 @@ async fn plugin_ui(
 }
 
 #[tauri::command]
+fn set_paused(engine: State<Engine>, paused: bool) -> Result<(), String> {
+    engine.lock()?.set_paused(paused, now())
+}
+
+#[tauri::command]
 fn cancel_run(engine: State<Engine>, id: String) -> Result<(), String> {
     engine.lock()?.cancel_run(&id, now())
 }
@@ -274,6 +279,7 @@ fn main() {
             delete_group,
             run_group,
             run_profile,
+            set_paused,
             cancel_run
         ])
         .setup(move |app| {

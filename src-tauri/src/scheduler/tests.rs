@@ -230,6 +230,42 @@ fn exhausts_retries_and_continues_in_queue_order_using_run_snapshot() {
 }
 
 #[test]
+fn emergency_stop_cancels_workers_queue_and_blocks_dispatch() {
+    let (_directory, mut s, calls) = mock_live_scheduler();
+    for id in ["a", "b", "c"] {
+        let mut group = profiled_group(&mut s, id, 1);
+        group.enabled = id == "c";
+        if group.enabled {
+            s.save_scheduled(group.clone(), &vec![group; 7]).unwrap();
+        } else {
+            s.save_group(group).unwrap();
+        }
+    }
+    let now = local_time(10, 12, 0);
+    s.run_group("a", now).unwrap();
+    s.run_group("b", now).unwrap();
+    tick(&mut s, now).unwrap();
+    let call = calls.recv_timeout(LIVE_TEST_TIMEOUT).unwrap();
+    s.set_paused(true, now + 10).unwrap();
+    assert!(call.cancel.load(Ordering::Acquire));
+    let snap = s.snapshot().unwrap();
+    assert!(
+        snap.paused
+            && snap.runs.len() == 2
+            && snap.runs.iter().all(|r| r.status == RunStatus::Cancelled)
+    );
+    call.finish(&mut s, true, false, "迟到结果");
+    assert!(s.run_group("a", now + 20).is_err());
+    assert!(!tick(&mut s, local_time(10, 13, 0)).unwrap());
+    assert!(calls.try_recv().is_err());
+    s = reopen_mock_scheduler(s, &_directory.path().join("test.db"), now + 25);
+    assert!(s.snapshot().unwrap().paused);
+    assert!(s.run_group("a", now + 26).is_err());
+    s.set_paused(false, now + 30).unwrap();
+    assert!(s.run_group("a", now + 40).is_ok());
+}
+
+#[test]
 fn cancels_queued_and_running_records_without_starting_more_attempts() {
     let (_directory, mut scheduler, calls) = mock_live_scheduler();
     let first = profiled_group(&mut scheduler, "first", 2);

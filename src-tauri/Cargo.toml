@@ -1,6 +1,6 @@
 [package]
 name = "onemanager"
-version = "0.3.20"
+version = "0.3.23"
 edition = "2021"
 publish = false
 

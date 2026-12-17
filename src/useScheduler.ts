@@ -202,6 +202,12 @@ export function useScheduler() {
     runProfile: (confirmedItem: Item) => change('run_profile', { confirmedItem }),
     run: (id: string, confirmedGroup: Group, confirmedSelection: Group) =>
       change('run_group', { id, confirmedGroup, confirmedSelection }),
+    setPaused: async (paused: boolean) => {
+      try {
+        await invoke('set_paused', { paused })
+        await refresh()
+      } catch (e) { error.value = String(e) }
+    },
     cancel: async (id: string) => {
       if (cancelling.value) return
       cancelling.value = true

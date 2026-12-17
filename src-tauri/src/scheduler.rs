@@ -154,6 +154,7 @@ struct StepProgress {
 
 #[derive(Debug, Serialize)]
 pub struct Snapshot {
+    pub paused: bool,
     pub groups: Vec<Group>,
     pub runs: Vec<Run>,
     pub profiles: Vec<Profile>,
@@ -468,6 +469,7 @@ pub struct Scheduler {
     live_worker: Option<LiveWorker>,
     validate_task: fn(&Item) -> Result<()>,
     execute_task: Arc<TaskExecutor>,
+    paused: bool,
     shutting_down: Cell<bool>,
 }
 
@@ -493,6 +495,15 @@ impl Scheduler {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error_message)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schedule_pause (id INTEGER PRIMARY KEY CHECK(id=1));",
+        )
+        .map_err(error_message)?;
+        let paused = tx
+            .query_row("SELECT EXISTS(SELECT 1 FROM schedule_pause)", [], |r| {
+                r.get(0)
+            })
+            .map_err(error_message)?;
         store::archive_rehearsal_runs(&tx, now)?;
         for mut run in store::active_runs(&tx)? {
             run.stop(StopReason::Interrupted, now);
@@ -504,6 +515,7 @@ impl Scheduler {
             live_worker: None,
             validate_task,
             execute_task,
+            paused,
             shutting_down: Cell::new(false),
         })
     }
@@ -523,7 +535,11 @@ impl Scheduler {
         let day = local.date_naive().to_string();
         let tx = self.db.transaction().map_err(error_message)?;
         let mut changed = false;
-        for group in store::groups_due(&tx, &time, &day)? {
+        for group in if self.paused {
+            Vec::new()
+        } else {
+            store::groups_due(&tx, &time, &day)?
+        } {
             // 已有活跃运行时仍记下当天触发，避免组结束后在同一分钟内重复入队。
             store::mark_scheduled(&tx, &group.id, &day)?;
             if !store::has_active_run(&tx, &group.id)? {
@@ -623,6 +639,7 @@ impl Scheduler {
         let profiles = store::profiles(&tx)?;
         tx.commit().map_err(error_message)?;
         Ok(Snapshot {
+            paused: self.paused,
             groups,
             runs,
             profiles,
@@ -737,6 +754,7 @@ impl Scheduler {
         confirmed: Option<&Group>,
         confirmed_selection: Option<&Group>,
     ) -> Result<()> {
+        self.ensure_dispatch()?;
         if self.shutting_down.get() {
             return Err("调度器正在退出。".into());
         }
@@ -776,6 +794,47 @@ impl Scheduler {
             ),
         )?;
         tx.commit().map_err(error_message)
+    }
+
+    fn ensure_dispatch(&self) -> Result<()> {
+        if self.paused {
+            return Err("调度已暂停，请先在顶栏恢复调度。".into());
+        }
+        Ok(())
+    }
+
+    pub fn set_paused(&mut self, paused: bool, now: i64) -> Result<()> {
+        if paused {
+            if let Some(worker) = &self.live_worker {
+                worker.cancel();
+            }
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error_message)?;
+        if paused {
+            tx.execute("INSERT OR IGNORE INTO schedule_pause VALUES(1)", [])
+                .map_err(error_message)?;
+            for mut run in store::active_runs(&tx)? {
+                if let Some(worker) = self
+                    .live_worker
+                    .as_mut()
+                    .filter(|worker| worker.matches(&run))
+                {
+                    worker.drain_progress();
+                    worker.record_progress(run.attempts.last_mut().unwrap());
+                }
+                run.stop(StopReason::Cancelled, now);
+                store::update_run(&tx, &run)?;
+            }
+        } else {
+            tx.execute("DELETE FROM schedule_pause", [])
+                .map_err(error_message)?;
+        }
+        tx.commit().map_err(error_message)?;
+        self.paused = paused;
+        Ok(())
     }
 
     pub fn cancel_run(&mut self, id: &str, now: i64) -> Result<()> {

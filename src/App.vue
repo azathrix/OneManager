@@ -13,7 +13,7 @@ import brand from './assets/maid.png'
 
 const { data, busy, cancelling, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins,
   settings, repository, reloadNeeded, checkingUpdates, loadingArtwork, installPackage, runManual, startResident, saveWorkspace, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
-  remove, run, runProfile, cancel } = useScheduler()
+  remove, run, runProfile, cancel, setPaused } = useScheduler()
 const pages = [
   { id: 'dashboard', name: '控制台', icon: SquareTerminal },
   { id: 'plugins', name: '游戏中心', icon: LayoutGrid },
@@ -176,7 +176,10 @@ async function confirmExecution() {
         <button v-if="active" class="live push truncate" :title="activeTitle" @click="navigate('dashboard')">
           <LoaderCircle class="spin"/><span class="truncate">{{ activeTitle }}</span>
         </button>
-        <small v-else class="push">v{{ packageInfo.version }}</small>
+        <small v-else class="push">{{ data.paused ? '调度已暂停' : 'v' + packageInfo.version }}</small>
+        <button v-if="ready" data-testid="pause-all" :class="data.paused ? 'primary' : 'danger'"
+          :title="data.paused ? '恢复手动与定时调度，已取消的任务不会重启' : '取消当前运行和排队任务，暂停定时与手动调度'"
+          @click="setPaused(!data.paused)">{{ data.paused ? '恢复调度' : '全部停止' }}</button>
       </div>
     </div>
     <main ref="main">

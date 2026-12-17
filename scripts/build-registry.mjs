@@ -72,7 +72,7 @@ function pluginEntry({gameId: id, version, name, releaseNotes: notes}) {
 }
 const index = {
   protocol: 1,
-  app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '启动时先显示本地插件和上次目录，后台检查更新。首次加载显示进度，网络慢时仍可打开已安装的游戏。', 'onemanager.exe'),
+  app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '顶栏新增全部停止，取消运行和排队任务，暂停手动和定时调度。重启后保持暂停，点击恢复调度后重新启用。', 'onemanager.exe'),
   plugins: plugins.map(pluginEntry),
 }
 writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

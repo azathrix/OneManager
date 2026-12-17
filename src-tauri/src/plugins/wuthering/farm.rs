@@ -1,3 +1,4 @@
+mod budget;
 mod garden;
 mod guide;
 mod materials;
@@ -64,6 +65,10 @@ pub(super) enum Farm {
         category: String,
         #[serde(default)]
         target_character: String,
+        #[serde(default)]
+        select_target: bool,
+        #[serde(default)]
+        daily_limit: u16,
         #[serde(default)]
         preview_only: bool,
         runs: u8,
@@ -175,6 +180,17 @@ impl Farm {
         }
     }
     pub(super) fn validate(&self) -> Result<(), String> {
+        if let Self::Cultivation {
+            target_character,
+            select_target,
+            daily_limit,
+            ..
+        } = self
+        {
+            if *daily_limit > 240 || *select_target && !combat::known_character(target_character) {
+                return Err("请核对自动切换的共鸣者与每日培养预算。".into());
+            }
+        }
         let (reserve, name) = match self {
             Self::Tacet {
                 reserve_waveplates,
@@ -333,11 +349,25 @@ impl Farm {
             ..
         } = self
         {
-            let details = directions(category)
-                .into_iter()
-                .map(|dir| materials::preview(io, target_character, dir))
-                .collect::<Result<Vec<_>, _>>()?;
-            return Ok((StepStatus::Success, details.join("；")));
+            let mut details = Vec::new();
+            let mut failed = false;
+            for dir in directions(category) {
+                io.wait(0)?;
+                match materials::preview(io, target_character, dir) {
+                    Ok(info) => details.push(format!("{dir} · {info}")),
+                    Err(reason) => {
+                        io.preflight()?;
+                        io.wait(0)?;
+                        failed = true;
+                        details.push(format!("{dir} · 识别失败：{reason}"));
+                    }
+                }
+            }
+            let report = details.join("；");
+            if failed {
+                return Err(report);
+            }
+            return Ok((StepStatus::Success, report));
         }
         let Some((combat, liberation)) = self.combat() else {
             let Self::WeeklyGarden {
@@ -358,6 +388,8 @@ impl Farm {
             budget: 0,
             reserve: 0,
             character: "",
+            shared: None,
+            select_target: false,
             runs: 1,
             only_daily: false,
             level: 0,
@@ -483,8 +515,13 @@ impl Farm {
                         plan.selection = Some(dungeon_name)
                     }
                     Self::Cultivation {
-                        target_character, ..
-                    } => plan.character = target_character,
+                        target_character,
+                        select_target,
+                        ..
+                    } => {
+                        plan.character = target_character;
+                        plan.select_target = *select_target
+                    }
                     _ => {}
                 }
                 plan.approach_target = *approach_target;
@@ -514,7 +551,21 @@ impl Farm {
                 }
             }
         }
-        if let Self::Cultivation { category, .. } = self {
+        if let Self::Cultivation {
+            category,
+            daily_limit,
+            ..
+        } = self
+        {
+            if *daily_limit > 0 && category != CATEGORIES[3] {
+                let shared = budget::Budget::open(*daily_limit)?;
+                let remaining = shared.remaining()?;
+                io.progress(&format!(
+                    "今日共用培养预算剩余 {remaining}/{daily_limit} 波片"
+                ));
+                plan.budget = plan.budget.min(remaining);
+                plan.shared = Some(shared);
+            }
             let dirs = directions(category);
             if dirs.len() > 1 {
                 let mut reports = Vec::new();
@@ -584,6 +635,8 @@ struct Plan<'a> {
     budget: u16,
     reserve: u16,
     character: &'a str,
+    select_target: bool,
+    shared: Option<budget::Budget>,
     runs: u8,
     only_daily: bool,
     level: u8,
@@ -1146,6 +1199,9 @@ fn guide_from(io: &impl Control, page: &str, mut screen: Pair) -> Result<Pair, S
                 "开始游戏",
                 "进入乐园",
                 "已完成共鸣者培养",
+                "未设置培养目标",
+                "请设置培养目标",
+                "切换培养目标",
                 "直接挑战",
             ])
         {
@@ -1653,11 +1709,19 @@ impl Plan<'_> {
                     let unclear = |reason| {
                         format!("领取后结算不明，本轮 {amount} 波片是否扣除待核对，不重复领取。{reason}")
                     };
+                    let ticket = self
+                        .shared
+                        .as_ref()
+                        .map(|ledger| ledger.reserve(amount))
+                        .transpose()?;
                     self.pending_receipt.set(true);
                     press(io, point).map_err(unclear)?;
                     let result = Pair::read(io).map_err(unclear)?;
                     if !result.both(receipt) {
                         return Err(unclear(String::new()));
+                    }
+                    if let (Some(ledger), Some(id)) = (&self.shared, ticket) {
+                        ledger.confirm(id)?;
                     }
                     self.pending_receipt.set(false);
                     return Ok(Encounter::Verified(Round {
@@ -2177,6 +2241,8 @@ mod tests {
     fn searches_echo_set_by_named_cultivation_row_without_spending_on_unclear_deficits() {
         let task = Farm::Cultivation {
             target_character: String::new(),
+            select_target: false,
+            daily_limit: 0,
             preview_only: false,
             category: "声骸套装无音区".into(),
             runs: 1,
@@ -2236,6 +2302,71 @@ mod tests {
         let (state, report) = task.outcome(&io);
         assert_eq!(state, StepStatus::Skipped, "{report}");
         assert!(report.contains("消耗 0/80"));
+        assert!(io.actions.borrow().is_empty());
+    }
+
+    #[test]
+    fn cultivation_switch_needs_a_unique_visible_character_and_final_confirmation() {
+        let initial = || {
+            let frame = cultivation_frame(
+                CATEGORIES[0],
+                vec![
+                    line("切换培养目标", 0.7, 0.2),
+                    line("当前共鸣者：安可", 0.5, 0.15),
+                ],
+            );
+            Pair(frame.clone().into(), frame.into())
+        };
+        let list = vec![line("选择培养共鸣者", 0.5, 0.1), line("今汐", 0.3, 0.3)];
+        for bad in ["今汐", "未解锁", "确认购买"] {
+            let mut choices = list.clone();
+            choices.push(line(bad, 0.6, 0.4));
+            let io = Screens::default();
+            io.twice(choices, false);
+            assert!(materials::switch_character(&io, initial(), "今汐").is_err());
+            assert_eq!(io.actions.borrow().len(), 1);
+        }
+        for who in ["安可", "今汐"] {
+            let io = Screens::default();
+            io.twice(list.clone(), false);
+            io.twice(
+                cultivation_frame(
+                    CATEGORIES[0],
+                    vec![line(&format!("当前共鸣者：{who}"), 0.5, 0.16)],
+                ),
+                false,
+            );
+            assert_eq!(
+                materials::switch_character(&io, initial(), "今汐").is_ok(),
+                who == "今汐"
+            );
+            assert_eq!(io.actions.borrow().len(), 2);
+        }
+    }
+
+    #[test]
+    fn preview_keeps_each_result_without_changing_the_selected_character() {
+        let task:Farm=serde_json::from_value(serde_json::json!({"taskId":"cultivation","params":{"category":"突破 → 技能","selectTarget":true,"targetCharacter":"今汐","previewOnly":true,"runs":1,"waveplateLimit":60,"untilDaily":true}})).unwrap();
+        let io = Screens::default();
+        io.twice(
+            cultivation_frame(CATEGORIES[0], vec![line("当前共鸣者：安可", 0.4, 0.23)]),
+            false,
+        );
+        io.twice(
+            cultivation_frame(
+                CATEGORIES[1],
+                vec![
+                    line("当前共鸣者：今汐", 0.4, 0.2),
+                    line("材料4/7", 0.56, 0.31),
+                ],
+            ),
+            false,
+        );
+        let msg = task.run(&io).unwrap_err();
+        assert!(
+            msg.contains("识别失败") && msg.contains("今汐") && msg.contains("缺 3"),
+            "{msg}"
+        );
         assert!(io.actions.borrow().is_empty());
     }
 
@@ -2971,6 +3102,8 @@ mod tests {
         );
         let task = Farm::Cultivation {
             target_character: String::new(),
+            select_target: false,
+            daily_limit: 0,
             preview_only: false,
             category: "技能升级材料".into(),
             runs: 1,
@@ -3017,6 +3150,8 @@ mod tests {
     fn cultivation_does_not_treat_remaining_runs_as_a_material_shortage() {
         let task = Farm::Cultivation {
             target_character: String::new(),
+            select_target: false,
+            daily_limit: 0,
             preview_only: false,
             category: "技能升级材料".into(),
             runs: 3,
@@ -3141,6 +3276,8 @@ mod tests {
     fn cultivation_compares_material_counts_even_if_both_frames_show_a_deficit() {
         let task = Farm::Cultivation {
             target_character: String::new(),
+            select_target: false,
+            daily_limit: 0,
             preview_only: false,
             category: "技能升级材料".into(),
             runs: 3,
@@ -3203,6 +3340,8 @@ mod tests {
         let name = "声骸套装梦魇巢穴";
         let task = Farm::Cultivation {
             target_character: String::new(),
+            select_target: false,
+            daily_limit: 0,
             preview_only: false,
             category: name.into(),
             runs: 3,

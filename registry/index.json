@@ -11,10 +11,10 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.30",
-      "notes": "智能轮换记录离场时观察到的技能冷却。导入队伍可立即撤销，保存前显示关联的定时任务表。",
-      "sha256": "c2c8350b3bffd703ed749453d419863f6307fc6d85798131cbb4de7975fd42ca",
-      "uiSha256": "a88977c88956dc3db1125533de81f540fc1b146ecc5c414bcd030e79d0680c11",
+      "version": "0.3.36",
+      "notes": "培养预览覆盖四个方向。支持明确授权切换指南角色、等级材料测算、共用库存分配和跨表每日培养预算。",
+      "sha256": "23a01be1642576d1d78c3a851ce464c75aa2e4b0e7cb68413ab0cad397bc54c3",
+      "uiSha256": "d73e9e74eac37ec0c3ff1f4d07472d94bdc77b1a88e38829ec978f666a7b318f",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

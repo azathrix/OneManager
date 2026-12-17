@@ -1,6 +1,6 @@
 # 游戏插件
 
-OneManager 0.3.24 从静态 GitHub 仓库安装插件。鸣潮 0.3.30、绝区零 0.1.3 分别提供自己的游戏详情、设置、任务编辑器和 Rust 进程。停用保留插件文件、任务表、配置和路径。
+OneManager 0.3.24 从静态 GitHub 仓库安装插件。鸣潮 0.3.36、绝区零 0.1.3 分别提供自己的游戏详情、设置、任务编辑器和 Rust 进程。停用保留插件文件、任务表、配置和路径。
 
 
 管理器启动时先读取本地安装记录、上次的仓库索引、图片与插件清单。无需等待联网就可以打开已安装游戏。首次没有缓存时显示加载动画，已有目录时只在游戏中心标题旁提示正在检查更新。更新检查失败仍保留本地内容，可以点击「重新加载」。
@@ -84,7 +84,7 @@ OneManager 0.3.24 从静态 GitHub 仓库安装插件。鸣潮 0.3.30、绝区�
 
 ## 鸣潮插件工作区
 
-鸣潮 0.3.30 提供任务表、常驻辅助、战斗配置、队伍管理、插件设置和游戏设置。任务面板与快捷添加共用 17 个目标，只展示名称与用途。画面检查、自动导航、结果核对与页面交接由插件负责。次数、目标、出战队伍和波片限额仍在具体任务中设置。
+鸣潮 0.3.36 提供任务表、常驻辅助、战斗配置、队伍管理、插件设置和游戏设置。任务面板与快捷添加共用 17 个目标，只展示名称与用途。画面检查、自动导航、结果核对与页面交接由插件负责。次数、目标、出战队伍和波片限额仍在具体任务中设置。
 
 新表使用 `flowVersion: 1`。旧表与关闭日常自动导航的表打开时仅在编辑副本中提取目标，保留各行的参数、顺序和启用状态，日常启用自动导航。原表和调度继续按旧快照执行。「另存为新表」取得新 ID。「转换并保存」须先核对原步骤和定时影响，确认后保留 ID，去掉独立检查、导航、限时辅助与账号行。仅有旧步骤的表需要添加目标后才能保存。
 
@@ -96,7 +96,7 @@ OneManager 0.3.24 从静态 GitHub 仓库安装插件。鸣潮 0.3.30、绝区�
 
 ## 鸣潮功能对照
 
-以 2026-12-17 核对的 [OK-WW 注册表](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/config.py#L302-L327) 和[日常流程](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/task/DailyTask.py#L90-L178)为基准。鸣潮 0.3.30 的任务面板有 17 个目标，常驻辅助与日常内部步骤单列。以下记录当前行为和[后续版本](roadmap.md#培养模式)，排期不代表功能已发布或已通过实机验收。
+以 2026-12-17 核对的 [OK-WW 注册表](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/config.py#L302-L327) 和[日常流程](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/task/DailyTask.py#L90-L178)为基准。鸣潮 0.3.36 的任务面板有 17 个目标，常驻辅助与日常内部步骤单列。以下记录当前行为和[后续版本](roadmap.md#培养模式)，排期不代表功能已发布或已通过实机验收。
 
 | 任务类型 | 已接入的行为 | 条件与限制 |
 | --- | --- | --- |
@@ -133,7 +133,8 @@ OneManager 0.3.24 从静态 GitHub 仓库安装插件。鸣潮 0.3.30、绝区�
 ### 培养目标与培养模式
 
 - **OK-WW 已有的能力**　按[使用说明](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/README.md#刷共鸣者材料)先在游戏内设定目标和数量。[培养任务](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/task/CultivationTask.py#L655-L700)读取当前选择，按开关处理免费聚落、突破、技能及剩余波片的套装无音区。[领取后核对库存](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/task/CultivationTask.py#L408-L452)用于更新缺口。日常也可选用培养目标。仓库先前对照的 [08372e1](https://github.com/ok-oldking/ok-wuthering-waves/blob/08372e155899d36f15736d9c04c30dee042df454/src/task/CultivationTask.py) 已有该任务。
-- **鸣潮插件 0.3.25**　[培养方案](../src/game-plugins/wuthering-waves/TrainingPlans.vue)通过稳定编号关联，也可复制为独立配置。旧方案首次保存时补入编号。删除被引用的方案会阻止保存，须先解除关联。队伍和培养引用共用事务与定时确认，已入队快照不变。指定角色的突破或技能任务逐轮返回指南，两帧核对同一行的数量和周余次。缺少回执、需求改变、库存下降或缺口没有缩小都会停止。支持单方向、突破再技能、先做聚落以及最后补无音区。组合共用任务内轮数和波片总上限。[材料判断](../src-tauri/src/plugins/wuthering/farm/materials.rs)读取指南数量和周次。角色名留空时跟随指南，填写后需连续两帧读到同一当前角色。未接入自动切换、等级材料换算及跨日共用预算。
+- **鸣潮插件 0.3.36**　[培养方案](../src/game-plugins/wuthering-waves/TrainingPlans.vue)通过稳定编号关联，也可复制为独立配置。旧方案首次保存时补入编号。删除被引用的方案会阻止保存，须先解除关联。队伍和培养引用共用事务与定时确认，已入队快照不变。指定角色的突破或技能任务逐轮返回指南，两帧核对同一行的数量和周余次。缺少回执、需求改变、库存下降或缺口没有缩小都会停止。支持单方向、突破再技能、先做聚落以及最后补无音区。组合共用任务内轮数和波片总上限。[材料判断](../src-tauri/src/plugins/wuthering/farm/materials.rs)读取指南数量和周次。角色名留空时跟随指南，填写后需连续两帧读到同一当前角色。可单独启用切换，要求指南中角色名唯一可见，切换后复核选中项。预览只读取当前目标。每日培养上限为零时不记账，参与时按各任务设置的上限扣除本日参与任务共用的已用量。单账号记录在 `%LOCALAPPDATA%/OneManager/wuthering-waves/cultivation.sqlite3`，本地 04:00 划日。先预记，核对领取回执后确认。未决记录会阻止当天参与预算的后续领取，不能自动对账。游戏外的手动消耗不计入，仍须核实实际余额。
+- [等级测算](../src/game-plugins/wuthering-waves/materials.ts)参考 [3.8 莉莉消耗](https://gachia.com/zh/wuwa/characters/lili)、[今汐材料](https://gachage.win/zh/wuwa/characters/jinhsi/)和[千古洑流突破](https://wiki.biligame.com/wutheringwaves/武器/千古洑流)。等级指突破后上限。只算突破和五项技能，不包含经验、固有和属性节点。其他角色按相同用量估算，可手填物品名或单独填写数量。手填库存按列表顺序分配，不自动读取背包、不据此扣费。
 - **只看缺口**　`previewOnly` 打开后可以导航和翻页，但不会选择挑战或领取。运行报告列出核实的持有量、需求和差额。缺少数量时无法据此计算材料。
 - **资源限制**　`dungeonName` 非空时名称优先，找不到时不回退序号。`reserveWaveplates` 默认为 0，启用后确认领取前需读到两帧一致的当前结晶波片余额。无法核实时即使已完成战斗也不点击领取。
 - **按键与方案**　`hotkeys` 顺序是共鸣技能、声骸、解放、交互，缺省为 EQRF。当前支持不重复的大写字母，排除 WASD。战斗方案 JSON 支持无版本旧格式与 `formatVersion: 1`，导入使用新 ID，重名配置在预览中自动编号。

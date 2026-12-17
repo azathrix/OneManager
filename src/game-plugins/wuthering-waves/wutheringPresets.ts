@@ -24,7 +24,7 @@ export const functionalPresets: GoalPreset[] = [
   },
   {
     id: 'cultivation-check', name: '查看培养缺口', tasks: ['cultivation'],
-    options: { cultivation: { previewOnly: true } },
+    options: { cultivation: { previewOnly: true, category: '聚落 → 突破 → 技能 → 无音区' } },
   },
   {
     id: 'daily-cultivation', name: '培养日常', tasks: ['cultivation', 'claim-daily'],

@@ -63,7 +63,7 @@ const startIssue = computed(() => props.blocked || (!count ? '请开启至少一
       <input v-model.number="data.sampleIntervalMs" type="number" min="300" max="3000" step="1" data-testid="default-interval">
     </label>
     <p>适用于常驻辅助及支持调整识别间隔的新任务。范围为 300–3000 毫秒。</p>
-    <TrainingPlans v-model="data.training" />
+    <TrainingPlans v-model="data.training" v-model:inventory="data.inventory" />
     <h3>游戏键位</h3>
     <div class="hotkeys">
       <label v-for="(action, i) in ['共鸣技能','声骸','共鸣解放','交互']" :key="action">{{ action }}

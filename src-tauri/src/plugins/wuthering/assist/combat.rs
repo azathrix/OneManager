@@ -133,6 +133,10 @@ impl Settings {
     }
 }
 
+pub(in crate::plugins::wuthering) fn known_character(name: &str) -> bool {
+    profiles::Profile::find(name).is_some()
+}
+
 fn menu_or_tool(lines: &[Line]) -> bool {
     lines.iter().any(|line| {
         matches!(

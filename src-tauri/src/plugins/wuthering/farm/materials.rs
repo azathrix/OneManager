@@ -19,7 +19,7 @@ fn simulation_name(text: &str) -> Option<&'static str> {
     }
 }
 
-pub(super) fn selected_character(lines: &[Line], expected: &str) -> bool {
+fn current_character(lines: &[Line]) -> Option<String> {
     let mut names = lines.iter().map(compact).filter_map(|s| {
         ["当前培养目标", "培养共鸣者", "当前共鸣者"]
             .iter()
@@ -28,7 +28,62 @@ pub(super) fn selected_character(lines: &[Line], expected: &str) -> bool {
                     .map(|n| n.trim_start_matches([':', '：']).to_owned())
             })
     });
-    names.next().as_deref() == Some(expected) && names.next().is_none()
+    let name = names.next()?;
+    (!name.is_empty() && names.next().is_none()).then_some(name)
+}
+
+pub(super) fn selected_character(lines: &[Line], expected: &str) -> bool {
+    current_character(lines).as_deref() == Some(expected)
+}
+
+pub(super) fn switch_character(
+    io: &impl Control,
+    screen: Pair,
+    name: &str,
+) -> Result<Pair, String> {
+    if name.is_empty() || screen.both(|lines| selected_character(lines, name)) {
+        return Ok(screen);
+    }
+    if !combat::known_character(name) {
+        return Err("请填写准确的共鸣者名称。".into());
+    }
+    if !screen.both(|lines| exact(lines, &["培养目标"]) && safe(lines)) {
+        return Err("未确认培养页。".into());
+    }
+    screen.act(io, &["切换培养目标", "更换培养共鸣者", "设置培养目标"])?;
+    let list = Pair::read(io)?;
+    let pick = list
+        .target(|lines| {
+            if !exact(lines, &["选择培养共鸣者", "选择培养目标"])
+                || has(lines, &["确认", "消耗", "购买", "是否", "未解锁", "未获得"])
+            {
+                return None;
+            }
+            one(lines, |l| (0.14..0.85).contains(&l.y) && compact(l) == name)
+        })
+        .ok_or("培养选择页的共鸣者不唯一、未解锁或不可见。")?;
+    press(io, pick)?;
+    let mut selected = Pair::read(io)?;
+    if selected.both(|lines| {
+        exact(lines, &["选择培养共鸣者", "选择培养目标"])
+            && exact(
+                lines,
+                &[&format!("已选择：{name}"), &format!("已选择:{name}")],
+            )
+            && !has(lines, &["消耗", "购买", "重置", "未解锁", "未获得"])
+    }) {
+        selected.act(io, &["确认培养目标", "确认选择"])?;
+        selected = Pair::read(io)?;
+    }
+    if !selected.both(|lines| {
+        exact(lines, &["培养目标"])
+            && selected_character(lines, name)
+            && !has(lines, &["选择培养共鸣者", "选择培养目标", "是否", "消耗"])
+    }) {
+        return Err("选择后无法确认培养目标，未进入挑战。".into());
+    }
+    io.progress(&format!("已核实培养目标为{name}"));
+    Ok(selected)
 }
 
 fn cultivation_name(text: &str, choice: &str) -> bool {
@@ -50,14 +105,16 @@ pub(super) fn preview(
     category: &str,
 ) -> Result<String, String> {
     let screen = guide(io, "培养目标")?;
-    if !character.is_empty() && !screen.both(|lines| selected_character(lines, character)) {
-        return Err("当前培养共鸣者与所选角色不一致或无法识别。".into());
-    }
     if screen.has(&["未设置培养目标", "请设置培养目标"]) {
         return Ok("指南未设置培养目标。".into());
     }
+    let who = match (current_character(&screen.0), current_character(&screen.1)) {
+        (Some(a), Some(b)) if a == b && (character.is_empty() || a == character) => a,
+        (None, None) if character.is_empty() => "指南当前目标".to_owned(),
+        _ => return Err("当前培养共鸣者与所选角色不一致或无法识别。".into()),
+    };
     if screen.has(&["已完成共鸣者培养"]) && CATEGORIES[..2].contains(&category) {
-        return Ok("共鸣者培养已完成。".into());
+        return Ok(format!("{who} · 共鸣者培养已完成。"));
     }
     let guide::Search::Found(screen, row) =
         guide::find_matching_row(io, screen, "培养目标", |name| {
@@ -67,11 +124,11 @@ pub(super) fn preview(
         return Err("未找到所选培养方向，未进入挑战。".into());
     };
     if screen.verified_weekly_remaining(Some(row.point))? == Some(0) {
-        return Ok(format!("{} · 本周次数已用尽", row.name));
+        return Ok(format!("{who} · {} · 本周次数已用尽", row.name));
     }
     let done = cultivation_complete(&screen, &row, category)?;
     let mut text = format!(
-        "{} · {}",
+        "{who} · {} · {}",
         row.name,
         if done {
             "已达到目标或次数上限"
@@ -417,6 +474,11 @@ impl Plan<'_> {
         expected: Option<&str>,
         audit: Option<&mut Inventory>,
     ) -> Result<Option<String>, String> {
+        let screen = if self.select_target && self.page == "培养目标" && expected.is_none() {
+            switch_character(io, screen, self.character)?
+        } else {
+            screen
+        };
         let choice = self.selection;
         if !self.character.is_empty()
             && !screen.both(|lines| selected_character(lines, self.character))

@@ -103,7 +103,7 @@ function validParams(row: TaskRow, plugin: Plugin): boolean {
         Object.entries(schema).every(([key, initial]) => {
           if (key === 'combat' || key === 'firstCombat' || key === 'secondCombat') return validCombat(params[key], initial)
           if (key === 'rotation') return params.rotation === undefined || validRotation(params.rotation)
-          if (['cardStartHour','cardEndHour','previewOnly','targetCharacter','reserveWaveplates','dungeonName'].includes(key) && params[key] === undefined) return true
+          if (['cardStartHour','cardEndHour','previewOnly','targetCharacter','selectTarget','dailyLimit','reserveWaveplates','dungeonName'].includes(key) && params[key] === undefined) return true
           if (key !== 'accounts') return validField(key, params[key], initial)
           const cards = params.accounts as AccountCard[]
           return Array.isArray(cards) && !cardIssue(cards, params) && cards.every(card =>
@@ -261,7 +261,8 @@ function setBinding(slot: TeamSlot, event: Event) {
 }
 
 function showParam(task: PluginTask, key: string) {
-  if (selectedBinding.value.training && ['targetCharacter','category','runs','waveplateLimit','reserveWaveplates','untilDaily'].includes(key)) return false
+  if (selectedBinding.value.training && ['targetCharacter','selectTarget','dailyLimit','category','runs','waveplateLimit','reserveWaveplates','untilDaily'].includes(key)) return false
+  if (key === 'selectTarget' && !selected.value?.params.targetCharacter) return false
   if (key === 'autoNavigate' || key === 'sampleIntervalMs') return false
   if (key === 'combat' || key === 'firstCombat' || key === 'secondCombat' || key === 'rotation') return false
   return !(key === 'useLiberation' && selectedBinding.value.combat && isRecord(task.defaults.combat))
@@ -286,6 +287,7 @@ function setParam(key: string, event: Event, combat = false) {
   const input = event.target as HTMLInputElement
   const value = input.type === 'checkbox' ? input.checked : input.type !== 'number' ? input.value : Number.isNaN(input.valueAsNumber) ? '' : input.valueAsNumber
   if (combat) assign('combat', { ...combatValues.value, [key]: value })
+  else if (key==='targetCharacter' && !value) patchTask({targetCharacter:'',selectTarget:false})
   else assign(key, value)
 }
 
@@ -431,6 +433,7 @@ function patchTask(options: Record<string, unknown>) {
             <p v-if="selectedBinding.training" data-testid="training-summary">
               {{ selected.params.targetCharacter || '当前角色' }} · {{ selected.params.category }}
               {{ selected.params.previewOnly ? '仅查看缺口' : '最多 ' + selected.params.runs + ' 轮，限 ' + selected.params.waveplateLimit + ' 波片，保留 ' + selected.params.reserveWaveplates + ' 波片' }}
+              {{ selected.params.selectTarget && !selected.params.previewOnly ? '· 允许切换游戏内目标' : '' }}
               · 随方案更新，切回独立配置可保留副本
             </p>
             <label v-else-if="selected.taskId === 'cultivation' && workspace?.training?.length" class="control">复制参数

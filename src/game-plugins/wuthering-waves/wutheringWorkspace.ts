@@ -20,10 +20,14 @@ export const assistOptions = [
   ['resetMouse', '鼠标复位', '将游戏内的光标移回中心。'],
 ] as const
 
+import { validAmount, validEstimate, materialName, type Estimate } from './materials'
 export interface TrainingPlan {
+  estimate?: Estimate
   id?: string
   name: string
   targetCharacter: string
+  selectTarget?: boolean
+  dailyLimit?: number
   category: string
   runs: number
   waveplateLimit: number
@@ -32,6 +36,7 @@ export interface TrainingPlan {
 }
 export interface WutheringWorkspace {
   training?: TrainingPlan[]
+  inventory?: Record<string,number>
   library: CombatLibrary
   defaultTeamId: string
   residentTeamId: string
@@ -58,12 +63,15 @@ export function initialWorkspace(): WutheringWorkspace {
 }
 
 export function workspaceIssue(data: WutheringWorkspace) {
+  if (Object.entries(data.inventory ?? {}).some(([name,n])=> !materialName(name) || !validAmount(n))) return '库存须为非负整数。'
   const plans = data.training ?? []
   const ids = new Set(plans.map(p => p.id))
   if (ids.size !== plans.length || plans.some(p => !p.id)) return '培养方案编号重复或缺失。'
   const names = new Set<string>()
   for (const [i, plan] of plans.entries()) {
     if (!plan.name.trim() || names.has(plan.name.trim()) || plan.name.length > 40) return '请检查第 ' + (i+1) + ' 个培养方案的名称，名称不能为空或重复。'
+    if (plan.dailyLimit !== undefined && !validField('dailyLimit',plan.dailyLimit,0)) return '每日培养上限须在 0–240 之间。'
+    if (plan.estimate && !validEstimate(plan.estimate)) return '请检查「'+plan.name+'」的等级范围及额外材料数量。'
     names.add(plan.name.trim())
     if (!validField('targetCharacter', plan.targetCharacter, '') || plan.targetCharacter.trim() !== plan.targetCharacter ||
         !validField('category', plan.category, '') || !validField('runs', plan.runs, 1) ||
@@ -107,7 +115,7 @@ export type Bindings = Record<string, Record<string, string>>
 
 export function trainingParams(plan: TrainingPlan) {
   const { targetCharacter, category, runs, waveplateLimit, reserveWaveplates, untilDaily } = plan
-  return { targetCharacter, category, runs, waveplateLimit, reserveWaveplates, untilDaily }
+  return { targetCharacter, category, runs, waveplateLimit, reserveWaveplates, untilDaily, selectTarget: !!targetCharacter && !!plan.selectTarget, dailyLimit: plan.dailyLimit ?? 0 }
 }
 
 export function bindPlans(config: Profile['config'], workspace: WutheringWorkspace) {

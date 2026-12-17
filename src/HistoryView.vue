@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ChevronRight, History, Check, TriangleAlert, CircleSlash, Clock3 } from '@lucide/vue'
+import { invoke } from '@tauri-apps/api/core'
+import { Trash2, ChevronRight, History, Check, TriangleAlert, CircleSlash, Clock3 } from '@lucide/vue'
 import { attemptIndex, game, isActive, stepRows, taskSummary, runLabel, statusLabel, type Attempt, type Plugin, type Run } from './model'
 import RunPlan from './RunPlan.vue'
 import GameIcon from './GameIcon.vue'
 
 const props = defineProps<{ runs: Run[]; plugins: Plugin[]; busy: boolean; cancelling: boolean }>()
-const emit = defineEmits<{ cancel: [id: string]; locate: [gameId: string, profileId?: string] }>()
+const emit = defineEmits<{ reportsCleared: []; cancel: [id: string]; locate: [gameId: string, profileId?: string] }>()
 const opened = ref<string>()
 const filters = ['全部', '异常', '已取消']
 const filter = ref(0)
@@ -15,6 +16,41 @@ const visible = computed(() => props.runs.filter(r => {
   if (filter.value === 1) return r.status === 'failed' || r.status === 'interrupted' || needsReview(r)
   return filter.value === 0 || r.status === 'cancelled'
 }))
+const dialog = ref<HTMLDialogElement>()
+const removing = ref(false)
+const problem = ref('')
+const selection = ref<string[]>([])
+const title = ref('')
+async function requestClear(run?: Run) {
+  if (removing.value || props.busy) return
+  removing.value = true
+  problem.value = ''
+  const index = filter.value
+  try {
+    selection.value = run ? [run.id] : await invoke<string[]>('report_ids', { filter: ['all','errors','cancelled'][index] })
+    if (!selection.value.length) {
+      problem.value = '当前筛选没有可清除的报告。'
+      return
+    }
+    title.value = run ? '删除「' + run.group.name + '」的这条报告？' : '清除「' + filters[index] + '」中的 ' + selection.value.length + ' 条报告？'
+    dialog.value?.showModal()
+  } catch (err) {
+    problem.value = String(err)
+  } finally { removing.value = false }
+}
+async function clearReports() {
+  if (removing.value) return
+  removing.value = true
+  try {
+    await invoke('clear_reports', { ids: selection.value })
+    if (opened.value && selection.value.includes(opened.value)) opened.value = undefined
+    emit('reportsCleared')
+  } catch (err) { problem.value = String(err) }
+  finally {
+    dialog.value?.close()
+    removing.value = false
+  }
+}
 function gameIds(run: Run) {
   return [...new Set(run.group.items.map(i => i.gameId))]
 }
@@ -43,10 +79,24 @@ function format(ms: number) {
 <template>
   <header class="top">
     <h2>运行报告</h2>
+    <div class="flex report-tools">
     <div class="flex filters">
       <button v-for="(label, i) in filters" :key="label" :aria-pressed="filter === i" @click="filter = i">{{ label }}</button>
     </div>
+    <button class="flex clear" data-testid="clear-reports" v-if="runs.some(r => !isActive(r))" :disabled="busy || removing" @click="requestClear()">
+      <Trash2 :size="14"/>{{ filter === 0 ? '清空报告' : '清除筛选结果' }}
+    </button>
+    </div>
   </header>
+  <dialog ref="dialog" class="clear-dialog" aria-labelledby="clear-title" @cancel="removing && $event.preventDefault()">
+    <h2 id="clear-title">{{ title }}</h2>
+    <p>删除后无法恢复。{{ selection.length > 1 ? '包含更早的匹配记录。' : '' }}运行中和排队中的任务、任务表与定时安排均会保留。</p>
+    <footer class="flex">
+      <button autofocus class="btn secondary push" data-testid="reports-cancel" :disabled="removing" @click="dialog?.close()">取消</button>
+      <button class="btn danger" data-testid="reports-confirm" :disabled="removing" @click="clearReports">确认删除</button>
+    </footer>
+  </dialog>
+  <p v-if="problem" role="alert" class="failed">{{ problem }}</p>
   <div class="report">
     <div class="columns header"><span>调度表</span><span>开始时间</span><span>触发方式</span><span>用时</span><span>结果</span></div>
     <div v-if="!visible.length" class="no-results flex">
@@ -75,6 +125,7 @@ function format(ms: number) {
         <button v-if="isActive(r)" class="push failed" :disabled="cancelling" @click="emit('cancel',r.id)">
           取消运行
         </button>
+        <button v-else class="push flex clear" :disabled="busy || removing" data-testid="delete-report" @click="requestClear(r)"><Trash2 :size="14"/>删除报告</button>
       </div>
       <details><summary>查看当次任务表和参数</summary>
         <RunPlan :items="r.group.items" :plugins="plugins"/>
@@ -124,6 +175,11 @@ function format(ms: number) {
 .review-warning { margin: 0 0 12px; font-size: 13px; color: #844504; }
 summary { cursor: pointer; color: var(--accent); margin: 8px 0; }
 .top { margin-top: 6px; }
+.report-tools, .clear-dialog footer { gap: 10px; }
+.clear { gap: 5px; font-size: 12px; color: #596887; border-radius: 8px; padding: 7px 9px; }
+.clear:hover:not(:disabled) { background:#fff0f2; color:#c42d46; }
+.clear-dialog { width: min(430px, calc(100vw - 32px)); }
+.clear-dialog p { line-height: 1.65; margin: 14px 0 20px; }
 .filters { padding: 3px; gap: 2px; background: #f1f3f9; border-radius: 10px; }
 .filters button { padding: 6px 14px; font-size: 12px; border-radius: 8px; color: #485473; }
 .filters [aria-pressed=true] { color: var(--accent); font-weight: 600; background: white; box-shadow: var(--shadow); }

@@ -447,6 +447,37 @@ fn snapshot_limits_finished_runs_without_discarding_stored_history() {
     assert_eq!(snapshot.runs[0].id, ids[33]);
     assert_eq!(snapshot.runs[30].id, ids[3]);
     assert!(store::run(&scheduler.db, &ids[0]).unwrap().is_some());
+    assert!(scheduler.require_idle().is_err());
+    let targets = scheduler.report_ids("cancelled").unwrap();
+    assert_eq!(targets.len(), 33);
+    assert!(scheduler.report_ids("errors").unwrap().is_empty());
+    assert!(scheduler
+        .clear_reports(&[ids[0].clone(), ids[33].clone()])
+        .is_err());
+    assert_eq!(scheduler.report_ids("all").unwrap().len(), 33);
+    scheduler.cancel_run(&ids[33], now + 34).unwrap();
+    scheduler
+        .db
+        .execute(
+            "INSERT INTO scheduled_days(group_id,local_day) VALUES('first','2031-01-01')",
+            [],
+        )
+        .unwrap();
+    scheduler.clear_reports(&targets).unwrap();
+    assert_eq!(scheduler.db.query_row("SELECT COUNT(*) FROM scheduled_days WHERE group_id='first' AND local_day='2031-01-01'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    assert_eq!(scheduler.report_ids("all").unwrap(), [ids[33].clone()]);
+    assert!(scheduler.require_idle().is_ok());
+    assert_eq!(
+        scheduler
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM runs WHERE id LIKE 'rehearsal-%'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+        31
+    );
 }
 
 #[test]

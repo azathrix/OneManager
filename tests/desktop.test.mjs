@@ -1,3 +1,4 @@
+import { rejects } from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -259,16 +260,18 @@ async function traceCatalogRequests(page, { pauseRemote = false } = {}) {
   await page.addInitScript(({ pauseRemote }) => {
     const original = window.fetch.bind(window);
     const calls = [];
+    const artwork = [];
     let gate;
     let release;
     const pause = () => { gate = new Promise(resolve => { release = resolve; }); };
     const resume = () => { release(); gate = undefined; };
-    window.catalogTrace = { calls, pause, resume };
+    window.catalogTrace = { calls, artwork, pause, resume };
     if (pauseRemote) pause();
     window.fetch = async (input, options) => {
       const url = typeof input === 'string' ? new URL(input, location.href) : null;
       if (url?.hostname === 'ipc.localhost') {
         if (url.pathname === '/local_plugin_catalog') calls.push('local_plugin_catalog');
+        if (url.pathname === '/plugin_image') artwork.push(JSON.parse(options.body).cached ?? false);
         if (url.pathname === '/plugin_catalog') {
           const { cached } = JSON.parse(options.body);
           calls.push(cached);
@@ -281,6 +284,7 @@ async function traceCatalogRequests(page, { pauseRemote = false } = {}) {
   await page.reload({ waitUntil: 'domcontentloaded' });
   return {
     calls: () => page.evaluate(() => window.catalogTrace.calls),
+    artwork: () => page.evaluate(() => window.catalogTrace.artwork),
     pause: () => page.evaluate(() => window.catalogTrace.pause()),
     resume: () => page.evaluate(() => window.catalogTrace.resume()),
   };
@@ -460,6 +464,9 @@ test('无界面包的旧安装可升级，损坏的界面可修复，停用后�
   const path = join(data, 'invalid.exe');
   await saveGamePath(first.page, path);
   await first.stop();
+  await writeFile(join(data, 'repository', 'settings.json'), JSON.stringify({
+    sources: ['azathrix/OneManager'], proxy: '', updatePolicy: 'notify',
+  }), { flag: 'wx' });
   const current = await launchDesktop(t, data);
   let page = current.page;
   const id = key => page.getByTestId(key);
@@ -724,12 +731,17 @@ test('真实插件只在确认后执行，任务表独立保存并按星期切�
   await expect(restarted.getByTestId('attempt-row')).toContainText(actual);
 });
 
-// The old editor creates the explicit probe rows. Only the current plugin runs them.
+// 旧版编辑器建立显式探测行，当前插件由启动时的同源自动更新接管。
 async function openUpgradedTable(t, data, first, name) {
   await first.stop();
   const { page } = await launchDesktop(t, data);
+  const index = JSON.parse(await readFile(join(root, 'registry', 'index.json'), 'utf8'));
+  const upgraded = index.plugins.find(plugin => plugin.id === legacyWuthering.id);
+  await expect.poll(async () => {
+    const entry = JSON.parse(await readFile(join(data, 'repository', 'installed', 'wuthering-waves.json'), 'utf8'));
+    return entry.version;
+  }, { timeout: 15_000 }).toBe(upgraded.version);
   await openGame(page);
-  await page.getByRole('button', { name: '更新插件', exact: true }).click();
   await expect(page.getByTestId('game-teams-tab')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('profile-name')).toHaveValue(name);
   await expect(page.getByTestId('connect-only')).toBeChecked();
@@ -1444,7 +1456,7 @@ test('仓库设置校验应用内代理和来源，保存后按顺序刷新索�
   await id('repository-refresh').click();
   await expect(id('repository-refresh')).toBeEnabled();
   expect(JSON.parse(await readFile(join(data, 'repository', 'settings.json'), 'utf8')))
-    .toEqual({ sources: [official, second], proxy: 'direct' });
+    .toEqual({ sources: [official, second], proxy: 'direct', updatePolicy: 'auto' });
 
   await id('plugins-nav').click();
   const reload = id('catalog-reload');
@@ -1501,6 +1513,171 @@ test('仓库设置校验应用内代理和来源，保存后按顺序刷新索�
   await reload.click();
   await expect(cachedCard).toHaveAccessibleName('安装插件 已刷新的离线插件');
   await expect(reload).toHaveText('重新加载');
+});
+
+test('旧版仓库设置可升级，三种更新策略在重启后按设定检查和下载', {
+  skip: process.platform !== 'win32' && '需要 Windows WebView2',
+  timeout: 75_000,
+}, async t => {
+  const data = await desktopData('desktop-update-policy');
+  const repositoryDirectory = join(data, 'fixture-registry');
+  const repository = join(data, 'repository');
+  const configPath = join(repository, 'settings.json');
+  const official = 'azathrix/OneManager';
+  const legacy = { sources: [official], proxy: 'direct' };
+  const cachedIndex = join(repository, 'catalogs', sha256(official) + '.json');
+  const localVersion = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
+  const [major, minor, patch] = localVersion.split('.').map(Number);
+  const versions = [1, 2, 3].map(offset => `${major}.${minor}.${patch + offset}`);
+  const index = JSON.parse(await readFile(join(root, 'registry', 'index.json'), 'utf8'));
+  const plugin = { ...index.plugins.find(entry => entry.id === legacyWuthering.id), iconSha256: undefined };
+  const cover = plugin.coverSha256 + '.jpg';
+  const cachedCover = join(repository, 'images', cover);
+  await mkdir(repositoryDirectory);
+  await mkdir(repository);
+  await writeFile(configPath, JSON.stringify(legacy));
+
+  const readIndex = async () => JSON.parse(await readFile(cachedIndex, 'utf8')).app.version;
+  const updatePath = version => join(repository, 'updates', `onemanager-${version}.exe`);
+  const payload = version => `不可执行的 OneManager 更新测试样本 ${version}`;
+  async function publishRelease(version, plugins = []) {
+    const app = { ...index.app, version, sha256: sha256(payload(version)), notes: `测试发布 ${version}` };
+    // 仅提供用于校验和存储的文本，测试不执行重启或安装。
+    await writeFile(join(repositoryDirectory, `onemanager-${version}.exe`), payload(version));
+    await writeFile(join(repositoryDirectory, 'index.json'), JSON.stringify({ ...index, app, plugins }));
+  }
+
+  let desktop;
+  let page;
+  const id = name => page.getByTestId(name);
+  const policy = () => id('repository-update-policy');
+  const refresh = () => id('repository-refresh');
+  const restart = () => id('manager-update-restart');
+  async function start() {
+    desktop = await launchDesktop(t, data, { repositoryDirectory });
+    page = desktop.page;
+    await id('settings-nav').click();
+    await expect(policy()).toBeEnabled();
+  }
+  async function savePolicy(value) {
+    await policy().selectOption(value);
+    await id('repository-settings-save').click();
+    await expect(id('repository-settings').getByText('仓库设置已保存。')).toBeVisible();
+    await expect(refresh()).toBeEnabled();
+    expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual({ ...legacy, updatePolicy: value });
+  }
+
+  const [automaticVersion, notifiedVersion, manualVersion] = versions;
+  await publishRelease(automaticVersion);
+  await start();
+  await expect(policy()).toHaveValue('auto');
+  await expect(id('repository-app-version')).toHaveText(automaticVersion);
+  await expect(restart()).toBeEnabled();
+  expect(await readFile(updatePath(automaticVersion), 'utf8')).toBe(payload(automaticVersion));
+  expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual(legacy);
+  await savePolicy('notify');
+  const cachedManager = await page.evaluate(sha256 =>
+    window.__TAURI_INTERNALS__.invoke('download_manager', {sha256}), sha256(payload(automaticVersion)));
+  expect(cachedManager).toBe(updatePath(automaticVersion));
+  await desktop.stop();
+
+  await publishRelease(notifiedVersion, [plugin]);
+  await start();
+  await expect(policy()).toHaveValue('notify');
+  await expect(id('repository-app-version')).toHaveText(notifiedVersion);
+  await expect(id('manager-update-banner')).toContainText(notifiedVersion);
+  await expect(id('repository-download-manager')).toBeEnabled();
+  await expect(restart()).toBeHidden();
+  await rejects(access(updatePath(notifiedVersion)), { code: 'ENOENT' });
+  expect(await readIndex()).toBe(notifiedVersion);
+  await savePolicy('manual');
+  await desktop.stop();
+
+  await publishRelease(manualVersion, [plugin]);
+  await copyFile(join(root, 'registry', cover), join(repositoryDirectory, cover));
+  await start();
+  await expect(policy()).toHaveValue('manual');
+  await expect(id('repository-app-version')).toHaveText(notifiedVersion);
+  await expect(id('manager-update-banner')).toBeHidden();
+  expect(await readIndex()).toBe(notifiedVersion);
+
+  const { calls, artwork } = await traceCatalogRequests(page);
+  await expect(id('repository-app-version')).toHaveText(notifiedVersion);
+  await expect.poll(artwork).toEqual([true]);
+  await rejects(access(cachedCover), { code: 'ENOENT' });
+  await id('settings-nav').click();
+  await expect(refresh()).toBeEnabled();
+  await refresh().click();
+  await expect(id('repository-app-version')).toHaveText(manualVersion);
+  await expect(id('repository-download-manager')).toBeEnabled();
+  expect(await calls()).toEqual(['local_plugin_catalog', false]);
+  await expect.poll(artwork).toEqual([true, false]);
+  await expect.poll(async () => access(cachedCover).then(() => true, () => false)).toBe(true);
+  await rejects(access(updatePath(manualVersion)), { code: 'ENOENT' });
+  await id('repository-download-manager').click();
+  await expect(restart()).toBeEnabled();
+  expect(await readFile(updatePath(manualVersion), 'utf8')).toBe(payload(manualVersion));
+});
+
+test('运行报告可取消删除、单条删除和清理当前筛选，重启后保留其余记录', {
+  skip: process.platform !== 'win32' && '需要 Windows WebView2',
+  timeout: 45_000,
+}, async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const data = await desktopData('desktop-report-cleanup');
+  const initial = await launchDesktop(t, data);
+  await initial.stop();
+
+  // 使用已结束的隔离数据库样本，避免运行真实游戏来构造多种结果。
+  const reports = [
+    { id: 'remove-one', name: '单条删除样本', status: 'failed' },
+    { id: 'remove-filtered-a', name: '异常清理样本甲', status: 'failed' },
+    { id: 'remove-filtered-b', name: '异常清理样本乙', status: 'interrupted' },
+    { id: 'retain-cancelled', name: '保留取消样本', status: 'cancelled' },
+  ];
+  const db = new DatabaseSync(join(data, 'groups.sqlite3'));
+  try {
+    const insert = db.prepare('INSERT INTO runs(id, group_id, status, data) VALUES(?, ?, ?, ?)');
+    for (const [index, { id, name, status }] of reports.entries()) {
+      const group = { id: 'sample-' + id, name, mode: 'live', enabled: false, time: '06:00', retries: 0, items: [] };
+      const createdAt = Date.now() - (index + 1) * 60_000;
+      const report = { id, group, status, mode: 'live', trigger: 'manual', createdAt, finishedAt: createdAt + 1000, attempts: [] };
+      insert.run(id, group.id, status, JSON.stringify(report));
+    }
+  } finally {
+    db.close();
+  }
+
+  const desktop = await launchDesktop(t, data);
+  const { page } = desktop;
+  const id = name => page.getByTestId(name);
+  const row = name => page.getByRole('button').filter({ hasText: name, has: id('run-status') });
+  await expect(id('run-status')).toHaveCount(4);
+  const single = row(reports[0].name);
+  await single.click();
+  await id('delete-report').click();
+  await id('reports-cancel').click();
+  await expect(single).toBeVisible();
+  await expect(id('run-status')).toHaveCount(4);
+
+  await id('delete-report').click();
+  await id('reports-confirm').click();
+  await expect(single).toHaveCount(0);
+  await expect(id('run-status')).toHaveCount(3);
+
+  await page.getByRole('button', { name: '异常', exact: true }).click();
+  await expect(id('run-status')).toHaveCount(2);
+  await id('clear-reports').click();
+  await id('reports-confirm').click();
+  await expect(id('run-status')).toHaveCount(0);
+  await page.getByRole('button', { name: '全部', exact: true }).click();
+  await expect(id('run-status')).toHaveCount(1);
+  await expect(row(reports[3].name)).toBeVisible();
+
+  await desktop.stop();
+  const { page: reopened } = await launchDesktop(t, data);
+  await expect(reopened.getByTestId('run-status')).toHaveText(['已取消']);
+  await expect(reopened.getByRole('button').filter({ hasText: reports[3].name })).toBeVisible();
 });
 
 test('缺表游戏可加入定时草稿，手动队列独立保存顺序并生成报告', {

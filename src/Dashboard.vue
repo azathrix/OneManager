@@ -11,7 +11,7 @@ const props = defineProps<{
   current?: Group; ready: boolean; busy: boolean; cancelling: boolean; today: number; installed: Plugin[]
 }>()
 const emit = defineEmits<{
-  select: [id: string]; games: []; schedule: []; cancel: [id: string]; run: [group: Group]
+  reportsCleared: []; select: [id: string]; games: []; schedule: []; cancel: [id: string]; run: [group: Group]
   manual: [profiles: Profile[]]; createTable: [gameId: string]; locate: [gameId: string, profileId?: string]
 }>()
 const resident = computed(() => props.active?.group.id.startsWith('resident:'))
@@ -97,7 +97,7 @@ const completed = computed(() => {
       </div>
       <p v-if="!savedItems?.length" class="saved-note">{{ savedItems ? '今天没有安排任务' : '请检查任务表引用' }}</p>
     </section>
-    <HistoryView :runs="runs" :plugins="plugins" :busy="busy" :cancelling="cancelling" @cancel="emit('cancel',$event)"
+    <HistoryView @reports-cleared="emit('reportsCleared')" :runs="runs" :plugins="plugins" :busy="busy" :cancelling="cancelling" @cancel="emit('cancel',$event)"
       @locate="(gameId,id) => emit('locate',gameId,id)"/>
   </div>
 </template>

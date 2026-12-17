@@ -72,7 +72,7 @@ function pluginEntry({gameId: id, version, name, releaseNotes: notes}) {
 }
 const index = {
   protocol: 1,
-  app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '为插件提供同轮任务表衔接信息，支持鸣潮按轮去重与结束时退出本轮启动的客户端。', 'onemanager.exe'),
+  app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '支持自动下载、重启更新与失败回滚，已启用插件可独立更新。控制台支持单条删除及按筛选清理运行报告。', 'onemanager.exe'),
   plugins: plugins.map(pluginEntry),
 }
 writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

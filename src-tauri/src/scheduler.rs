@@ -632,6 +632,50 @@ impl Scheduler {
         Ok(changed)
     }
 
+    pub(crate) fn require_idle(&self) -> Result<()> {
+        if self.shutting_down.get()
+            || self.live_worker.is_some()
+            || store::next_run(&self.db)?.is_some()
+        {
+            return Err("调度正在运行或排队，请等全部任务结束后再更新。".into());
+        }
+        Ok(())
+    }
+
+    // The dashboard shows only 30 finished runs. Confirm a stable set across the whole history.
+    pub fn report_ids(&self, filter: &str) -> Result<Vec<String>> {
+        let condition = match filter {
+            "all" => "1",
+            "cancelled" => "status='cancelled'",
+            "errors" => {
+                "(status IN ('failed','interrupted') OR EXISTS (
+                SELECT 1 FROM json_each(runs.data,'$.attempts') a, json_each(a.value,'$.steps') s
+                WHERE json_extract(s.value,'$.status')='unknown'))"
+            }
+            _ => return Err("未知的报告筛选条件。".into()),
+        };
+        let sql=format!("SELECT id FROM runs WHERE status NOT IN ('queued','running')
+            AND json_extract(data,'$.mode')='live' AND json_extract(data,'$.group.mode')='live' AND {condition}");
+        let mut stmt = self.db.prepare(&sql).map_err(error_message)?;
+        let rows = stmt.query_map([], |r| r.get(0)).map_err(error_message)?;
+        rows.collect::<rusqlite::Result<Vec<String>>>()
+            .map_err(error_message)
+    }
+
+    pub fn clear_reports(&mut self, ids: &[String]) -> Result<()> {
+        let tx = self.db.transaction().map_err(error_message)?;
+        {
+            let mut stmt=tx.prepare("DELETE FROM runs WHERE id=?1 AND status NOT IN ('queued','running')
+                AND json_extract(data,'$.mode')='live' AND json_extract(data,'$.group.mode')='live'").map_err(error_message)?;
+            for id in ids {
+                if stmt.execute([id]).map_err(error_message)? != 1 {
+                    return Err("报告已变化或任务尚未结束，请刷新后再试。".into());
+                }
+            }
+        }
+        tx.commit().map_err(error_message)
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot> {
         let tx = self.db.unchecked_transaction().map_err(error_message)?;
         let groups = store::groups(&tx)?;

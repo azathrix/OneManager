@@ -5,6 +5,7 @@ mod game_window;
 mod plugins;
 mod repository;
 mod scheduler;
+mod updater;
 #[cfg(test)]
 mod vision;
 
@@ -59,10 +60,17 @@ async fn install_game(
     game_id: String,
     sha256: String,
     ui_sha256: Option<String>,
+    automatic: Option<bool>,
 ) -> Result<(), String> {
     let shared = engine.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        repository::install(&game_id, &sha256, ui_sha256.as_deref(), &Engine(shared))
+        repository::install(
+            &game_id,
+            automatic.unwrap_or(false),
+            &sha256,
+            ui_sha256.as_deref(),
+            &Engine(shared),
+        )
     })
     .await
     .map_err(|_| "下载插件时发生异常。".to_string())?
@@ -221,7 +229,45 @@ fn cancel_run(engine: State<Engine>, id: String) -> Result<(), String> {
     engine.lock()?.cancel_run(&id, now())
 }
 
+#[tauri::command]
+fn report_ids(engine: State<Engine>, filter: String) -> Result<Vec<String>, String> {
+    engine.lock()?.report_ids(&filter)
+}
+
+#[tauri::command]
+fn clear_reports(engine: State<Engine>, ids: Vec<String>) -> Result<(), String> {
+    engine.lock()?.clear_reports(&ids)
+}
+
+#[tauri::command]
+fn update_ready() -> Option<String> {
+    updater::ready();
+    updater::startup_notice()
+}
+
+#[tauri::command]
+async fn apply_manager_update(
+    app: tauri::AppHandle,
+    engine: State<'_, Engine>,
+    sha256: String,
+) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Err("调试实例不执行程序替换。".into());
+    }
+    let shared = engine.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        repository::prepare_manager(&sha256, &Engine(shared))
+    })
+    .await
+    .map_err(|_| "更新进程异常结束。".to_owned())??;
+    app.exit(0);
+    Ok(())
+}
+
 fn main() {
+    if updater::dispatch() {
+        return;
+    }
     // 已停用的子会话启动参数也不能落入正常的桌面调度器。
     if matches!(
         std::env::args().nth(1).as_deref(),
@@ -270,6 +316,10 @@ fn main() {
             repository::repository_settings,
             repository::save_repository_settings,
             repository::download_manager,
+            report_ids,
+            clear_reports,
+            update_ready,
+            apply_manager_update,
             run_manual,
             save_workspace,
             start_resident,
@@ -304,6 +354,10 @@ fn main() {
                     let engine = Engine(engine);
                     let mut problem = None;
                     loop {
+                        if updater::awaiting_ready() {
+                            std::thread::sleep(Duration::from_millis(100));
+                            continue;
+                        }
                         match engine.lock().and_then(|mut s| s.tick(now())) {
                             Ok(changed) => {
                                 let recovered = problem.take().is_some();

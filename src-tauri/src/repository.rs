@@ -1,4 +1,4 @@
-//! Static GitHub repositories. Only an explicit install request may execute a downloaded package.
+//! Static GitHub repositories. Automatic installs require an enabled plugin and a newer release from its installed source.
 use crate::plugins::{self, Manifest};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::{blocking::Client, redirect::Policy, Proxy, Url};
@@ -23,6 +23,8 @@ static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static TEST_REPO: OnceLock<PathBuf> = OnceLock::new();
 static STATUS: Mutex<Option<CatalogState>> = Mutex::new(None);
 static EDIT: Mutex<()> = Mutex::new(());
+static INSTALL: Mutex<()> = Mutex::new(());
+static MANAGER: Mutex<()> = Mutex::new(());
 
 pub fn initialize(dir: &Path, testing: bool) -> io::Result<()> {
     let root = dir.join("repository");
@@ -55,15 +57,27 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+enum UpdatePolicy {
+    #[default]
+    Auto,
+    Notify,
+    Manual,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default, rename = "updatePolicy")]
+    update_policy: UpdatePolicy,
     sources: Vec<String>,
     proxy: String,
 }
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            update_policy: UpdatePolicy::Auto,
             sources: vec![PRIMARY.into()],
             proxy: String::new(),
         }
@@ -160,11 +174,16 @@ pub async fn save_repository_settings(settings: Settings) -> Result<(), String> 
 fn save_settings(settings: Settings) -> Result<(), String> {
     client(&settings)?;
     let _guard = EDIT.lock().map_err(err)?;
+    let invalidate = repository_settings().map_or(true, |old| {
+        old.sources != settings.sources || old.proxy != settings.proxy
+    });
     atomic_save(
         &root().join("settings.json"),
         &serde_json::to_vec_pretty(&settings).map_err(err)?,
     )?;
-    *STATUS.lock().map_err(err)? = None;
+    if invalidate {
+        *STATUS.lock().map_err(err)? = None;
+    }
     Ok(())
 }
 
@@ -186,6 +205,8 @@ struct Entry {
     repo: String,
     #[serde(default)]
     installed_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    installed_repo: Option<String>,
 }
 impl Entry {
     fn validate(&self) -> Result<(), String> {
@@ -280,6 +301,8 @@ fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
             return Err("管理器更新标识无效。".into());
         }
         app.repo = repo.into();
+        app.installed_version = None;
+        app.installed_repo = None;
     }
     let mut ids = HashSet::new();
     for entry in &mut index.plugins {
@@ -297,6 +320,7 @@ fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
             return Err("索引游戏标识重复或保留。".into());
         }
         entry.repo = repo.into();
+        entry.installed_repo = None;
         entry.installed_version = None;
     }
     Ok(index)
@@ -559,8 +583,10 @@ pub fn catalog(engine: &crate::Engine, mode: CatalogMode) -> Result<Catalog, Str
         ) {
             Ok(manifest) => {
                 let mut added = local.clone();
+                added.installed_repo = Some(local.repo.clone());
                 added.installed_version = Some(local.version.clone());
                 if let Some(entry) = status.plugins.iter_mut().find(|e| e.id == id) {
+                    entry.installed_repo = Some(local.repo);
                     entry.installed_version = Some(local.version);
                 } else {
                     status.plugins.push(added);
@@ -587,7 +613,10 @@ pub fn catalog(engine: &crate::Engine, mode: CatalogMode) -> Result<Catalog, Str
         }
     }
     let current = repository_settings()?;
-    if settings.sources != current.sources || settings.proxy != current.proxy {
+    if settings.sources != current.sources
+        || settings.proxy != current.proxy
+        || settings.update_policy != current.update_policy
+    {
         return Err("仓库设置已变更，请重新检查。".into());
     }
     *STATUS.lock().map_err(err)? = Some(CatalogState {
@@ -612,7 +641,7 @@ fn verify_jpeg(bytes: &[u8], digest: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn read_image(game_id: &str, digest: &str) -> Result<String, String> {
+fn read_image(game_id: &str, digest: &str, cache_only: bool) -> Result<Option<String>, String> {
     // Only resolve an image advertised for this plugin, never a caller-supplied URL.
     let entry = STATUS
         .lock()
@@ -633,6 +662,8 @@ fn read_image(game_id: &str, digest: &str) -> Result<String, String> {
         .filter(|bytes| verify_jpeg(bytes, digest).is_ok());
     let bytes = if let Some(bytes) = cached {
         bytes
+    } else if cache_only {
+        return Ok(None);
     } else {
         let settings = repository_settings()?;
         if !settings.sources.contains(&entry.repo) {
@@ -643,14 +674,23 @@ fn read_image(game_id: &str, digest: &str) -> Result<String, String> {
         atomic_save(&path, &bytes)?;
         bytes
     };
-    Ok(format!("data:image/jpeg;base64,{}", STANDARD.encode(bytes)))
+    Ok(Some(format!(
+        "data:image/jpeg;base64,{}",
+        STANDARD.encode(bytes)
+    )))
 }
 
 #[tauri::command]
-pub async fn plugin_image(game_id: String, digest: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || read_image(&game_id, &digest))
-        .await
-        .map_err(err)?
+pub async fn plugin_image(
+    game_id: String,
+    digest: String,
+    cached: Option<bool>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_image(&game_id, &digest, cached.unwrap_or(false))
+    })
+    .await
+    .map_err(err)?
 }
 
 fn verify_ui(bytes: Vec<u8>, digest: &str) -> Result<String, String> {
@@ -769,13 +809,37 @@ pub fn disable(id: &str, engine: &crate::Engine) -> Result<(), String> {
     Ok(())
 }
 
+fn check_automatic(entry: &Entry, engine: &crate::Engine) -> Result<(), String> {
+    let old = installed(&entry.id)?;
+    if entry.repo != PRIMARY
+        || repository_settings()?.update_policy != UpdatePolicy::Auto
+        || old.repo != entry.repo
+        || Version::parse(&old.version).map_err(err)?
+            >= Version::parse(&entry.version).map_err(err)?
+        || (old.ui_sha256.is_some() && entry.ui_sha256.is_none())
+    {
+        return Err("自动更新只适用于官方插件的较新兼容版本。".into());
+    }
+    let scheduler = engine.lock()?;
+    scheduler.require_idle()?;
+    if !scheduler
+        .game_settings()?
+        .iter()
+        .any(|g| g.game_id == entry.id)
+    {
+        return Err("插件已停用。".into());
+    }
+    Ok(())
+}
+
 pub fn install(
     id: &str,
+    automatic: bool,
     hash: &str,
     ui_hash: Option<&str>,
     engine: &crate::Engine,
 ) -> Result<(), String> {
-    let _guard = EDIT.lock().map_err(err)?;
+    let _install = INSTALL.lock().map_err(err)?;
     if id == "onemanager" {
         return Err("不能把管理器作为插件安装。".into());
     }
@@ -791,11 +855,26 @@ pub fn install(
             return Err("拒绝更换已安装插件的来源或降级。".into());
         }
     }
+    if automatic {
+        check_automatic(&entry, engine)?;
+    }
     entry.installed_version = None;
+    entry.installed_repo = None;
     let path = entry.local();
     download(&entry, &path)?;
     // Stage both packages before the single receipt switch, including UI-only updates.
     download_ui(&entry, &path)?;
+    let _guard = EDIT.lock().map_err(err)?;
+    let latest = selected(id, hash)?;
+    if latest.repo != entry.repo
+        || latest.version != entry.version
+        || latest.ui_sha256 != entry.ui_sha256
+    {
+        return Err("下载期间插件来源或版本发生变化，请重新检查。".into());
+    }
+    if automatic {
+        check_automatic(&entry, engine)?;
+    }
     let requirements = engine.lock()?.plugin_requirements(id)?;
     let manifest = plugins::describe_package(&path, id, &requirements.1)?;
     if requirements.0 && !manifest.can_launch {
@@ -833,10 +912,29 @@ pub fn install(
     Ok(())
 }
 
+pub fn prepare_manager(hash: &str, engine: &crate::Engine) -> Result<(), String> {
+    let _manager = MANAGER.lock().map_err(err)?;
+    let _guard = EDIT.lock().map_err(err)?;
+    let entry = selected("onemanager", hash)?;
+    if entry.repo != PRIMARY
+        || Version::parse(&entry.version).map_err(err)?
+            <= Version::parse(env!("CARGO_PKG_VERSION")).map_err(err)?
+    {
+        return Err("请重新检查官方版本。".into());
+    }
+    let path = root().join("updates").join(entry.filename());
+    verify_file(&path, &entry)?;
+    let scheduler = engine.lock()?;
+    scheduler.require_idle()?;
+    crate::updater::prepare(&path, hash)?;
+    scheduler.shutdown();
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn download_manager(sha256: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = EDIT.lock().map_err(err)?;
+        let _guard = MANAGER.lock().map_err(err)?;
         let entry = selected("onemanager", &sha256)?;
         if entry.repo != PRIMARY
             || Version::parse(&entry.version).map_err(err)?
@@ -1096,8 +1194,21 @@ mod tests {
         }
     }
     #[test]
+    fn old_preferences_default_to_auto_and_unknown_modes_are_rejected() {
+        let mut settings = serde_json::json!({"sources":[PRIMARY],"proxy":"direct"});
+        let old: Settings = serde_json::from_value(settings.clone()).unwrap();
+        assert!(old.update_policy == UpdatePolicy::Auto);
+        for policy in ["notify", "manual", "auto"] {
+            settings["updatePolicy"] = policy.into();
+            let parsed: Settings = serde_json::from_value(settings.clone()).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap(), settings);
+        }
+        settings["updatePolicy"] = "invalid".into();
+        assert!(serde_json::from_value::<Settings>(settings).is_err());
+    }
+    #[test]
     fn remote_metadata_cannot_choose_source_executable_or_override_manager() {
-        let mut item = serde_json::json!({"id":"test-game","name":"test","version":"1.2.3","sha256":checksum(b"data"),"notes":"test","repo":"fake/repo","installedVersion":"1.0.0"});
+        let mut item = serde_json::json!({"id":"test-game","name":"test","version":"1.2.3","sha256":checksum(b"data"),"notes":"test","repo":"fake/repo","installedVersion":"1.0.0","installedRepo":"fake/other"});
         let decode = |item: &serde_json::Value| {
             parse_index(
                 serde_json::json!({"protocol":1,"app":item,"plugins":[item]})
@@ -1111,6 +1222,7 @@ mod tests {
         let entry = &index.plugins[0];
         assert_eq!(entry.repo, "other/source");
         assert_eq!(entry.installed_version, None);
+        assert_eq!(entry.installed_repo, None);
         assert_eq!(entry.filename(), "test-game-1.2.3.exe");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");

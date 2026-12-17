@@ -15,6 +15,7 @@ const props = defineProps<{
   loading: boolean
   checking: boolean
   loadingArtwork: Set<string>
+  updatingPlugin: string
   feed: FeedEntry[]
 }>()
 const emit = defineEmits<{ open: [id: string]; install: [id: string]; reload: [] }>()
@@ -58,8 +59,8 @@ const visibleGames = computed(() => props.plugins
       <button class="game-card" :class="{ 'has-art': !icons && entry.cover }" type="button"
         :style="{ '--game-color': entry.color }" :data-testid="'plugin-' + entry.id"
         :aria-label="(entry.installed ? '进入 ' : '安装插件 ') + entry.title"
-        :disabled="busy || (!entry.installed && (activeRun || loading))"
-        :title="activeRun && !entry.installed ? '运行结束后可安装插件' : undefined"
+        :disabled="busy || updatingPlugin === entry.id || (!entry.installed && (activeRun || loading))"
+        :title="updatingPlugin === entry.id ? '正在更新插件' : activeRun && !entry.installed ? '运行结束后可安装插件' : undefined"
         @click="entry.installed ? emit('open', entry.id) : emit('install', entry.id)">
         <LoaderCircle v-if="entry.pending" class="spin art-spinner" aria-label="正在加载图片" :size="24"/>
         <GameIcon v-else-if="icons || !entry.cover" :id="entry.id" :title="entry.title"/>

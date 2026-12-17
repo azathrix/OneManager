@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { CircleAlert, Settings, Clock3, LayoutGrid, SquareTerminal, X, LoaderCircle } from '@lucide/vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { CircleAlert, Settings, Clock3, LayoutGrid, SquareTerminal, X, LoaderCircle, Download } from '@lucide/vue'
 import { attemptIndex, game, isActive, profileItem, resolveGroup, stepRows, weekdays, type Group, type Item, type Profile } from './model'
 import { useScheduler, type FeedEntry } from './useScheduler'
 import ScheduleCenter from './ScheduleCenter.vue'
@@ -10,9 +11,11 @@ import Dashboard from './Dashboard.vue'
 import PluginView from './PluginView.vue'
 import RunPlan from './RunPlan.vue'
 import brand from './assets/maid.png'
+import { isNewer, type UpdatePolicy } from './updatePolicy'
 
-const { data, busy, cancelling, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins,
-  settings, repository, reloadNeeded, checkingUpdates, loadingArtwork, installPackage, runManual, startResident, saveWorkspace, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
+const { data, busy, cancelling, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins, refresh,
+  settings, repository, reloadNeeded, checkingUpdates, checkedUpdates, loadingArtwork, startupUpdates, updatingPlugin, updatePlugin,
+  installPackage, runManual, startResident, saveWorkspace, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
   remove, run, runProfile, cancel, setPaused } = useScheduler()
 const pages = [
   { id: 'dashboard', name: '控制台', icon: SquareTerminal },
@@ -41,11 +44,15 @@ const activeTitle = computed(() => {
     next && '下一步 ' + next].filter(Boolean).join(' · ')
 })
 const pluginView = ref<InstanceType<typeof PluginView>>()
+const scheduleCenter = ref<InstanceType<typeof ScheduleCenter>>()
+const repositorySettings = ref<InstanceType<typeof RepositorySettings>>()
 function locate(gameId: string, profileId?: string) {
+  if (gameId && updatingPlugin.value === gameId) return
   navigate('plugins')
   pluginView.value?.locate(gameId, profileId)
 }
 function createTable(gameId: string) {
+  if (updatingPlugin.value === gameId) return
   navigate('plugins')
   pluginView.value?.createTable(gameId)
 }
@@ -60,7 +67,7 @@ function decideTrust(approved: boolean) {
 }
 async function installGame(id: string) {
   const entry = repository.value.plugins.find(item => item.id === id)
-  if (!entry || decide || active.value) return false
+  if (!entry || thirdParty.value || active.value || updatingPlugin.value === id) return false
   if (pluginView.value?.hasDraft(id)) {
     error.value = '此游戏还有未保存的更改，请先保存或取消再更新插件。'
     return false
@@ -95,6 +102,90 @@ interface Confirmation {
   done?: (group?: Group) => void
 }
 const pending = shallowRef<Confirmation>()
+
+const managerRelease = computed(() => {
+  const release = repository.value.app
+  return release && isNewer(release.version, packageInfo.version) ? release : undefined
+})
+const downloaded = shallowRef<{ sha256: string; path: string }>()
+const downloadPath = computed(() => downloaded.value?.sha256 === managerRelease.value?.sha256 ? downloaded.value?.path ?? '' : '')
+const downloading = ref(false)
+const downloadError = ref('')
+const applying = ref(false)
+const applyError = ref('')
+const startupWarning = ref('')
+const restartBlock = computed(() => {
+  if (active.value) return '调度结束后可重启更新。'
+  if (pluginView.value?.hasDraft() || scheduleCenter.value?.hasDraft() || repositorySettings.value?.hasDraft()) {
+    return '请先保存或取消未保存的更改。'
+  }
+  if (!ready.value || busy.value || cancelling.value || updatingPlugin.value || thirdParty.value || pending.value) {
+    return '当前操作完成后可重启更新。'
+  }
+  return ''
+})
+
+onMounted(async () => {
+  try {
+    startupWarning.value = await invoke<string | null>('update_ready') ?? ''
+  } catch (error) {
+    startupWarning.value = String(error)
+  }
+})
+
+async function downloadManager() {
+  const release = managerRelease.value
+  if (!release || downloading.value || downloadPath.value) return
+  downloadError.value = ''
+  applyError.value = ''
+  downloading.value = true
+  try {
+    const path = await invoke<string>('download_manager', { sha256: release.sha256 })
+    downloaded.value = { sha256: release.sha256, path }
+  } catch (error) {
+    downloadError.value = String(error)
+  } finally { downloading.value = false }
+}
+
+async function restartToUpdate() {
+  const release = managerRelease.value
+  if (!release || !downloadPath.value || applying.value || restartBlock.value || document.querySelector('dialog[open]')) return
+  applying.value = true
+  applyError.value = ''
+  try {
+    await invoke('apply_manager_update', { sha256: release.sha256 })
+  } catch (error) {
+    downloaded.value = undefined
+    applyError.value = String(error) + ' 可在设置中重新下载。'
+    applying.value = false
+  }
+}
+
+watch(startupUpdates, status => {
+  if (status?.app && status.app.sha256 === managerRelease.value?.sha256) void downloadManager()
+})
+
+const attemptedUpdates = reactive(new Set<string>())
+const nextPluginUpdate = computed(() => {
+  if (!ready.value || active.value || busy.value || checkingUpdates.value || pluginsLoading.value ||
+      applying.value || pending.value || thirdParty.value || updatingPlugin.value) return
+  return startupUpdates.value?.plugins.find(entry => entry.repo === 'azathrix/OneManager' && entry.installedVersion && entry.installedRepo === entry.repo &&
+    isNewer(entry.version, entry.installedVersion) && !attemptedUpdates.has(entry.id) &&
+    !pluginView.value?.isEditing(entry.id))
+})
+watch(nextPluginUpdate, entry => {
+  if (!entry) return
+  attemptedUpdates.add(entry.id)
+  void updatePlugin(entry)
+})
+
+function repositorySaved(policy: UpdatePolicy, sourcesChanged: boolean) {
+  if (policy !== 'auto') startupUpdates.value = undefined
+  if (!sourcesChanged) return
+  if (policy === 'manual') void refreshPlugins(true, false, true)
+  else void refreshPlugins()
+}
+
 const confirmedPlans = computed(() => {
   const entries = new Map<string, { key: string; items: Item[]; days: string[] }>()
   const action = pending.value
@@ -163,7 +254,7 @@ async function confirmExecution() {
 </script>
 
 <template>
-  <div class="layout">
+  <div class="layout" :inert="applying" :aria-busy="applying">
     <div class="nav-shell">
       <div class="bar flex">
         <button class="brand" aria-label="OneManager 控制台" @click="navigate('dashboard')"><img :src="brand" alt="">OneManager</button>
@@ -181,6 +272,17 @@ async function confirmExecution() {
           :title="data.paused ? '恢复手动与定时调度，已取消的任务不会重启' : '取消当前运行和排队任务，暂停定时与手动调度'"
           @click="setPaused(!data.paused)">{{ data.paused ? '恢复调度' : '全部停止' }}</button>
       </div>
+      <div v-if="startupWarning" class="update-message flex" role="status">
+        <CircleAlert/><span>{{ startupWarning }}</span>
+        <button class="push" type="button" aria-label="关闭更新提示" @click="startupWarning = ''"><X/></button>
+      </div>
+      <div v-if="managerRelease && (downloadPath || checkedUpdates)" class="update-message flex" data-testid="manager-update-banner">
+        <Download/><span role="status">管理器 v{{ managerRelease.version }}{{ downloadPath ? ' 已下载' : ' 可更新' }}<template v-if="downloadPath && restartBlock"> · {{ restartBlock }}</template></span>
+        <button v-if="downloadPath" type="button" class="btn primary push" data-testid="manager-update-restart"
+          :disabled="applying || !!restartBlock" @click="restartToUpdate">{{ applying ? '正在重启' : '立即重启更新' }}</button>
+        <button v-else type="button" class="btn secondary push" @click="navigate('settings')">查看更新</button>
+      </div>
+      <div v-if="applyError" class="update-message flex failed" role="alert"><CircleAlert/>{{ applyError }}</div>
     </div>
     <main ref="main">
       <div class="inner">
@@ -195,24 +297,25 @@ async function confirmExecution() {
         <Dashboard v-show="page === 'dashboard'" :cancelling="cancelling" :plugins="plugins" :groups="groups" :profiles="data.profiles"
           :today="today" :current="current" :runs="data.runs" :ready="ready" :busy="busy" :active="active"
           :installed="installed" @manual="confirmManual" @create-table="createTable" @select="selected=$event" @games="locate('')" @schedule="navigate('groups')"
-          @cancel="cancel" @locate="locate" @run="showConfirmation('run', $event)"/>
+          @cancel="cancel" @locate="locate" @run="showConfirmation('run', $event)" @reports-cleared="refresh"/>
         <div v-show="page === 'plugins'">
           <PluginView ref="pluginView" :reload-needed="reloadNeeded" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
-            :checking="checkingUpdates" :loading-artwork="loadingArtwork"
+            :checking="checkingUpdates" :loading-artwork="loadingArtwork" :updating-plugin="updatingPlugin"
             :error="error" :disabled="!ready || busy" :save-profile="saveProfile" :active-run="!!active"
             :settings="settings" :start-resident="startResident" :save-workspace="saveWorkspace"
             :active="active" :feed="repository.plugins" @stop="cancel" :install-game="installGame" :disable-game="disableGame" :save-path="savePath"
             :order-profiles="orderProfiles" :delete-profile="deleteProfile" @refresh="refreshPlugins" @run-profile="confirmProfile"/>
         </div>
         <div v-show="page === 'groups'">
-          <ScheduleCenter v-if="ready" @create-table="createTable" :groups="groups" :profiles="data.profiles" :runs="data.runs" :plugins="installed"
+          <ScheduleCenter v-if="ready" ref="scheduleCenter" @create-table="createTable" :groups="groups" :profiles="data.profiles" :runs="data.runs" :plugins="installed"
             :busy="busy" :error="error || pluginsError" :selected="selected" :save-group="saveGroup"
             :remove-group="async id => Boolean(await remove(id))" @select="selected=$event" @games="locate('')"/>
         </div>
         <div v-show="page === 'settings'">
           <p v-if="error || pluginsError" class="warning" role="alert">{{ error || pluginsError }}</p>
-          <RepositorySettings :status="repository" :loading="pluginsLoading || checkingUpdates" :busy="busy || !!active"
-            @refresh="refreshPlugins" @update="installGame"/>
+          <RepositorySettings ref="repositorySettings" :status="repository" :loading="pluginsLoading || checkingUpdates" :busy="busy || !!active"
+            :updating-plugin="updatingPlugin" :downloading="downloading" :download-path="downloadPath" :download-error="downloadError"
+            @refresh="refreshPlugins" @saved="repositorySaved" @download="downloadManager" @update="installGame"/>
         </div>
       </div>
     </main>
@@ -278,6 +381,9 @@ main { overflow: auto; }
 .inner { padding-bottom: 28px; }
 .window-scope { border-left: 3px solid var(--accent); background: #f3f5ff; padding: 8px 12px; }
 .warning { margin-top: 16px; background: #fff1ed; padding: 10px 14px; border-radius: 9px; gap: 10px; color: #ba3145; }
+.update-message { gap: 9px; padding: 7px clamp(20px, 2.5vw, 38px); background: #f0f2ff; color: #384279; font-size: 13px; overflow-wrap: anywhere; }
+.update-message .btn { flex: none; height: 30px; }
+.update-message svg { flex: none; width: 16px; height: 16px; }
 .confirmation { width: min(680px, 94vw); max-height: calc(100vh - 36px); flex-direction: column; }
 .confirmation[open] { display: flex; }
 .confirmation header, .confirm-actions { gap: 10px; flex-shrink: 0; }

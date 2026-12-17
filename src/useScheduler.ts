@@ -4,11 +4,12 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { setGameDirectory } from './model'
 import type { GameSettings, Group, Item, Plugin, Profile, Snapshot } from './model'
+import { isNewer, type RepositoryPreferences } from './updatePolicy'
 
 export interface FeedEntry {
   id: string; name: string; version: string; notes: string; repo: string; sha256: string
   uiSha256?: string; coverSha256?: string; iconSha256?: string
-  installedVersion?: string | null
+  installedVersion?: string | null; installedRepo?: string | null
 }
 interface Catalog {
   revision: number
@@ -28,12 +29,12 @@ export function useScheduler() {
   const repository = shallowRef<Catalog['status']>({ warnings: [], app: null, plugins: [] })
   const reloadNeeded = ref(false)
   const images = new Map<string, string>()
-  const imageRequests = new Map<string, Promise<string>>()
+  const imageRequests = new Map<string, Promise<string | null>>()
   const loadingArtwork = ref(new Set<string>())
   const imageWarnings = new Set<string>()
   let imageRevision = 0
 
-  async function loadArtwork(result: Catalog) {
+  async function loadArtwork(result: Catalog, cached: boolean) {
     const request = ++imageRevision
     const jobs = new Map<string, string>()
     for (const entry of result.status.plugins) {
@@ -56,13 +57,15 @@ export function useScheduler() {
       while (request === imageRevision && pending.length) {
         const [digest, gameId] = pending.shift()!
         try {
-          let promise = imageRequests.get(digest)
+          const key = cached ? 'cached:' + digest : digest
+          let promise = imageRequests.get(key)
           if (!promise) {
-            promise = invoke<string>('plugin_image', { gameId, digest }).finally(() => imageRequests.delete(digest))
-            imageRequests.set(digest, promise)
+            promise = invoke<string | null>('plugin_image', { gameId, digest, cached }).finally(() => imageRequests.delete(key))
+            imageRequests.set(key, promise)
           }
           const url = await promise
           if (request !== imageRevision) return
+          if (!url) continue
           images.set(digest, url)
           publish()
         } catch (e) {
@@ -83,6 +86,9 @@ export function useScheduler() {
   const settings = shallowRef<GameSettings[]>([])
   const pluginsLoading = ref(true)
   const checkingUpdates = ref(false)
+  const checkedUpdates = ref(false)
+  const startupUpdates = shallowRef<Catalog['status']>()
+  const updatingPlugin = ref('')
   const pluginsError = ref('')
   let revision = 0
   async function refresh() {
@@ -103,17 +109,17 @@ export function useScheduler() {
   // Apply snapshots in repository order and never race UI mounts or removals.
   let catalogRevision = 0
   let publishing = Promise.resolve()
-  function publishCatalog(result: Catalog, localChange = false) {
+  function publishCatalog(result: Catalog, artwork: 'cached' | 'online' | 'keep') {
     const next = publishing.then(async () => {
       if (result.revision && result.revision <= catalogRevision) return
       await syncInterfaces(result.manifests)
       catalogRevision = result.revision
       pluginsError.value = ''
       plugins.value = result.manifests
-      if (!localChange) imageWarnings.clear()
+      if (artwork !== 'keep') imageWarnings.clear()
       repository.value = { ...result.status, warnings: [...result.status.warnings, ...imageWarnings] }
       reloadNeeded.value = result.refreshFailed || imageWarnings.size > 0
-      if (!localChange) void loadArtwork(result)
+      if (artwork !== 'keep') void loadArtwork(result, artwork === 'cached')
     })
     publishing = next.catch(() => { /* The caller reports this failure. Keep the next refresh usable. */ })
     return next
@@ -126,14 +132,16 @@ export function useScheduler() {
     reloadNeeded.value = true
   }
 
-  async function refreshPlugins(cached = false, detect = cached) {
+  async function refreshPlugins(cached = false, detect = cached, reloadArtwork = false) {
     const loading = cached ? pluginsLoading : checkingUpdates
     if (!cached && loading.value) return
     loading.value = true
     try {
       const result = await invoke<Catalog>('plugin_catalog', { cached, detect })
-      await publishCatalog(result, cached)
-      return true
+      const artwork = cached && !reloadArtwork ? 'keep' : cached ? 'cached' : 'online'
+      await publishCatalog(result, artwork)
+      if (!cached) checkedUpdates.value = true
+      return result.status
     } catch (error) {
       catalogError(error)
       return false
@@ -141,14 +149,40 @@ export function useScheduler() {
   }
 
   async function startCatalog() {
+    // Until the policy is known, the locally published catalog and artwork use the cache only.
+    const preferences = invoke<RepositoryPreferences>('repository_settings')
+      .then(settings => settings.updatePolicy ?? 'auto', () => 'manual')
     try {
-      await publishCatalog(await invoke<Catalog>('local_plugin_catalog'))
+      await publishCatalog(await invoke<Catalog>('local_plugin_catalog'), 'cached')
     } catch (error) {
       catalogError(error)
     } finally {
       pluginsLoading.value = false
     }
-    await refreshPlugins()
+    const policy = await preferences
+    if (policy === 'manual') return
+    const result = await refreshPlugins()
+    if (result && policy === 'auto') startupUpdates.value = result
+  }
+
+  const packageArgs = (entry: FeedEntry) => ({
+    gameId: entry.id, sha256: entry.sha256, uiSha256: entry.uiSha256 ?? null,
+  })
+
+  async function updatePlugin(entry: FeedEntry) {
+    if (updatingPlugin.value || busy.value) return
+    const current = repository.value.plugins.find(plugin => plugin.id === entry.id)
+    if (current?.sha256 !== entry.sha256 || current.uiSha256 !== entry.uiSha256 ||
+        !current.installedVersion || current.installedRepo !== current.repo ||
+        !isNewer(current.version, current.installedVersion)) return
+    updatingPlugin.value = entry.id
+    try {
+      await invoke('install_game', { ...packageArgs(entry), automatic: true })
+      await refresh()
+      await refreshPlugins(true, false)
+    } catch (error) {
+      catalogError(entry.name + ' 自动更新失败 · ' + String(error))
+    } finally { updatingPlugin.value = '' }
   }
 
   async function change<T>(command: string, payload: Record<string, unknown>) {
@@ -177,14 +211,14 @@ export function useScheduler() {
   })
   onUnmounted(() => handlers.forEach(fn => fn()))
   return {
-    data, ready, busy, cancelling, error, clockError, settings,
-    repository, reloadNeeded, checkingUpdates, loadingArtwork,
+    data, ready, busy, cancelling, error, clockError, settings, refresh,
+    repository, reloadNeeded, checkingUpdates, checkedUpdates, loadingArtwork, startupUpdates, updatingPlugin, updatePlugin,
     installPackage: async (entry: FeedEntry) => {
-      if (!await change('install_game', { gameId: entry.id, sha256: entry.sha256, uiSha256: entry.uiSha256 ?? null })) return false
+      if (updatingPlugin.value === entry.id || !await change('install_game', packageArgs(entry))) return false
       return !!await refreshPlugins(true, false)
     },
     disableGame: async (gameId: string) => {
-      if (!await change('disable_game', { gameId })) return false
+      if (updatingPlugin.value === gameId || !await change('disable_game', { gameId })) return false
       return !!await refreshPlugins(true, false)
     },
     runManual: (confirmedItems: Item[]) => change('run_manual', { confirmedItems }),

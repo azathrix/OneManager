@@ -19,6 +19,7 @@ const props = defineProps<{
   loading: boolean
   checking: boolean
   loadingArtwork: Set<string>
+  updatingPlugin: string
   error: string
   disabled: boolean
   activeRun?: boolean
@@ -60,9 +61,11 @@ const update = computed(() => {
   if (order > 0 || (order === 0 && entry.uiSha256 && entry.uiSha256 !== selected.value?.uiSha256)) return entry
 })
 
-function hasDraft(id: string) { return id === gameId.value && dirty.value }
+function hasDraft(id = gameId.value) { return id === gameId.value && dirty.value }
+function isEditing(id: string) { return id === gameId.value }
 
 function openGame(id: string) {
+  if (id && props.updatingPlugin === id) return
   session.value++
   confirmDisable.value = false
   dirty.value = false
@@ -76,6 +79,7 @@ function leave(action: () => void) {
   else action()
 }
 function navigate(id: string, target: 'create' | 'locate', profileId?: string) {
+  if (id && props.updatingPlugin === id) return
   const show = async () => {
     if (gameId.value !== id) openGame(id)
     if (!gameId.value) { onlyInstalled.value = false; return }
@@ -88,7 +92,7 @@ function navigate(id: string, target: 'create' | 'locate', profileId?: string) {
 }
 function locate(id: string, profileId?: string) { navigate(id, 'locate', profileId) }
 function createTable(id: string) { navigate(id, 'create') }
-defineExpose({ locate, createTable, hasDraft })
+defineExpose({ locate, createTable, hasDraft, isEditing })
 
 async function installGame(id: string) {
   if (busy.value || props.disabled || hasDraft(id)) return
@@ -184,7 +188,7 @@ onErrorCaptured(error => {
   <section class="plugin-page" data-testid="plugin-catalog">
     <p v-if="requestError || (!gameId && error)" class="failed operation-error" role="alert">{{ requestError || error }}</p>
     <GameCatalog v-if="!context" :plugins="plugins" :installed="installed" :busy="busy || disabled" :installing="busy"
-      :checking="checking" :loading-artwork="loadingArtwork" :feed="props.feed"
+      :checking="checking" :loading-artwork="loadingArtwork" :updating-plugin="updatingPlugin" :feed="props.feed"
       :active-run="activeRun" :loading="loading" :reload-needed="reloadNeeded" @reload="emit('refresh')"
       v-model:only-installed="onlyInstalled" v-model:icons="icons" @open="openGame" @install="installGame"/>
     <template v-else>

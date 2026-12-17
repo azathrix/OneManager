@@ -3,9 +3,9 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.3.41",
-    "notes": "为插件提供同轮任务表衔接信息，支持鸣潮按轮去重与结束时退出本轮启动的客户端。",
-    "sha256": "bbf82510710a4ed585a78fc5a42e501a0a2d8c22c066a20edf53b6c54696f4eb"
+    "version": "0.3.42",
+    "notes": "支持自动下载、重启更新与失败回滚，已启用插件可独立更新。控制台支持单条删除及按筛选清理运行报告。",
+    "sha256": "4f7cae1a8f6a9cec41c313c6bed4033661a5eba2901b4e5aa8788076cb5098dd"
   },
   "plugins": [
     {

@@ -90,6 +90,7 @@ watch(() => props.selected, id => {
 })
 
 const unsaved = computed(() => entry.value && (!entry.value.draft.id || changed(entry.value)))
+defineExpose({ hasDraft: () => submitting.value || drafts.has('') || Array.from(drafts.values()).some(changed) })
 // 下架的旧插件仍可关闭既有定时，保留后台所需的原始配置。
 const disablingOnly = computed(() => {
   const current = entry.value

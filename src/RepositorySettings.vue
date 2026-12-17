@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { Download, GitFork, LoaderCircle, Package, Plus, RefreshCw, Trash2 } from '@lucide/vue'
 import packageInfo from '../package.json'
+import { isNewer, type RepositoryPreferences, type UpdatePolicy } from './updatePolicy'
 
 interface Release {
   version: string
@@ -17,35 +18,34 @@ interface PluginRelease extends Release {
   installedVersion?: string | null
 }
 
-interface Preferences {
-  sources: string[]
-  proxy: string
-}
-
 const props = defineProps<{
   status?: { warnings: string[]; app?: Release | null; plugins: PluginRelease[] } | null
   loading: boolean
   busy: boolean
+  updatingPlugin: string
+  downloading: boolean
+  downloadPath: string
+  downloadError: string
 }>()
-const emit = defineEmits<{ refresh: []; update: [id: string] }>()
+const emit = defineEmits<{ refresh: []; update: [id: string]; saved: [policy: UpdatePolicy, sourcesChanged: boolean]; download: [] }>()
 
 const official = 'azathrix/OneManager'
 const maxExtraSources = 7
 const localVersion = packageInfo.version
 const sources = ref<{ key: number; value: string }[]>([])
 const proxy = ref('')
-const original = ref<Preferences>()
+const updatePolicy = ref<UpdatePolicy>('auto')
+const original = ref<RepositoryPreferences>()
 const sourceList = ref<HTMLElement>()
 const reading = ref(false)
 const saving = ref(false)
 const settingsError = ref('')
 const settingsMessage = ref('')
-const downloading = ref(false)
-const downloadError = ref('')
-const downloadPath = ref('')
 let sourceKey = 0
 
-const preferences = computed(() => ({ sources: [official, ...sources.value.map(row => row.value.trim())], proxy: proxy.value.trim() }))
+const preferences = computed<RepositoryPreferences>(() => ({
+  sources: [official, ...sources.value.map(row => row.value.trim())], proxy: proxy.value.trim(), updatePolicy: updatePolicy.value,
+}))
 const changed = computed(() => Boolean(original.value) && JSON.stringify(preferences.value) !== JSON.stringify(original.value))
 const sourceError = computed(() => {
   const repos = preferences.value.sources
@@ -73,43 +73,19 @@ const canSave = computed(() => changed.value && !sourceError.value && !proxyErro
 const managerRelease = computed(() => props.status?.app)
 const managerUpdate = computed(() => Boolean(managerRelease.value && isNewer(managerRelease.value.version, localVersion)))
 
-function isNewer(candidate: string, installed: string) {
-  const version = /^(\d+)\.(\d+)\.(\d+)(?:-([\w.-]+))?(?:\+[\w.-]+)?$/
-  const from = installed.match(version)
-  const to = candidate.match(version)
-  if (!from || !to) return false
-  for (let i = 1; i <= 3; i++) {
-    const diff = BigInt(to[i]) - BigInt(from[i])
-    if (diff) return diff > 0n
-  }
-  if (!from[4] || !to[4]) return Boolean(from[4] && !to[4])
-  const oldParts = from[4].split('.')
-  const newParts = to[4].split('.')
-  for (let i = 0; i < Math.min(oldParts.length, newParts.length); i++) {
-    const previous = oldParts[i]
-    const next = newParts[i]
-    if (previous === next) continue
-    const prevNumber = /^\d+$/.test(previous)
-    const nextNumber = /^\d+$/.test(next)
-    if (prevNumber && nextNumber) return BigInt(next) > BigInt(previous)
-    if (prevNumber !== nextNumber) return prevNumber
-    return next > previous
-  }
-  return newParts.length > oldParts.length
-}
-
-function setPreferences(settings: Preferences) {
+function setPreferences(settings: RepositoryPreferences) {
   const extras = settings.sources.filter(repo => repo.toLowerCase() !== official.toLowerCase())
   sources.value = extras.map(value => ({ key: ++sourceKey, value }))
   proxy.value = settings.proxy
-  original.value = { sources: [official, ...extras], proxy: settings.proxy }
+  updatePolicy.value = settings.updatePolicy ?? 'auto'
+  original.value = { sources: [official, ...extras], proxy: settings.proxy, updatePolicy: updatePolicy.value }
 }
 
 async function load() {
   reading.value = true
   settingsError.value = ''
   try {
-    setPreferences(await invoke<Preferences>('repository_settings'))
+    setPreferences(await invoke<RepositoryPreferences>('repository_settings'))
   } catch (error) {
     settingsError.value = String(error)
   } finally {
@@ -130,10 +106,12 @@ async function save() {
   settingsMessage.value = ''
   try {
     const settings = preferences.value
+    const sourcesChanged = settings.proxy !== original.value?.proxy ||
+      JSON.stringify(settings.sources) !== JSON.stringify(original.value?.sources)
     await invoke('save_repository_settings', { settings })
     setPreferences(settings)
     settingsMessage.value = '仓库设置已保存。'
-    emit('refresh')
+    emit('saved', settings.updatePolicy, sourcesChanged)
   } catch (error) {
     settingsError.value = String(error)
   } finally {
@@ -141,21 +119,7 @@ async function save() {
   }
 }
 
-async function downloadManager() {
-  const release = managerRelease.value
-  if (!release || !managerUpdate.value || downloading.value || props.loading || props.busy) return
-  downloadError.value = ''
-  downloadPath.value = ''
-  downloading.value = true
-  try {
-    downloadPath.value = await invoke<string>('download_manager', { sha256: release.sha256 })
-  } catch (error) {
-    downloadError.value = String(error)
-  } finally {
-    downloading.value = false
-  }
-}
-
+defineExpose({ hasDraft: () => changed.value || saving.value })
 onMounted(load)
 </script>
 
@@ -173,6 +137,17 @@ onMounted(load)
         <header class="card-title"><span class="card-icon"><GitFork :size="18"/></span><h2 id="repository-sources-title">仓库与代理</h2></header>
         <form class="config" @submit.prevent="save">
           <fieldset :disabled="!original || saving">
+            <label class="field-label" for="repository-update-policy">启动时更新</label>
+            <select id="repository-update-policy" v-model="updatePolicy" data-testid="repository-update-policy" aria-describedby="update-policy-help">
+              <option value="auto">自动更新</option>
+              <option value="notify">仅提醒</option>
+              <option value="manual">手动检查</option>
+            </select>
+            <p id="update-policy-help" class="muted help">
+              {{ updatePolicy === 'auto' ? '启动时下载新版管理器并更新已启用的官方插件。重启和第三方更新需确认。'
+                : updatePolicy === 'notify' ? '启动时检查并显示新版，由你决定何时下载或安装。'
+                : '启动时读取本地缓存。点「刷新索引」检查更新。' }}
+            </p>
             <label class="field-label" for="repository-proxy">应用内代理</label>
             <input id="repository-proxy" v-model="proxy" data-testid="repository-proxy" type="text" maxlength="256"
               placeholder="http://127.0.0.1:7890" spellcheck="false" autocomplete="off" :aria-invalid="Boolean(proxyError)"
@@ -207,9 +182,12 @@ onMounted(load)
             <span v-else-if="changed" class="muted">有未保存的更改</span>
             <span v-else-if="settingsMessage" class="muted" role="status">{{ settingsMessage }}</span>
             <button v-if="!original && !reading" type="button" class="btn secondary push" @click="load">重新读取</button>
-            <button v-else type="submit" class="btn primary push" data-testid="repository-settings-save" :disabled="!canSave">
-              {{ saving ? '正在保存' : '保存设置' }}
-            </button>
+            <div v-else class="flex push form-actions">
+              <button v-if="changed" type="button" class="btn secondary" :disabled="saving" @click="original && setPreferences(original)">取消</button>
+              <button type="submit" class="btn primary" data-testid="repository-settings-save" :disabled="!canSave">
+                {{ saving ? '正在保存' : '保存设置' }}
+              </button>
+            </div>
           </footer>
         </form>
       </section>
@@ -221,13 +199,13 @@ onMounted(load)
             <div><small>当前版本</small><strong data-testid="repository-app-local">{{ localVersion }}</strong></div>
             <div><small>远程版本</small><strong data-testid="repository-app-version">{{ managerRelease?.version || '—' }}</strong></div>
           </div>
-          <p class="muted">更新包来自官方仓库 {{ official }}。下载完成后可手动安装。</p>
+          <p class="muted">更新包来自官方仓库 {{ official }}。下载完成后可在顶部重启更新。</p>
           <div v-if="managerRelease?.notes" class="manager-notes">
             <h3>更新说明</h3><p data-testid="repository-app-notes" class="release-notes">{{ managerRelease.notes }}</p>
           </div>
           <p v-else class="muted">{{ loading ? '正在读取更新索引…' : managerRelease ? '暂无更新说明。' : '暂无远程版本信息。' }}</p>
           <button type="button" class="btn secondary download" data-testid="repository-download-manager"
-            :disabled="!managerUpdate || downloading || loading || busy" @click="downloadManager">
+            :disabled="!managerUpdate || downloading || !!downloadPath || loading || busy" @click="emit('download')">
             <LoaderCircle v-if="downloading" class="spin" :size="15"/><Download v-else :size="15"/>{{ downloading ? '正在下载' : '下载更新包' }}
           </button>
           <p v-if="downloadError" class="form-error" role="alert">{{ downloadError }}</p>
@@ -257,7 +235,8 @@ onMounted(load)
           <div class="plugin-actions">
             <span class="muted">{{ plugin.installedVersion ? `已安装 ${plugin.installedVersion}` : '未安装' }}</span>
             <button v-if="plugin.installedVersion && isNewer(plugin.version, plugin.installedVersion)" type="button"
-              class="btn secondary" data-testid="repository-plugin-update" :disabled="busy || loading" @click="emit('update', plugin.id)">更新</button>
+              class="btn secondary" data-testid="repository-plugin-update" :disabled="busy || loading || updatingPlugin === plugin.id"
+              @click="emit('update', plugin.id)">{{ updatingPlugin === plugin.id ? '正在更新' : '更新' }}</button>
           </div>
         </li>
       </ul>
@@ -276,7 +255,9 @@ onMounted(load)
 .config, .manager-update { padding: 13px 15px; }
 fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
 .field-label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 600; }
-input { width: 100%; min-width: 0; height: 34px; padding-inline: 9px; border: 1px solid #dbe0ed; border-radius: 7px; background: #fff; }
+input, select { width: 100%; min-width: 0; height: 34px; padding-inline: 9px; border: 1px solid #dbe0ed; border-radius: 7px; background: #fff; }
+label[for=repository-proxy] { margin-top: 13px; }
+.form-actions { gap: 6px; }
 input[readonly] { background: #f7f8fc; color: #4f5d76; }
 input[aria-invalid=true] { border-color: #d75463; }
 p { margin: 0; overflow-wrap: anywhere; }

@@ -942,6 +942,9 @@ impl<C: Control> Control for Verified<'_, C> {
     fn click(&self, point: Point) -> Result<(), String> {
         self.io.click(point)
     }
+    fn lock_target(&self) -> Result<(), String> {
+        self.io.lock_target()
+    }
 
     fn move_to(&self, point: Point) -> Result<(), String> {
         self.io.move_to(point)
@@ -1229,6 +1232,7 @@ mod tests {
             }
             fn read_combat_frame(&self) -> Result<combat::Frame, String> {
                 Ok(combat::Frame {
+                    unlocked: false,
                     portraits: [None; 3],
                     lines: self.read(false)?,
                     concerto: None,

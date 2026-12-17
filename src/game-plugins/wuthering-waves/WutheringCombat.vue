@@ -24,6 +24,7 @@ const settings = [
   { key: 'useLiberation', label: '共鸣解放' },
   { key: 'useEchoSkill', label: '声骸技能' },
   { key: 'rotateTeam', label: '队伍轮换' },
+  { key: 'autoTarget', label: '自动锁敌（每场一次）' },
 ] as const
 const numbers = [
   { key: 'healBelowPercent', label: '治疗触发血量', min: 1, max: 99, unit: '%', hint: '低于此血量时切换治疗位' },

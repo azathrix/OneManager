@@ -54,6 +54,41 @@ pub(in crate::plugins::wuthering) fn recognize(image: &Image) -> [Option<&'stati
     })
 }
 
+// Only positive evidence from the three no_target templates permits a middle click.
+pub(in crate::plugins::wuthering) fn unlocked(image: &Image) -> bool {
+    let (w, h) = (image.width, image.height);
+    if w < 960 || h < 540 || (w * 9).abs_diff(h * 16) > h / 8 || image.bgra.len() != 4 * w * h {
+        return false;
+    }
+    let scale = |n: usize| (n * h + 1080) / 2160;
+    for ([x, y, width, height], reference) in [
+        ([2875, 1918, 50, 55], 0xcfaa3baad10eeeef4451cecc46401513u128),
+        ([2868, 1917, 61, 58], 0xffaaffa8713aefaa4444466056404500),
+        ([2868, 1918, 62, 58], 0xffa8fea87138efbac4cc6e6256021507),
+    ] {
+        let (width, height) = (scale(width), scale(height));
+        let stride = width + 1;
+        let mut sums = vec![0; (height + 1) * stride];
+        for j in 0..height {
+            let mut sum = 0;
+            let at = ((scale(y) + j) * w + scale(x)) * 4;
+            for (i, [b, g, r, _]) in image.bgra[at..at + width * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+            {
+                sum += u64::from(*b) + 6 * u64::from(*g) + 3 * u64::from(*r);
+                sums[(j + 1) * stride + i + 1] = sums[j * stride + i + 1] + sum;
+            }
+        }
+        if (fingerprint(&sums, stride, 0, 0, width, height) ^ reference).count_ones() <= 18 {
+            return true;
+        }
+    }
+    false
+}
+
 fn fingerprint(sums: &[u64], stride: usize, x: usize, y: usize, w: usize, h: usize) -> u128 {
     let mut cells = [0u64; 81];
     for j in 0..9 {
@@ -94,7 +129,34 @@ mod tests {
                 bgra: vec![128; 4 * width * height],
             };
             assert_eq!(recognize(&frame), [None; 3]);
+            assert!(!unlocked(&frame));
         }
+    }
+
+    #[test]
+    #[ignore = "requires external lock icon fixtures"]
+    fn replay_local_target_icons() {
+        let bytes = std::fs::read(std::env::var_os("ONEMANAGER_TARGET_SAMPLES").unwrap()).unwrap();
+        let mut data = bytes.as_slice();
+        for _ in 0..3 {
+            let [width, height, x, y, w, h] = std::array::from_fn(|_| {
+                let n = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+                data = &data[4..];
+                n
+            });
+            let mut frame = Image {
+                width,
+                height,
+                bgra: vec![0; 4 * width * height],
+            };
+            for j in 0..h {
+                let at = ((y + j) * width + x) * 4;
+                frame.bgra[at..at + 4 * w].copy_from_slice(&data[j * 4 * w..(j + 1) * 4 * w]);
+            }
+            assert!(unlocked(&frame), "{width}");
+            data = &data[4 * w * h..];
+        }
+        assert!(data.is_empty());
     }
 
     #[test]

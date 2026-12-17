@@ -36,6 +36,9 @@ pub(super) trait Control {
     ) -> Result<(), String> {
         Err("当前控制器不支持组合重击。".into())
     }
+    fn lock_target(&self) -> Result<(), String> {
+        Err("当前控制器不支持锁敌。".into())
+    }
     fn click(&self, point: Point) -> Result<(), String>;
     fn hold_left(
         &self,
@@ -135,13 +138,18 @@ impl Control for Bound<'_> {
             bottom: y + 0.022,
             foreground_rgb: |r, g, b| r.min(g).min(b) >= 210,
         });
-        let (lines, ((concerto, ring, forte), portraits)) =
+        let (lines, ((concerto, ring, forte), portraits, unlocked)) =
             crate::vision::read_frame(self.1.hwnd(), slots, |image| {
-                (combat::read_hud(image), combat::recognize(image))
+                (
+                    combat::read_hud(image),
+                    combat::recognize(image),
+                    combat::unlocked(image),
+                )
             })?;
         self.0.check()?;
         self.1.check()?;
         Ok(combat::Frame {
+            unlocked,
             portraits,
             lines: self.keys.prompts(lines),
             concerto,
@@ -196,6 +204,9 @@ impl Control for Bound<'_> {
     }
     fn click(&self, point: Point) -> Result<(), String> {
         self.mouse(point, true)
+    }
+    fn lock_target(&self) -> Result<(), String> {
+        self.session.lock_target()
     }
     fn hold_left(
         &self,

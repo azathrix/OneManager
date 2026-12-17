@@ -11,10 +11,10 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.26",
-      "notes": "队伍管理支持逐栏选择自动识别头像，连续两帧确认后使用角色策略。保留通用动作和手动选角，漂泊者属性及特殊定位请手动选择。",
-      "sha256": "41d4f14e515a96a0f4d98936bda0690c24fb0854c1fd0be2a9964c2f9d7ab618",
-      "uiSha256": "e2f8512ace2052fca4fab3568c43dd52b6985617708db23b8b6bdaa97f40501e",
+      "version": "0.3.27",
+      "notes": "智能战斗可开启自动锁敌。连续确认敌人和未锁定标记后只尝试一次，战斗结束重置。默认保留手动锁敌。",
+      "sha256": "9f2e494cf8dca2f83bf701060b8940832ee6851a0e762e2f8f32b89ccf865da0",
+      "uiSha256": "f874e8ac4b144402ffc4412435049469619660b1a0aef6fde6be2641c2d82419",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

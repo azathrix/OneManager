@@ -115,6 +115,7 @@ pub(super) struct FarmCombat {
     use_echo_skill: bool,
     rotate_team: bool,
     team_characters: String,
+    auto_target: bool,
     use_profiles: bool,
     healer_slot: u8,
     heal_below_percent: Option<u8>,
@@ -133,6 +134,7 @@ impl FarmCombat {
             self.healer_slot,
             self.heal_below_percent.unwrap_or(40),
         )?
+        .with_auto_target(self.auto_target)
         .with_profiles(self.use_profiles)
         .with_heavy_attack(self.heavy_attack_ms)?
         .with_rotation(&self.rotation)

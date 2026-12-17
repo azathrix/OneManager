@@ -46,6 +46,7 @@ export const fields: Record<string, Field> = {
   useEchoSkill: { label: '使用声骸技能' },
   heavyAttackMs: { label: '重击时长（毫秒）', min: 0, max: 1500, hint: '0 关闭，启用时填 200–1500。仅在确认战斗画面后按住左键' },
   rotateTeam: { label: '轮换队伍成员' },
+  autoTarget: { label: '自动锁敌' },
   useProfiles: { label: '角色专属策略' },
   teamCharacters: { label: '队伍角色', hint: '按 1–3 号位填写，用逗号分隔。未适配的角色填「通用」，全队通用可留空' },
   healerSlot: { label: '治疗位', min: 0, max: 3, hint: '填 1–3 号位，0 关闭低血量切换' },

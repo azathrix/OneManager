@@ -57,6 +57,8 @@ pub(super) enum Assist {
         #[serde(default)]
         use_profiles: bool,
         #[serde(default)]
+        auto_target: bool,
+        #[serde(default)]
         healer_slot: u8,
         #[serde(default = "default_heal_percent")]
         heal_below_percent: u8,
@@ -93,6 +95,8 @@ pub(super) enum Assist {
         team_characters: String,
         #[serde(default)]
         use_profiles: bool,
+        #[serde(default)]
+        auto_target: bool,
         #[serde(default)]
         healer_slot: u8,
         #[serde(default = "default_heal_percent")]
@@ -226,6 +230,7 @@ impl Assist {
             heavy_attack_ms,
             team_characters,
             use_profiles,
+            auto_target,
             healer_slot,
             heal_below_percent,
             rotation,
@@ -239,6 +244,7 @@ impl Assist {
             heavy_attack_ms,
             team_characters,
             use_profiles,
+            auto_target,
             healer_slot,
             heal_below_percent,
             rotation,
@@ -256,6 +262,7 @@ impl Assist {
             *healer_slot,
             *heal_below_percent,
         )?
+        .with_auto_target(*auto_target)
         .with_profiles(*use_profiles)
         .with_heavy_attack(*heavy_attack_ms)?
         .with_rotation(rotation)?;
@@ -492,6 +499,7 @@ impl Kind {
 
 #[derive(Clone, Copy)]
 pub(super) enum Input {
+    LockTarget,
     Click(Point),
     HoldLeft(Point, Duration),
     RotationHeavy(Point, Duration),
@@ -504,6 +512,7 @@ pub(super) enum Input {
 impl Input {
     fn send(self, io: &impl Control) -> Result<(), String> {
         match self {
+            Self::LockTarget => io.lock_target(),
             Self::Click(point) => io.click(point),
             Self::HoldLeft(point, duration) | Self::RotationHeavy(point, duration) => {
                 io.hold_left(point, duration, combat::watch_hold)
@@ -1179,6 +1188,62 @@ mod tests {
         assert!(tick(&cd, &next, 12800).is_none());
         tick(&next, &next, 13000);
         assert!(io.messages.borrow().iter().any(|s| s.contains("尤诺·6链")));
+    }
+
+    #[test]
+    fn lock_once_only_for_two_unlocked_enemy_frames() {
+        let io = Fake::default();
+        let make = |auto| {
+            combat::State::new(
+                combat::Settings::new(true, true, false, false, "通用，通用，通用", 0, 40)
+                    .unwrap()
+                    .with_auto_target(auto),
+            )
+        };
+        let mut live = combat::Frame::from(fight(1, "12000/12000"));
+        let initial = live.clone();
+        live.unlocked = true;
+        let mut state = make(true);
+        assert!(!matches!(
+            make(false)
+                .next_frame(&io, &live, &live, Duration::ZERO)
+                .unwrap(),
+            Some(Input::LockTarget)
+        ));
+        assert!(!matches!(
+            state
+                .next_frame(&io, &initial, &live, Duration::ZERO)
+                .unwrap(),
+            Some(Input::LockTarget)
+        ));
+        assert!(matches!(
+            state
+                .next_frame(&io, &live, &live, Duration::from_secs(1))
+                .unwrap(),
+            Some(Input::LockTarget)
+        ));
+        assert!(!matches!(
+            state
+                .next_frame(&io, &live, &live, Duration::from_secs(2))
+                .unwrap(),
+            Some(Input::LockTarget)
+        ));
+        let mut menu = live.clone();
+        menu.lines.push(line("索拉指南", 0.1, 0.1));
+        assert!(make(true)
+            .next_frame(&io, &menu, &menu, Duration::ZERO)
+            .unwrap()
+            .is_none());
+        let world = combat::Frame::from(hud());
+        state
+            .next_frame(&io, &world, &world, Duration::from_secs(3))
+            .unwrap();
+        assert!(matches!(
+            state
+                .next_frame(&io, &live, &live, Duration::from_secs(4))
+                .unwrap(),
+            Some(Input::LockTarget)
+        ));
     }
 
     #[test]

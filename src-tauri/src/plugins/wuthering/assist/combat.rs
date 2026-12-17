@@ -7,7 +7,7 @@ use std::time::Duration;
 mod axis;
 mod hud;
 mod portraits;
-pub(in crate::plugins::wuthering) use portraits::recognize;
+pub(in crate::plugins::wuthering) use portraits::{recognize, unlocked};
 mod profiles;
 mod rotation;
 pub(in crate::plugins::wuthering) use axis::RotationStep;
@@ -32,6 +32,7 @@ pub(in crate::plugins::wuthering) struct Settings {
     liberation: bool,
     echo: bool,
     rotate: bool,
+    auto_target: bool,
     profiles: [Option<profiles::Profile>; 3],
     roster: Option<[Character; 3]>,
     healer: Option<u8>,
@@ -74,6 +75,7 @@ impl Settings {
             liberation,
             echo,
             rotate,
+            auto_target: false,
             profiles: roster.map_or([None; 3], |items: [Character; 3]| {
                 items.map(|item| match item {
                     Character::Profile(p) => Some(p),
@@ -86,6 +88,11 @@ impl Settings {
             heavy_attack: Duration::ZERO,
             rotation: Vec::new(),
         })
+    }
+
+    pub(in crate::plugins::wuthering) fn with_auto_target(mut self, value: bool) -> Self {
+        self.auto_target = value;
+        self
     }
 
     pub(in crate::plugins::wuthering) fn with_profiles(mut self, enabled: bool) -> Self {
@@ -426,6 +433,7 @@ pub(in crate::plugins::wuthering) struct State {
     axis: axis::Cursor,
     engine: profiles::Engine,
     identifying: Option<Duration>,
+    lock_sent: bool,
 }
 
 impl State {
@@ -441,6 +449,7 @@ impl State {
             axis: axis::Cursor::default(),
             engine: profiles::Engine::default(),
             identifying: None,
+            lock_sent: false,
         }
     }
 
@@ -622,6 +631,20 @@ impl State {
             if !self.identify_party(io, previous, current, elapsed)? {
                 return Ok(None);
             }
+            if self.settings.auto_target
+                && self.settings.rotation.is_empty()
+                && !self.lock_sent
+                && previous.unlocked
+                && current.unlocked
+                && enemy_confirmed(previous, current)
+            {
+                self.party.check_timeout(elapsed)?;
+                self.lock_sent = true;
+                self.engaged = true;
+                self.lost_since = None;
+                io.progress("检测到未锁敌，本次交战尝试一次中键锁定");
+                return Ok(Some(Input::LockTarget));
+            }
         } else {
             self.identifying = None;
         }
@@ -713,6 +736,7 @@ impl State {
         if disengaged(previous) && disengaged(current) {
             self.party.check_switch()?;
             self.engaged = false;
+            self.lock_sent = false;
             self.turn = 0;
             self.rotation_attacks = 0;
             self.party = Party::default();

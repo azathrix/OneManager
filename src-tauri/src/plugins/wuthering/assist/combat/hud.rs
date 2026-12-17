@@ -27,6 +27,7 @@ impl Element {
 
 #[derive(Clone)]
 pub(in crate::plugins::wuthering) struct Frame {
+    pub unlocked: bool,
     pub portraits: [Option<&'static str>; 3],
     pub lines: Vec<Line>,
     pub concerto: Option<Element>,
@@ -37,6 +38,7 @@ pub(in crate::plugins::wuthering) struct Frame {
 impl From<Vec<Line>> for Frame {
     fn from(lines: Vec<Line>) -> Self {
         Self {
+            unlocked: false,
             portraits: [None; 3],
             lines,
             concerto: None,

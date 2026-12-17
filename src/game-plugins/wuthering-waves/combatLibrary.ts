@@ -38,11 +38,12 @@ const settingsDefaults = {
   heavyAttackMs: 0,
 }
 
-export const combatDefaults: Record<string, unknown> = { ...settingsDefaults, useProfiles: false, teamCharacters: '', healerSlot: 0 }
+export const combatDefaults: Record<string, unknown> = { ...settingsDefaults, autoTarget: false, useProfiles: false, teamCharacters: '', healerSlot: 0 }
 
 type CombatSettings = typeof settingsDefaults
 
 export interface CombatStrategy extends CombatSettings {
+  autoTarget?: boolean
   id: string
   name: string
   mode: 'smart' | 'custom'
@@ -86,6 +87,7 @@ export function teamCombat(library: CombatLibrary, id: string): Record<string, u
     useLiberation: strategy.useLiberation,
     useEchoSkill: strategy.useEchoSkill,
     rotateTeam: strategy.rotateTeam,
+    ...(strategy.mode === 'smart' && strategy.autoTarget ? { autoTarget: true } : {}),
     healBelowPercent: strategy.healBelowPercent,
     heavyAttackMs: strategy.heavyAttackMs,
     ...(strategy.mode === 'smart' && team.characters.some(name => name !== '通用') ? { useProfiles: true } : {}),
@@ -128,6 +130,7 @@ export function libraryIssue(library: unknown): string {
     if (!isRecord(strategy) || !validId(strategy.id, strategyIds)) return `第 ${index + 1} 个战斗方案 ID 无效或重复。`
     if (!validName(strategy.name)) return `第 ${index + 1} 个战斗方案须填写 1–40 个字符的名称。`
     if (!Object.entries(settingsDefaults).every(([key, value]) => validField(key, strategy[key], value))) return `「${strategy.name}」的战斗参数超出范围或缺失。`
+    if (strategy.autoTarget !== undefined && typeof strategy.autoTarget !== 'boolean') return '自动锁敌开关无效。'
     if (Number(strategy.heavyAttackMs) > 0 && Number(strategy.heavyAttackMs) < 200) return `「${strategy.name}」的重击时长须为 0 或 200–1500 毫秒。`
     if (strategy.mode !== 'smart' && strategy.mode !== 'custom') return `「${strategy.name}」的战斗模式无效。`
     if (!Array.isArray(strategy.rotation) || strategy.rotation.length > maxRotationSteps || (strategy.mode === 'custom' && !strategy.rotation.length)) {

@@ -23,8 +23,8 @@ use windows::Win32::{
         Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC},
         WindowsAndMessaging::{
             PostMessageW, SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, SMTO_BLOCK,
-            SMTO_ERRORONEXIT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-            WM_MOUSEWHEEL,
+            SMTO_ERRORONEXIT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+            WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
         },
     },
 };
@@ -147,6 +147,12 @@ impl Session<'_> {
         Ok(hwnd)
     }
     pub(super) fn mouse(&self, point: Point, click: bool) -> Result<(), String> {
+        self.mouse_button(point, click.then_some((WM_LBUTTONDOWN, WM_LBUTTONUP, 1)))
+    }
+    pub(super) fn lock_target(&self) -> Result<(), String> {
+        self.mouse_button((0.5, 0.5), Some((WM_MBUTTONDOWN, WM_MBUTTONUP, 0x10)))
+    }
+    fn mouse_button(&self, point: Point, button: Option<(u32, u32, usize)>) -> Result<(), String> {
         let hwnd = self.target()?;
         let point = coords(point, self.1.client_size()?)?;
         let send = |message, buttons| {
@@ -167,13 +173,13 @@ impl Session<'_> {
             }
             Ok(())
         };
-        if !click {
+        let Some((down, up, mask)) = button else {
             return send(WM_MOUSEMOVE, 0);
-        }
-        send(WM_LBUTTONDOWN, 1)?;
+        };
+        send(down, mask)?;
         // Once pressed, release even if cancellation came in. Never release on a reused HWND.
         self.1.check_owner()?;
-        send(WM_LBUTTONUP, 0)?;
+        send(up, 0)?;
         self.0.check()
     }
 

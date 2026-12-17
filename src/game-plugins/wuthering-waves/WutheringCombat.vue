@@ -285,12 +285,16 @@ function importJson() {
             <span><span class="slot-icon" aria-hidden="true">{{ slot }}</span><span class="sr-only">{{ slot }}</span>号位</span>
             <select :data-testid="'team-character-' + slot" :value="team.characters[slot - 1]" :disabled="disabled" @change="updateCharacter(slot, $event)">
               <option value="通用">通用</option>
+              <option value="自动识别">自动识别头像</option>
               <optgroup v-for="group in characterGroups" :key="group.label" :label="group.label">
                 <option v-for="character in group.names" :key="character" :value="character">{{ character }}</option>
               </optgroup>
             </select>
           </label>
         </div>
+        <small v-if="team.characters.includes('自动识别')" class="roster-hint" data-testid="portrait-hint">
+          开战时核对头像。漂泊者属性、六链和主输出变体请手动选择。头像不明确时暂停出招，10 秒后停止。
+        </small>
         <small v-if="strategyById.get(team.strategyId)?.mode === 'smart'" class="roster-hint" data-testid="team-profile-summary">
           {{ team.characters.every(name => name === '通用') ? '三个栏位均使用通用动作' : team.characters.join(' → ') }} · 按游戏内栏位顺序配置
         </small>

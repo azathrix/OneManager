@@ -6,6 +6,8 @@ use std::time::Duration;
 
 mod axis;
 mod hud;
+mod portraits;
+pub(in crate::plugins::wuthering) use portraits::recognize;
 mod profiles;
 mod rotation;
 pub(in crate::plugins::wuthering) use axis::RotationStep;
@@ -423,6 +425,7 @@ pub(in crate::plugins::wuthering) struct State {
     visit: Visit,
     axis: axis::Cursor,
     engine: profiles::Engine,
+    identifying: Option<Duration>,
 }
 
 impl State {
@@ -437,6 +440,7 @@ impl State {
             visit: Visit::default(),
             axis: axis::Cursor::default(),
             engine: profiles::Engine::default(),
+            identifying: None,
         }
     }
 
@@ -534,6 +538,77 @@ impl State {
         )
     }
 
+    fn identify_party(
+        &mut self,
+        io: &impl Control,
+        previous: &Frame,
+        current: &Frame,
+        elapsed: Duration,
+    ) -> Result<bool, String> {
+        let Some(team) = self.settings.roster else {
+            return Ok(true);
+        };
+        let mut resolved = self.settings.profiles;
+        let mut waiting = false;
+        for (i, member) in team.iter().enumerate() {
+            let auto = matches!(member, Character::Auto);
+            let expected = if auto {
+                resolved[i]
+            } else {
+                profiles::Profile::find(member.name())
+            };
+            let seen = current.portraits[i]
+                .filter(|&n| previous.portraits[i] == Some(n))
+                .and_then(profiles::Profile::find);
+            if let Some(observed) = seen {
+                if let Some(configured) = expected {
+                    if !observed.same_character(configured) {
+                        return Err(format!(
+                            "{} 号位头像为{}，与{}不符，已停止战斗。",
+                            i + 1,
+                            observed.name,
+                            configured.name
+                        ));
+                    }
+                } else if auto {
+                    if observed.name == "漂泊者" {
+                        return Err("请手动指定漂泊者属性，头像不能区分属性。".into());
+                    }
+                    resolved[i] = Some(observed);
+                }
+            } else if auto && expected.is_none() {
+                waiting = true;
+            }
+        }
+        if waiting {
+            if elapsed.saturating_sub(*self.identifying.get_or_insert(elapsed)) >= HUD_TIMEOUT {
+                return Err("头像不明确，未执行战斗动作。请在队伍管理手动选择角色。".into());
+            }
+            return Ok(false);
+        }
+        self.identifying = None;
+        for (i, member) in team.iter().enumerate() {
+            if !matches!(member, Character::Auto) {
+                continue;
+            }
+            let Some(p) = resolved[i] else {
+                return Ok(false);
+            };
+            if resolved
+                .iter()
+                .enumerate()
+                .any(|(j, r)| j != i && r.is_some_and(|q| p.same_character(q)))
+            {
+                return Err("多个栏位识别为同一角色，请手动核对队伍。".into());
+            }
+            if self.settings.profiles[i].is_none() {
+                io.progress(&format!("{} 号位头像识别为{}", i + 1, p.name));
+            }
+        }
+        self.settings.profiles = resolved;
+        Ok(true)
+    }
+
     fn observe_frame(
         &mut self,
         io: &impl Control,
@@ -542,6 +617,14 @@ impl State {
         confirmed: bool,
         elapsed: Duration,
     ) -> Result<Option<Input>, String> {
+        if confirmed && !menu_or_tool(current) && !menu_or_tool(previous) {
+            check_fault(previous, current)?;
+            if !self.identify_party(io, previous, current, elapsed)? {
+                return Ok(None);
+            }
+        } else {
+            self.identifying = None;
+        }
         self.observe(
             io,
             Sight {
@@ -581,6 +664,12 @@ impl State {
             return Ok(None);
         }
         if let Some(roster) = self.settings.roster {
+            let roster = std::array::from_fn(|i| match roster[i] {
+                Character::Auto => {
+                    self.settings.profiles[i].map_or(Character::Auto, Character::Profile)
+                }
+                member => member,
+            });
             verify_visible_party(roster, previous, current)?;
         }
         self.engaged = true;
@@ -630,6 +719,13 @@ impl State {
             self.visit = Visit::default();
             self.axis = axis::Cursor::default();
             self.engine = profiles::Engine::default();
+            if let Some(roster) = self.settings.roster {
+                for (i, c) in roster.iter().enumerate() {
+                    if matches!(c, Character::Auto) {
+                        self.settings.profiles[i] = None;
+                    }
+                }
+            }
             self.lost_since = None;
         } else if elapsed.saturating_sub(*self.lost_since.get_or_insert(elapsed)) >= HUD_TIMEOUT {
             return Err("战斗画面持续不明确，自动战斗已停止".into());
@@ -676,6 +772,12 @@ impl State {
             .settings
             .roster
             .map_or(Character::Generic, |team| team[slot as usize - 1]);
+        let character = match character {
+            Character::Auto => Character::Profile(
+                self.settings.profiles[usize::from(slot - 1)].ok_or("未识别当前头像。")?,
+            ),
+            c => c,
+        };
         if changed {
             self.visit = Visit::new(slot, character, elapsed);
             self.engine.enter(slot, &self.settings.profiles, elapsed);

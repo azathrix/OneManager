@@ -1182,6 +1182,47 @@ mod tests {
     }
 
     #[test]
+    fn portraits_require_agreement_before_using_a_strategy() {
+        let io = Fake::default();
+        let config = || {
+            combat::Settings::new(true, true, true, true, "自动识别，尤诺·6链，莉莉", 0, 40)
+                .unwrap()
+                .with_profiles(true)
+        };
+        let mut state = combat::State::new(config());
+        let mut live = combat::Frame::from(fight(1, "12000/12000"));
+        let blank = live.clone();
+        live.portraits = [Some("忌炎"), Some("尤诺"), Some("莉莉")];
+        assert!(state
+            .next_frame(&io, &blank, &live, Duration::ZERO)
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            state.next_frame(&io, &live, &live, Duration::from_secs(1)),
+            Ok(Some(Input::Key(82)))
+        ));
+        assert!(io.messages.borrow().iter().any(|s| s.contains("忌炎")));
+        for name in ["漂泊者", "莉莉"] {
+            live.portraits[0] = Some(name);
+            assert!(combat::State::new(config())
+                .next_frame(&io, &live, &live, Duration::ZERO)
+                .is_err());
+        }
+        live.portraits = [Some("忌炎"), Some("安可"), Some("莉莉")];
+        assert!(state
+            .next_frame(&io, &live, &live, Duration::from_secs(2))
+            .is_err());
+        let mut unknown = combat::State::new(config());
+        assert!(unknown
+            .next_frame(&io, &blank, &blank, Duration::ZERO)
+            .unwrap()
+            .is_none());
+        assert!(unknown
+            .next_frame(&io, &blank, &blank, Duration::from_secs(11))
+            .is_err());
+    }
+
+    #[test]
     fn party_name_mismatch_stops_before_cast_and_menus_interrupt_holds() {
         let io = Fake::default();
         let settings = combat::Settings::new(true, true, true, true, "忌炎，尤诺·6链，莉莉", 0, 40)

@@ -11,10 +11,10 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.25",
-      "notes": "智能轮换按延奏增益和定位选人，自定义轴加快采样。自动登录可关闭已发放的月卡回执。培养任务支持关联方案，指定角色的突破和技能刷取逐轮核对库存与周余次。",
-      "sha256": "9d29f90c3d5eed3bb2287f21ec21082cab76fd8f6349c9225bd23faa390d2985",
-      "uiSha256": "72b44ac32d2c68595670b80338a8769c2da901c56d82ebb2a073d334173d9ffc",
+      "version": "0.3.26",
+      "notes": "队伍管理支持逐栏选择自动识别头像，连续两帧确认后使用角色策略。保留通用动作和手动选角，漂泊者属性及特殊定位请手动选择。",
+      "sha256": "41d4f14e515a96a0f4d98936bda0690c24fb0854c1fd0be2a9964c2f9d7ab618",
+      "uiSha256": "e2f8512ace2052fca4fab3568c43dd52b6985617708db23b8b6bdaa97f40501e",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

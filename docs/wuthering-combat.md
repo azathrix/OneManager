@@ -1,6 +1,6 @@
 # 鸣潮战斗引擎与角色验收
 
-**插件 0.3.25，首版待验收，完整移植进行中。** 对照 [OK-WW 的 CharFactory](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/char/CharFactory.py)，按 `cls` 去重得到 58 类，包含变体。下表列出 Rust 决策入口和需要逐项实测的条件。
+**插件 0.3.26，首版待验收，完整移植进行中。** 对照 [OK-WW 的 CharFactory](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/char/CharFactory.py)，按 `cls` 去重得到 58 类，包含变体。下表列出 Rust 决策入口和需要逐项实测的条件。
 
 智能轮换在确认满协奏换人后估计增益窗口。默认治疗 28 秒、副输出 14 秒，千咲辅助 20 秒、锁冥 8 秒、莉莉 30 秒。优先补未生效的延奏，连续辅助交接后让主输出上场，双输出未满协奏时保留接力顺序。计时按战斗经过时间估算，未补偿动画冻结，不能作为实际图标生效的证明。手写轴独立按配置执行。空框表示尚未取得该项的游戏内验收记录。
 
@@ -16,7 +16,9 @@
 
 ## 现有边界
 
-- [角色清单](../src-tauri/src/plugins/wuthering/assist/combat/roster.json)由插件界面和进程共用。引擎根据画面的栏位编号核对当前槽位，使用手动配置的角色。当栏位附近连续两帧读出同一已知角色名且与设置冲突时停止。未读出文字时仍以配置为准。头像识别和切换游戏内预设队伍仍需补齐。
+- [角色清单](../src-tauri/src/plugins/wuthering/assist/combat/roster.json)由插件界面和进程共用。引擎核对当前槽位。每个栏位可手动指定、选择「通用」或「自动识别头像」。自动识别时两帧一致才锁定，十秒不明确停止。手动指定角色时，连续识别到冲突名称或头像会停止。结算脱战后清除自动识别结果。漂泊者属性、特殊定位与六链请手动指定。不会自动切换游戏内预设队伍。
+- [头像识别](../src-tauri/src/plugins/wuthering/assist/combat/portraits.rs)使用 [OK-WW 参考样本](https://github.com/ok-oldking/ok-wuthering-waves/tree/512112b7ca407f408ad379e3d9eaef0ea0d9d929/assets/templates)的区域和 128 位亮度梯度指纹。每个样本按 9×9 分区，比较左上 8×8 中每格与右、下邻格的亮度。仅保存数字指纹和位置，不分发样本图片。拒绝距离超过 24 位或与次选角色差距不足 9 位的结果。
+- 样本回放覆盖 68 张模板的三个栏位。合成单栏缩放回放中 1080p 命中 68 张，720p 命中 64 张，另 4 张未识别。建库样本回放不代表独立实机准确率。可将样本按 portraits.in 顺序拼接，每条为小端 u32 宽、高和 BGRA 原始像素，设置 ONEMANAGER_PORTRAIT_SAMPLES 指向该文件后运行 `cargo test --manifest-path src-tauri/Cargo.toml replay_local_portrait_samples -- --ignored`。
 - [画面读取](../src-tauri/src/plugins/wuthering/assist/combat/hud.rs)使用六系协奏环、回路末端、文字与冷却提示。[决策引擎](../src-tauri/src/plugins/wuthering/assist/combat/profiles.rs)按栏位记录阶段、计时和层数。专属图标、空中状态和分段技能仍有依靠文字或计时推断的分支。只有图标、没有可读文字的提示可能不会触发。
 - 散华在解放可用且开启重击时，按住鼠标并施放解放。自定义轴支持重击时施放共鸣技能、长按技能或解放、等待回路或协奏或冷却。等待超时后继续下一步。任意组合并行仍未覆盖。智能模式单次鼠标重击受用户上限约束，最多 1500 毫秒，莉莉等长蓄力尚不能等时复现。技能长按有独立上限和取消守卫。常规进战仍依赖敌人等级文字等画面证据，自动索敌和通用闪避反击未完成。
 - 旧任务快照没有 `useProfiles` 且只包含旧五名或通用时沿用原策略。重新保存智能队伍并同步任务引用后可使用新引擎。已入队快照保持原样。

@@ -65,6 +65,7 @@ impl Move {
 pub(super) enum Character {
     #[default]
     Generic,
+    Auto,
     Profile(super::profiles::Profile),
     Verina,
     Shorekeeper,
@@ -77,6 +78,7 @@ impl Character {
     pub(super) fn from_name(name: &str) -> Result<Self, String> {
         match name.trim() {
             "通用" => Ok(Self::Generic),
+            "自动识别" => Ok(Self::Auto),
             "维里奈" => Ok(Self::Verina),
             "守岸人" => Ok(Self::Shorekeeper),
             "白芷" => Ok(Self::Baizhi),
@@ -91,6 +93,7 @@ impl Character {
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Generic => "通用",
+            Self::Auto => "自动识别",
             Self::Profile(profile) => profile.name,
             Self::Verina => "维里奈",
             Self::Shorekeeper => "守岸人",
@@ -109,7 +112,7 @@ impl Character {
             Self::Verina | Self::Shorekeeper => Some(Element::Spectro),
             Self::Baizhi | Self::Sanhua => Some(Element::Glacio),
             Self::Encore => Some(Element::Fusion),
-            Self::Generic | Self::Profile(_) => None,
+            Self::Generic | Self::Auto | Self::Profile(_) => None,
         }
     }
 
@@ -119,7 +122,7 @@ impl Character {
             (Verina, true) => &[Liberation, Resonance, Jump, Attack, Attack],
             (Shorekeeper | Baizhi, true) => &[Liberation, Resonance],
             (_, true) => &[Resonance, Liberation],
-            (Profile(_), false) => unreachable!("角色策略由独立状态机处理"),
+            (Profile(_) | Auto, false) => unreachable!("角色策略由独立状态机处理"),
             (Generic, false) => &[Attack, Resonance, Attack, Echo, Attack, Liberation],
             (Verina, false) => &[
                 Attack, Attack, Attack, Liberation, Resonance, Echo, Jump, Attack, Attack,

@@ -16,7 +16,7 @@ export const characterGroups = [
 characterGroups.push({label:'属性与特殊配置', names:[
   '漂泊者·衍射', '漂泊者·湮灭', '漂泊者·气动', '漂泊者·导电', '尤诺·6链', '洛可可·6链', '千咲·主输出', '锁冥·主输出',
 ]})
-export const combatCharacters = ['通用', ...characterGroups.flatMap(group => group.names)]
+export const combatCharacters = ['通用', '自动识别', ...characterGroups.flatMap(group => group.names)]
 
 interface Field {
   label: string

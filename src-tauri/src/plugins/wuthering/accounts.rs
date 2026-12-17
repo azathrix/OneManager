@@ -1229,6 +1229,7 @@ mod tests {
             }
             fn read_combat_frame(&self) -> Result<combat::Frame, String> {
                 Ok(combat::Frame {
+                    portraits: [None; 3],
                     lines: self.read(false)?,
                     concerto: None,
                     ring: Some((combat::Element::Glacio, 3)),

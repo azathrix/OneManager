@@ -135,11 +135,14 @@ impl Control for Bound<'_> {
             bottom: y + 0.022,
             foreground_rgb: |r, g, b| r.min(g).min(b) >= 210,
         });
-        let (lines, (concerto, ring, forte)) =
-            crate::vision::read_frame(self.1.hwnd(), slots, combat::read_hud)?;
+        let (lines, ((concerto, ring, forte), portraits)) =
+            crate::vision::read_frame(self.1.hwnd(), slots, |image| {
+                (combat::read_hud(image), combat::recognize(image))
+            })?;
         self.0.check()?;
         self.1.check()?;
         Ok(combat::Frame {
+            portraits,
             lines: self.keys.prompts(lines),
             concerto,
             ring,

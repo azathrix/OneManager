@@ -96,7 +96,7 @@ OneManager 0.3.20 从静态 GitHub 仓库安装插件。鸣潮 0.3.21、绝区�
 
 ## 鸣潮功能对照
 
-对照 [OK-WW 的任务注册](https://github.com/ok-oldking/ok-wuthering-waves/blob/08372e155899d36f15736d9c04c30dee042df454/config.py) 和[日常流程](https://github.com/ok-oldking/ok-wuthering-waves/blob/08372e155899d36f15736d9c04c30dee042df454/src/task/DailyTask.py)。新任务表按功能显示 17 种任务。旧表保留原有步骤与参数，暂停扩展多账号。以下列出当前覆盖和与上游的差距。未搬入上游程序、脚本、配置或识别素材。限时活动和兑换后置。
+以 2026-12-17 核对的 [OK-WW 注册表](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/config.py#L302-L327) 和[日常流程](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/task/DailyTask.py#L90-L178)为基准。鸣潮 0.3.21 的任务面板有 17 个目标，常驻辅助与日常内部步骤单列。以下记录当前行为和[后续版本](roadmap.md#培养模式)，排期不代表功能已发布或已通过实机验收。
 
 | 任务类型 | 已接入的行为 | 条件与限制 |
 | --- | --- | --- |
@@ -112,19 +112,41 @@ OneManager 0.3.20 从静态 GitHub 仓库安装插件。鸣潮 0.3.21、绝区�
 
 ### 单账号入口映射
 
-以[固定版本的注册表](https://github.com/ok-oldking/ok-wuthering-waves/blob/08372e155899d36f15736d9c04c30dee042df454/config.py#L289-L315)为对照。表中是对应入口和执行边界。限时活动、兑换、账号配置与账号轮换不计入本阶段。下列任务均为本地实现，未要求用户安装或运行上游脚本。
+上游列出 16 个单次入口（含有有效期条件的兑换入口）和 6 个常驻入口。本阶段跟踪其中 11 个单账号常规入口及全部常驻入口。按功能结果比对，一个上游入口可能对应多个本地任务。游戏相关配置与执行留在鸣潮插件。
 
-| OK-WW 功能 | OneManager 任务 ID | 对照说明 |
+| 上游入口 | OneManager 现状 | 差距与排期 |
 | --- | --- | --- |
-| 日常 | `claim-daily`、`claim-mail`、`claim-all-mail`、`claim-monthly-card`、`claim-battle-pass`、`use-daily-echo-box` | 福利、开箱、补进度和追加任务由用户独立选择。普通日常不会自动消耗波片 |
-| 4C 与梦魇巢穴 | `farm-echo`、`nightmare-nest` | 按目标名和指南入口确认，有离线样本。尚未核实实机可达的首领和巢穴清单 |
-| 无音区、凝素、模拟、培养 | `tacet`、`forgery`、`simulation`、`cultivation` | 可开启按日常进度补足。周次数耗尽时不再战，冲突时保留已核实的消耗 |
-| 声骸融合、强化和重构 | `merge-discarded-echoes`、`enhance-echoes`、`reconstruct-echo-primary` | 依赖文字证据，只有图标、候选与筛选冲突、额外费用或对象不唯一时停止 |
-| 周常乐园 | `weekly-garden` | 已满分且无需领奖时跳过，支持单独领取周奖励 |
-| 战斗、拾取、登录、对话、旅行、鼠标复位 | `auto-combat`、`auto-pickup`、`auto-login`、`skip-dialog`、`fast-travel`、`reset-mouse` | 可独立执行，或用 `continuous-assist` 组合限时观察。未实现无限常驻 |
-| 管理器的检查和页面衔接 | `probe-window`、`inspect-daily`、`review-rewards`、`return-world` | 三项检查只读取画面。返回大世界会执行页面导航 |
+| `DailyTask` | 领取日常、指定或全部邮件、月卡、电台、声骸箱可单独选用。按需预设只刷一次贝币 | 0.3.23、0.3.29、0.3.33–0.3.34 补启动就绪、按日常缺口选择刷取方式、声骸补足、福利与条件追加 |
+| `CultivationTask` | `cultivation` 只选一个方向，按当前指南读缺口和周次 | 0.3.24–0.3.29 逐材料实收、多个方向共用限额、指定角色与跨日计划，详见下节 |
+| `TacetTask`、`ForgeryTask`、`SimulationTask` | `tacet`、`forgery` 按可见序号，`simulation` 可选三种材料。可设次数与波片上限 | 0.3.30–0.3.32 补双倍与备用波片策略、挑战中断恢复。按目标名称选择是本地改进，上游无音区与凝素也采用序号 |
+| `NightmareNestTask` | `nightmare-nest` 可填地点、只吸收一次 | 0.3.42 补两类聚落自动扫描、进度去重及不可达恢复 |
+| `FarmEchoTask` | `farm-echo` 可选首领、入口、挑战等级和次数，路线覆盖有限 | 0.3.43 补首领差异、时段、复活、连续刷取与多种搜寻方法 |
+| `MergeEchoTask`、`EnhanceEchoTask`、`ChangeEchoTask` | 弃置融合、强化筛选、主属性重构已有文字与回执检查，依赖预选页面 | 0.3.44–0.3.45 补自动准备、图标保护、批次中断和逐件核账 |
+| `GardenTask` | `weekly-garden` 检查周积分、祝福与可选周奖励 | 0.3.34、0.3.46 补条件追加、事件画面覆盖、满分跳过和周刷新实测 |
+| `AutoCombatTask` | 独立常驻、战斗库、五名角色策略与通用动作 | 0.3.35–0.3.41 按栏位、实战识别、智能轮换和角色差异逐项补齐 |
+| `AutoPickTask`、`AutoLoginTask`、`AutoDialogTask`、`FastTravelTask`、`MouseResetTask` | 已支持独立不限时常驻，普通旧表仍用限时组合。调度入队后先停止常驻并等待释放 | 0.3.22–0.3.23、0.3.35 验证停止、交接、键位、拾取与交互边界。`AutoDialogTask` 位于 `SkipDialogTask.py` |
+| `MultiAccountConfigTask`、`MultiAccountDailyTask` | 保留旧账号卡和引用 | 按用户要求暂停扩展，不作为单账号验收条件 |
+| `GalGameTask`、`RahaiBlocksTask`、`RedeemCodeTask` | 限时活动及兑换不出现在常规面板 | 活动有效时再排。历史无音消除也后置 |
+| 插件设置与运行环境 | 本地使用客户端保留的登录状态与定向输入 | 对照[全局设置](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/config.py#L131-L171)，0.3.23、0.3.35–0.3.40、0.3.48 补快捷键、月卡、角色特例与后台兼容。云游戏与子会话单列 |
+| OneManager 扩展 | `whimpering-wastes` 已能配置双队，开场仍须人工准备。旧表独立检查、返回步骤保留兼容 | 0.3.47 补海墟入口和自动选队。上游注册表没有单独的海墟任务 |
+
+### 培养目标与培养模式
+
+- **OK-WW 已有的能力**　按[使用说明](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/README.md#刷共鸣者材料)先在游戏内设定目标和数量。[培养任务](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/task/CultivationTask.py#L655-L700)读取当前选择，按开关处理免费聚落、突破、技能及剩余波片的套装无音区。[领取后核对库存](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/task/CultivationTask.py#L408-L452)用于更新缺口。日常也可选用培养目标。仓库先前对照的 [08372e1](https://github.com/ok-oldking/ok-wuthering-waves/blob/08372e155899d36f15736d9c04c30dee042df454/src/task/CultivationTask.py) 已有该任务。
+- **OneManager 0.3.21**　[培养方向](../src/game-plugins/wuthering-waves/wutheringFields.ts)为单选。[材料判断](../src-tauri/src/plugins/wuthering/farm/materials.rs)能检查可见数量、是否满足及周次数。没有独立角色目标、多个方向的统一分配或跨日计划。
+- **OneManager 新增规划**　跟随指南适合已经在游戏中配好目标的人。指定模式允许在插件里维护角色、技能、武器、套装和目标数量，分别设置培养优先级与预算。只有在识别到正确对象、来源和费用后才能执行。目标不可确认时保留原计划并解释原因，不改刷其他材料。具体边界见[培养模式排期](roadmap.md#培养模式)。
 
 ### 战斗设置与角色覆盖
+
+对照 [OK-WW 的角色注册表](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/char/CharFactory.py)，按不同的 `cls` 去重得到 58 个策略类。该数包含变体，不能直接当作角色人数。0.3.39–0.3.40 按策略类记录识别、行动条件、特殊配置与实机结果，含 Iuno、Roccia 的共鸣链选项和 Chisa、Suoming 的定位差异。
+
+按上游注册的默认定位分批核对。这里的差额只代表缺少专属策略，现有五名也需复核实战表现。
+
+| 默认定位 | 上游策略类 | 本地已有 | 缺少专属策略 | 验收重点 |
+| --- | --- | --- | --- | --- |
+| 主输出 | 25 | 1 | 24 | 变体识别、爆发前置条件、技能顺序和离场时机 |
+| 副输出 | 20 | 1 | 19 | 协奏、延奏与增益衔接、换人失败 |
+| 治疗及辅助 | 13 | 3 | 10 | 低血处理、治疗资源、战前战后切换和定位覆盖 |
 
 自动战斗和持续辅助直接配置战斗参数。无音区、凝素领域、模拟领域、培养目标、梦魇巢穴与 4C 任务可在「战斗策略」展开相同设置，保存为该行的 `combat` 对象。旧版巢穴及 4C 的共鸣解放保留原有开关。重击 `heavyAttackMs` 默认为 0，启用时为 200–1500 毫秒，只替换部分普攻。读取画面的耗时不会延长左键释放计时，遇到取消或异常先复核窗口归属再尝试抬起。仅有离线测试，实际按键响应和战斗效果待验证。
 

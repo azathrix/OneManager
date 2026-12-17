@@ -3,18 +3,18 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.3.23",
-    "notes": "顶栏新增全部停止，取消运行和排队任务，暂停手动和定时调度。重启后保持暂停，点击恢复调度后重新启用。",
-    "sha256": "356e2c48f857856d4a2785a30d2668cde6372438e2147a2645971b7b6b35be8c"
+    "version": "0.3.24",
+    "notes": "优化顶栏全部停止与恢复调度入口，缩小窗口后保留停止按钮。暂停状态重启后保留。",
+    "sha256": "9bba21fb75cb6f00e70376561bd2055085a461899f6012027d96f14e2979acdc"
   },
   "plugins": [
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.22",
-      "notes": "队伍管理新增分组角色选择与特殊配置。智能战斗根据所选角色、队友、技能冷却和协奏切换动作。沿用游戏内队伍顺序，自定义战斗轴优先。",
-      "sha256": "517331a7f1d1687b0c8e8ac9cb0475741a5b1dd3927d4b7d2f035131505faf7f",
-      "uiSha256": "8cf376bd8e37a615cc17419011e9eaaa9124463c5fd364b43931385c37bd70fb",
+      "version": "0.3.24",
+      "notes": "新增游戏键位、战斗轴条件等待与组合重击、方案导入预览。培养方案可核对共鸣者、查看缺口、按顺序共享刷取上限。支持按名称选本、保留波片和日常追加任务。",
+      "sha256": "54aa0369d70b21a338d76431a7669cebbc3dc1a950fe25246f61e09fc71f8eb6",
+      "uiSha256": "4d32ed4e5905a9f42196b05668d8495eafcbae9f17ed66ff374ca31aed9bcea8",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

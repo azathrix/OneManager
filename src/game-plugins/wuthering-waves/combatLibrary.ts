@@ -5,6 +5,8 @@ export const combatSlots = [1, 2, 3] as const
 export const rotationActions = {
   basic: '普攻', heavy: '重击', skill: '共鸣技能', echo: '声骸技能',
   ultimate: '共鸣解放', jump: '跳跃', dodge: '闪避', wait: '等待',
+  holdskill: '长按共鸣技能', holdultimate: '长按解放', heavyskill: '重击时施放技能',
+  waitforte: '等回路满', waitconcerto: '等协奏满', waitskill: '等技能冷却结束',
 } as const
 export const maxRotationSteps = 32
 export const minRotationMs = 80

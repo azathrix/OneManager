@@ -1,6 +1,6 @@
 # 鸣潮战斗引擎与角色验收
 
-**插件 0.3.22，首版待验收，完整移植进行中。** 对照 [OK-WW 的 CharFactory](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/char/CharFactory.py)，按 `cls` 去重得到 58 类，包含变体。下表列出 Rust 决策入口和需要逐项实测的条件。空框表示尚未取得该项的游戏内验收记录。
+**插件 0.3.24，首版待验收，完整移植进行中。** 对照 [OK-WW 的 CharFactory](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/char/CharFactory.py)，按 `cls` 去重得到 58 类，包含变体。下表列出 Rust 决策入口和需要逐项实测的条件。空框表示尚未取得该项的游戏内验收记录。
 
 ## 使用方式
 
@@ -14,9 +14,9 @@
 
 ## 现有边界
 
-- [角色清单](../src-tauri/src/plugins/wuthering/assist/combat/roster.json)由插件界面和进程共用。引擎根据画面的栏位编号核对当前槽位，使用手动配置的角色。头像识别和切换游戏内预设队伍仍需补齐。
+- [角色清单](../src-tauri/src/plugins/wuthering/assist/combat/roster.json)由插件界面和进程共用。引擎根据画面的栏位编号核对当前槽位，使用手动配置的角色。当栏位附近连续两帧读出同一已知角色名且与设置冲突时停止。未读出文字时仍以配置为准。头像识别和切换游戏内预设队伍仍需补齐。
 - [画面读取](../src-tauri/src/plugins/wuthering/assist/combat/hud.rs)使用六系协奏环、回路末端、文字与冷却提示。[决策引擎](../src-tauri/src/plugins/wuthering/assist/combat/profiles.rs)按栏位记录阶段、计时和层数。专属图标、空中状态和分段技能仍有依靠文字或计时推断的分支。只有图标、没有可读文字的提示可能不会触发。
-- 当前按动作顺序发送，无法复现部分同时按住和施放。单次鼠标重击受用户上限约束，最多 1500 毫秒，莉莉等长蓄力尚不能等时复现。技能长按有独立上限和取消守卫。常规进战仍依赖敌人等级文字等画面证据，自动索敌和通用闪避反击未完成。
+- 散华在解放可用且开启重击时，按住鼠标并施放解放。自定义轴支持重击时施放共鸣技能、长按技能或解放、等待回路或协奏或冷却。等待超时后继续下一步。任意组合并行仍未覆盖。智能模式单次鼠标重击受用户上限约束，最多 1500 毫秒，莉莉等长蓄力尚不能等时复现。技能长按有独立上限和取消守卫。常规进战仍依赖敌人等级文字等画面证据，自动索敌和通用闪避反击未完成。
 - 旧任务快照没有 `useProfiles` 且只包含旧五名或通用时沿用原策略。重新保存智能队伍并同步任务引用后可使用新引擎。已入队快照保持原样。
 
 ## [主输出](../src-tauri/src/plugins/wuthering/assist/combat/profiles/main_dps.rs)（25）

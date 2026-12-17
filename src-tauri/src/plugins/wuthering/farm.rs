@@ -22,9 +22,13 @@ use garden::run as garden;
 pub(super) enum Farm {
     Tacet {
         guide_index: u8,
+        #[serde(default)]
+        dungeon_name: String,
         runs: u8,
         waveplate_limit: u16,
         until_daily: bool,
+        #[serde(default)]
+        reserve_waveplates: u16,
         #[serde(default)]
         approach_target: bool,
         #[serde(default)]
@@ -32,9 +36,13 @@ pub(super) enum Farm {
     },
     Forgery {
         guide_index: u8,
+        #[serde(default)]
+        dungeon_name: String,
         runs: u8,
         waveplate_limit: u16,
         until_daily: bool,
+        #[serde(default)]
+        reserve_waveplates: u16,
         #[serde(default)]
         approach_target: bool,
         #[serde(default)]
@@ -46,15 +54,23 @@ pub(super) enum Farm {
         waveplate_limit: u16,
         until_daily: bool,
         #[serde(default)]
+        reserve_waveplates: u16,
+        #[serde(default)]
         approach_target: bool,
         #[serde(default)]
         combat: FarmCombat,
     },
     Cultivation {
         category: String,
+        #[serde(default)]
+        target_character: String,
+        #[serde(default)]
+        preview_only: bool,
         runs: u8,
         waveplate_limit: u16,
         until_daily: bool,
+        #[serde(default)]
+        reserve_waveplates: u16,
         #[serde(default)]
         approach_target: bool,
         #[serde(default)]
@@ -130,6 +146,18 @@ const CATEGORIES: [&str; 4] = [
     "声骸套装无音区",
     "声骸套装梦魇巢穴",
 ];
+const CULTIVATION_PLANS: [(&str, &[usize]); 3] = [
+    ("突破 → 技能", &[0, 1]),
+    ("聚落 → 突破 → 技能", &[3, 0, 1]),
+    ("聚落 → 突破 → 技能 → 无音区", &[3, 0, 1, 2]),
+];
+fn directions(category: &str) -> Vec<&str> {
+    CULTIVATION_PLANS
+        .iter()
+        .find(|(name, _)| *name == category)
+        .map(|(_, ids)| ids.iter().map(|i| CATEGORIES[*i]).collect())
+        .unwrap_or_else(|| vec![category])
+}
 const BOSS_GUIDES: &[&str] = &["讨伐强敌", "周本挑战", "特殊梦魇", "特异梦魇"];
 
 impl Farm {
@@ -145,6 +173,34 @@ impl Farm {
         }
     }
     pub(super) fn validate(&self) -> Result<(), String> {
+        let (reserve, name) = match self {
+            Self::Tacet {
+                reserve_waveplates,
+                dungeon_name,
+                ..
+            }
+            | Self::Forgery {
+                reserve_waveplates,
+                dungeon_name,
+                ..
+            } => (*reserve_waveplates, dungeon_name.as_str()),
+            Self::Simulation {
+                reserve_waveplates, ..
+            } => (*reserve_waveplates, ""),
+            Self::Cultivation {
+                reserve_waveplates,
+                target_character,
+                ..
+            } => (*reserve_waveplates, target_character.as_str()),
+            _ => (0, ""),
+        };
+        if reserve > 240
+            || name.chars().count() > 40
+            || name.chars().any(char::is_control)
+            || name.trim() != name
+        {
+            return Err("请检查目标名称与保留波片数量。".into());
+        }
         let index = |i: &u8| (1..=30).contains(i);
         let valid_name = |name: &str| {
             (1..=40).contains(&name.trim().chars().count()) && !name.chars().any(char::is_control)
@@ -177,7 +233,9 @@ impl Farm {
                 waveplate_limit,
                 ..
             } => {
-                CATEGORIES.contains(&category.as_str())
+                directions(category)
+                    .iter()
+                    .all(|name| CATEGORIES.contains(name))
                     && limit(
                         runs,
                         waveplate_limit,
@@ -266,6 +324,19 @@ impl Farm {
         pending_receipt: &Cell<bool>,
     ) -> Result<(StepStatus, String), String> {
         self.validate()?;
+        if let Self::Cultivation {
+            preview_only: true,
+            target_character,
+            category,
+            ..
+        } = self
+        {
+            let details = directions(category)
+                .into_iter()
+                .map(|dir| materials::preview(io, target_character, dir))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok((StepStatus::Success, details.join("；")));
+        }
         let Some((combat, liberation)) = self.combat() else {
             let Self::WeeklyGarden {
                 max_minutes,
@@ -283,6 +354,8 @@ impl Farm {
             selection: None,
             cost: Some(0),
             budget: 0,
+            reserve: 0,
+            character: "",
             runs: 1,
             only_daily: false,
             level: 0,
@@ -369,6 +442,7 @@ impl Farm {
                 runs,
                 waveplate_limit,
                 until_daily,
+                reserve_waveplates,
                 approach_target,
                 ..
             }
@@ -376,6 +450,7 @@ impl Farm {
                 runs,
                 waveplate_limit,
                 until_daily,
+                reserve_waveplates,
                 approach_target,
                 ..
             }
@@ -383,6 +458,7 @@ impl Farm {
                 runs,
                 waveplate_limit,
                 until_daily,
+                reserve_waveplates,
                 approach_target,
                 ..
             }
@@ -390,12 +466,25 @@ impl Farm {
                 runs,
                 waveplate_limit,
                 until_daily,
+                reserve_waveplates,
                 approach_target,
                 ..
             } => {
                 plan.runs = *runs;
                 plan.budget = *waveplate_limit;
                 plan.only_daily = *until_daily;
+                plan.reserve = *reserve_waveplates;
+                match self {
+                    Self::Tacet { dungeon_name, .. } | Self::Forgery { dungeon_name, .. }
+                        if !dungeon_name.is_empty() =>
+                    {
+                        plan.selection = Some(dungeon_name)
+                    }
+                    Self::Cultivation {
+                        target_character, ..
+                    } => plan.character = target_character,
+                    _ => {}
+                }
                 plan.approach_target = *approach_target;
                 match self {
                     Self::Tacet { guide_index, .. } => {
@@ -423,8 +512,66 @@ impl Farm {
                 }
             }
         }
-        plan.run(io)
+        if let Self::Cultivation { category, .. } = self {
+            let dirs = directions(category);
+            if dirs.len() > 1 {
+                let mut reports = Vec::new();
+                let mut usage = Usage::default();
+                let mut total = Usage::default();
+                for dir in dirs {
+                    plan.selection = Some(dir);
+                    plan.absorb = dir == CATEGORIES[3];
+                    plan.cost = if plan.absorb {
+                        Some(0)
+                    } else if dir == CATEGORIES[2] {
+                        Some(60)
+                    } else {
+                        None
+                    };
+                    if plan.runs == 0 || plan.budget < plan.cost.unwrap_or(40) {
+                        break;
+                    }
+                    let (_, report) = plan.run(io, &mut usage).map_err(|reason| {
+                        format!(
+                            "已核实 {} 轮，已消耗 {} 波片。{dir}停止，{reason}",
+                            total.runs, total.spent
+                        )
+                    })?;
+                    reports.push(report);
+                    total.spent += usage.spent;
+                    total.runs += usage.runs;
+                    plan.budget -= usage.spent;
+                    plan.runs -= usage.runs;
+                    if usage.daily_done || usage.budget_limited {
+                        break;
+                    }
+                }
+                return Ok((
+                    if total.runs == 0 {
+                        StepStatus::Skipped
+                    } else {
+                        StepStatus::Success
+                    },
+                    format!(
+                        "已核实 {} 轮，消耗 {}/{} 结晶波片。{}",
+                        total.runs,
+                        total.spent,
+                        total.spent + plan.budget,
+                        reports.join("；")
+                    ),
+                ));
+            }
+        }
+        plan.run(io, &mut Usage::default())
     }
+}
+
+#[derive(Default)]
+struct Usage {
+    runs: u8,
+    spent: u16,
+    daily_done: bool,
+    budget_limited: bool,
 }
 
 struct Plan<'a> {
@@ -433,6 +580,8 @@ struct Plan<'a> {
     selection: Option<&'a str>,
     cost: Option<u16>,
     budget: u16,
+    reserve: u16,
+    character: &'a str,
     runs: u8,
     only_daily: bool,
     level: u8,
@@ -907,6 +1056,30 @@ fn charge_quote(s: &str) -> bool {
     .iter()
     .any(|term| s.contains(term))
 }
+fn verify_reserve(screen: &Pair, amount: u16, reserve: u16) -> Result<(), String> {
+    if reserve == 0 {
+        return Ok(());
+    }
+    let balance = |lines: &[Line]| {
+        let mut values = lines.iter().filter_map(|l| {
+            let text = compact(l);
+            let (label, (have, max)) = labeled_quantity(&text)?;
+            (matches!(label, "结晶波片" | "当前结晶波片") && max == 240 && have <= max)
+                .then_some(have)
+        });
+        values.next().filter(|_| values.next().is_none())
+    };
+    let have = balance(&screen.0)
+        .filter(|a| Some(*a) == balance(&screen.1))
+        .ok_or("无法核实当前结晶波片余额，未领取。")?;
+    if have < u32::from(amount) + u32::from(reserve) {
+        return Err(format!(
+            "当前 {have} 波片，领取后将低于保留量 {reserve}，未领取。"
+        ));
+    }
+    Ok(())
+}
+
 fn cost(lines: &[Line]) -> Option<u16> {
     if has(lines, RECEIPTS) || lines.iter().any(|l| compact(l).starts_with('F')) {
         return None;
@@ -1059,7 +1232,8 @@ impl Plan<'_> {
         Ok(Some(row.name))
     }
 
-    fn run(&self, io: &impl Control) -> Result<(StepStatus, String), String> {
+    fn run(&self, io: &impl Control, usage: &mut Usage) -> Result<(StepStatus, String), String> {
+        *usage = Usage::default();
         let mut spent = 0;
         let mut done = 0;
         let mut echoes = 0;
@@ -1075,6 +1249,7 @@ impl Plan<'_> {
         if self.only_daily {
             let left = checked_daily_left(io)?;
             if left == 0 {
+                usage.daily_done = true;
                 return Ok((
                     StepStatus::Skipped,
                     "今日活跃度或波片任务已达标，跳过刷取。".into(),
@@ -1111,6 +1286,16 @@ impl Plan<'_> {
                         return Err(stopped("日常进度与已核实消耗不一致，已停止。".into()));
                     }
                     remaining_daily = Some(left);
+                    if self
+                        .focus_target(io, Some(&target))
+                        .map_err(stopped)?
+                        .is_none()
+                    {
+                        break;
+                    }
+                } else if self.page == "培养目标" && !self.character.is_empty() {
+                    self.leave_material(io, settled.final_screen)
+                        .map_err(stopped)?;
                     if self
                         .focus_target(io, Some(&target))
                         .map_err(stopped)?
@@ -1155,6 +1340,12 @@ impl Plan<'_> {
                 break;
             }
         }
+        *usage = Usage {
+            runs: done,
+            spent,
+            daily_done,
+            budget_limited: !exhausted && spent + minimum > self.budget,
+        };
         let mut report = format!("已核实 {done} 轮，消耗 {spent}/{} 结晶波片", self.budget);
         if self.absorb {
             report.push_str(&format!("，吸收 {echoes} 次声骸"));
@@ -1401,6 +1592,7 @@ impl Plan<'_> {
                     let amount = amount
                         .filter(|c| *c <= remaining && self.cost.is_none_or(|n| n == *c))
                         .ok_or("未确认单次结算费用或超出上限，未确认扣费。")?;
+                    verify_reserve(&p, amount, self.reserve)?;
                     let point = p
                         .button(&["确认领取", "领取奖励", "单倍领取", "领取一次"])
                         .ok_or("未确认唯一的领取按钮，未扣费。")?;
@@ -1683,6 +1875,7 @@ mod tests {
             runs: 1,
             waveplate_limit: 40,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         });
@@ -1844,6 +2037,7 @@ mod tests {
             runs: 1,
             waveplate_limit: 40,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: true,
             combat: FarmCombat::default(),
         };
@@ -1928,10 +2122,13 @@ mod tests {
     #[test]
     fn searches_echo_set_by_named_cultivation_row_without_spending_on_unclear_deficits() {
         let task = Farm::Cultivation {
+            target_character: String::new(),
+            preview_only: false,
             category: "声骸套装无音区".into(),
             runs: 1,
             waveplate_limit: 60,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -1956,12 +2153,70 @@ mod tests {
     }
 
     #[test]
+    fn cultivation_preview_reports_missing_units_without_entering_challenge() {
+        let io = Screens::default();
+        io.twice(
+            vec![
+                line("培养目标", 0.22, 0.14),
+                line("声骸培养", 0.41, 0.22),
+                line("紫珊瑚无音区", 0.45, 0.56),
+                line("直接挑战", 0.92, 0.56),
+                line("2/4", 0.55, 0.61),
+            ],
+            false,
+        );
+        let task:Farm=serde_json::from_value(serde_json::json!({"taskId":"cultivation","params":{"category":"声骸套装无音区","runs":1,"waveplateLimit":60,"untilDaily":false,"previewOnly":true}})).unwrap();
+        assert!(task.run(&io).unwrap().contains("缺 2"));
+        assert!(io.actions.borrow().is_empty());
+    }
+    #[test]
+    fn combined_cultivation_skips_completed_directions_and_shares_limits() {
+        let task: Farm=serde_json::from_value(serde_json::json!({"taskId":"cultivation","params":{"category":"突破 → 技能","runs":2,"waveplateLimit":80,"untilDaily":false}})).unwrap();
+        let io = Screens::default();
+        for category in &CATEGORIES[..2] {
+            io.twice(
+                cultivation_frame(category, vec![line("已完成共鸣者培养", 0.46, 0.23)]),
+                false,
+            );
+        }
+        let (state, report) = task.outcome(&io);
+        assert_eq!(state, StepStatus::Skipped, "{report}");
+        assert!(report.contains("消耗 0/80"));
+        assert!(io.actions.borrow().is_empty());
+    }
+
+    #[test]
+    fn cultivation_needs_unique_active_character() {
+        let mut lines = vec![line("当前培养目标：安可", 0.3, 0.2)];
+        assert!(materials::selected_character(&lines, "安可"));
+        assert!(!materials::selected_character(&lines, "安"));
+        lines.push(line("当前共鸣者：散华", 0.3, 0.3));
+        assert!(!materials::selected_character(&lines, "安可"));
+    }
+
+    #[test]
+    fn reserve_requires_two_equal_current_balances() {
+        let frame = |s| vec![line(s, 0.9, 0.1)].into();
+        let p = Pair(frame("结晶波片100/240"), frame("结晶波片100/240"));
+        assert!(verify_reserve(&p, 40, 60).is_ok());
+        assert!(verify_reserve(&p, 40, 61).is_err());
+        assert!(verify_reserve(&Pair(p.0, frame("结晶波片101/240")), 40, 60).is_err());
+        assert!(verify_reserve(
+            &Pair(frame("备用波片240/240"), frame("备用波片240/240")),
+            40,
+            60
+        )
+        .is_err());
+    }
+
+    #[test]
     fn material_target_confirmed_cost_and_limit() {
         let task = Farm::Simulation {
             material: "贝币".into(),
             runs: 3,
             waveplate_limit: 40,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -1999,6 +2254,7 @@ mod tests {
             runs: 2,
             waveplate_limit: 80,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2039,6 +2295,7 @@ mod tests {
             runs: 2,
             waveplate_limit: 80,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2149,6 +2406,7 @@ mod tests {
             runs: 2,
             waveplate_limit: 80,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2167,6 +2425,7 @@ mod tests {
             runs: 2,
             waveplate_limit: 80,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2250,6 +2509,7 @@ mod tests {
             runs: 2,
             waveplate_limit: 80,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2283,6 +2543,7 @@ mod tests {
             runs: 1,
             waveplate_limit: 40,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2472,6 +2733,7 @@ mod tests {
             runs: 1,
             waveplate_limit: 40,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2517,10 +2779,12 @@ mod tests {
         let io = Screens::default();
         io.twice(live_layout(), true);
         let task = Farm::Tacet {
+            dungeon_name: String::new(),
             guide_index: 1,
             runs: 4,
             waveplate_limit: 240,
             until_daily: true,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2652,10 +2916,13 @@ mod tests {
             false,
         );
         let task = Farm::Cultivation {
+            target_character: String::new(),
+            preview_only: false,
             category: "技能升级材料".into(),
             runs: 1,
             waveplate_limit: 40,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2669,10 +2936,12 @@ mod tests {
             false,
         );
         let task = Farm::Tacet {
+            dungeon_name: String::new(),
             guide_index: 1,
             runs: 1,
             waveplate_limit: 60,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2693,10 +2962,13 @@ mod tests {
     #[test]
     fn cultivation_does_not_treat_remaining_runs_as_a_material_shortage() {
         let task = Farm::Cultivation {
+            target_character: String::new(),
+            preview_only: false,
             category: "技能升级材料".into(),
             runs: 3,
             waveplate_limit: 120,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2735,10 +3007,13 @@ mod tests {
     #[test]
     fn cultivation_compares_material_counts_even_if_both_frames_show_a_deficit() {
         let task = Farm::Cultivation {
+            target_character: String::new(),
+            preview_only: false,
             category: "技能升级材料".into(),
             runs: 3,
             waveplate_limit: 120,
             until_daily: false,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2770,6 +3045,7 @@ mod tests {
             runs: 3,
             waveplate_limit: 120,
             until_daily: true,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };
@@ -2793,10 +3069,13 @@ mod tests {
         let io = Screens::default();
         let name = "声骸套装梦魇巢穴";
         let task = Farm::Cultivation {
+            target_character: String::new(),
+            preview_only: false,
             category: name.into(),
             runs: 3,
             waveplate_limit: 0,
             until_daily: true,
+            reserve_waveplates: 0,
             approach_target: false,
             combat: FarmCombat::default(),
         };

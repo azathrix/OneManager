@@ -20,10 +20,21 @@ export const assistOptions = [
   ['resetMouse', '鼠标复位', '将游戏内的光标移回中心。'],
 ] as const
 
+export interface TrainingPlan {
+  name: string
+  targetCharacter: string
+  category: string
+  runs: number
+  waveplateLimit: number
+  reserveWaveplates: number
+  untilDaily: boolean
+}
 export interface WutheringWorkspace {
+  training?: TrainingPlan[]
   library: CombatLibrary
   defaultTeamId: string
   residentTeamId: string
+  hotkeys?: string
   sampleIntervalMs: number
   claimGoals: boolean
   claimMilestones: boolean
@@ -46,6 +57,22 @@ export function initialWorkspace(): WutheringWorkspace {
 }
 
 export function workspaceIssue(data: WutheringWorkspace) {
+  const plans = data.training ?? []
+  const names = new Set<string>()
+  for (const [i, plan] of plans.entries()) {
+    if (!plan.name.trim() || names.has(plan.name.trim()) || plan.name.length > 40) return '请检查第 ' + (i+1) + ' 个培养方案的名称，名称不能为空或重复。'
+    names.add(plan.name.trim())
+    if (!validField('targetCharacter', plan.targetCharacter, '') || plan.targetCharacter.trim() !== plan.targetCharacter ||
+        !validField('category', plan.category, '') || !validField('runs', plan.runs, 1) ||
+        !validField('reserveWaveplates', plan.reserveWaveplates, 0) || !validField('waveplateLimit', plan.waveplateLimit, 60) ||
+        plan.waveplateLimit < (plan.category === '声骸套装梦魇巢穴' ? 0 : plan.category === '声骸套装无音区' ? 60 : 40)) return '请检查「' + plan.name + '」的培养目标、次数和波片上限。'
+  }
+  const keys = data.hotkeys ?? 'EQRF'
+  const actions = ['共鸣技能', '声骸', '共鸣解放', '交互']
+  if (!/^[A-Z]{4}$/.test(keys) || /[WASD]/.test(keys)) return '按键须为 A–Z，不能使用移动键。'
+  for (const [i, k] of Array.from(keys).entries()) {
+    if (keys.indexOf(k) !== i) return actions[i] + '和' + actions[keys.indexOf(k)] + '不能同时使用 ' + k
+  }
   const issue = libraryIssue(data.library)
   if (issue) return issue
   for (const id of [data.defaultTeamId, data.residentTeamId]) {

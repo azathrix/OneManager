@@ -57,6 +57,43 @@ fn short_retries_require_no_observed_cooldown_and_preserve_hold_limits() {
 }
 
 #[test]
+fn sanhua_channels_during_ultimate_without_repeating_heavy() {
+    let config = Settings::new(true, true, false, true, "散华，通用，通用", 0, 40)
+        .unwrap()
+        .with_profiles(true)
+        .with_heavy_attack(650)
+        .unwrap();
+    let mut run = Engine::default();
+    run.enter(1, &config.profiles, Duration::ZERO);
+    let sight = Sight {
+        previous: &[],
+        current: &[],
+        concerto: None,
+        ring: None,
+        forte: false,
+    };
+    assert!(
+        matches!(run.step(&config,&sight,Duration::ZERO,false).unwrap(),Decision::Send(Input::HeavySkill(82,t)) if t==Duration::from_millis(650))
+    );
+    let lines = [crate::plugins::wuthering::tests::line("12.0", 0.94, 0.9)];
+    let sight = Sight {
+        previous: &lines,
+        current: &lines,
+        ..sight
+    };
+    assert!(matches!(
+        run.step(&config, &sight, Duration::from_millis(850), false)
+            .unwrap(),
+        Decision::Wait
+    ));
+    assert!(matches!(
+        run.step(&config, &sight, Duration::from_millis(1700), false)
+            .unwrap(),
+        Decision::Send(Input::Key(69))
+    ));
+}
+
+#[test]
 fn six_chain_damage_roles_change_rotation() {
     for (name, expected) in [("洛可可", 2), ("洛可可·6链", 3), ("尤诺·6链", 3)] {
         let config = Settings::new(

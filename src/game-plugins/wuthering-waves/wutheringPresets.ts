@@ -23,6 +23,15 @@ export const functionalPresets: GoalPreset[] = [
     review: '仅在日常未达标时刷 1 次贝币，最多消耗 40 波片',
   },
   {
+    id: 'cultivation-check', name: '查看培养缺口', tasks: ['cultivation'],
+    options: { cultivation: { previewOnly: true } },
+  },
+  {
+    id: 'daily-cultivation', name: '培养日常', tasks: ['cultivation', 'claim-daily'],
+    options: { cultivation: { untilDaily: true } },
+    review: '跟随游戏内的共鸣者突破目标，日常未达标时最多刷 1 次，最多消耗 60 波片',
+  },
+  {
     id: 'weekly', name: '周常', tasks: ['weekly-garden'],
     review: '挑战周常乐园，最多 10 分钟，默认不领取周奖励',
   },

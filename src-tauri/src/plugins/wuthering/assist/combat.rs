@@ -124,7 +124,28 @@ impl Settings {
     }
 }
 
+fn menu_or_tool(lines: &[Line]) -> bool {
+    lines.iter().any(|line| {
+        matches!(
+            compact(line).as_str(),
+            "队伍编组"
+                | "编队设置"
+                | "索拉指南"
+                | "声骸强化"
+                | "快捷轮盘"
+                | "退出瞄准"
+                | "放下控物"
+                | "退出操控"
+                | "共鸣者详情"
+                | "系统设置"
+        )
+    })
+}
+
 fn enemy(lines: &[Line]) -> Option<&Line> {
+    if menu_or_tool(lines) {
+        return None;
+    }
     if blocked(lines) || !play_hud(lines) || !clear_center(lines, &[]) || fault(lines).is_some() {
         return None;
     }
@@ -177,6 +198,9 @@ pub(in crate::plugins::wuthering) fn check_fault(
 }
 
 pub(super) fn watch_hold(lines: &[Line]) -> Result<(), String> {
+    if menu_or_tool(lines) || blocked(lines) {
+        return Err("识别到菜单、交互或结算，已中断长按。".into());
+    }
     fault(lines).map_or(Ok(()), |reason| Err(reason.into()))
 }
 
@@ -220,6 +244,39 @@ impl Sight<'_> {
     fn cooling_down(&self, action: Move) -> bool {
         action.cooling_down(self.previous) || action.cooling_down(self.current)
     }
+}
+
+fn verify_visible_party(
+    roster: [Character; 3],
+    previous: &[Line],
+    current: &[Line],
+) -> Result<(), String> {
+    for (i, y) in [0.206_f32, 0.328, 0.450].into_iter().enumerate() {
+        let Some(configured) = profiles::Profile::find(roster[i].name()) else {
+            continue;
+        };
+        let read = |lines: &[Line]| {
+            unique(
+                lines
+                    .iter()
+                    .filter(|l| {
+                        (0.76..0.995).contains(&l.x) && (l.y - y).abs() < 0.033 && l.height < 0.055
+                    })
+                    .filter_map(|l| profiles::Profile::find(&compact(l))),
+            )
+        };
+        if let (Some(a), Some(b)) = (read(previous), read(current)) {
+            if a.same_character(b) && !configured.same_character(b) {
+                return Err(format!(
+                    "{} 号位识别为{}，与配置的{}不符，已停止战斗。",
+                    i + 1,
+                    b.name,
+                    configured.name
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn active_slot(lines: &[Line]) -> Option<u8> {
@@ -514,10 +571,17 @@ impl State {
     ) -> Result<Option<Input>, String> {
         let (previous, current) = (sight.previous, sight.current);
         check_fault(previous, current)?;
+        if menu_or_tool(current) || menu_or_tool(previous) {
+            self.observe_end(previous, current, elapsed)?;
+            return Ok(None);
+        }
         self.party.check_timeout(elapsed)?;
         if !confirmed {
             self.observe_end(previous, current, elapsed)?;
             return Ok(None);
+        }
+        if let Some(roster) = self.settings.roster {
+            verify_visible_party(roster, previous, current)?;
         }
         self.engaged = true;
         self.lost_since = None;

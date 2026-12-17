@@ -24,6 +24,10 @@ pub(super) enum Benefits {
         mail_subject: String,
     },
     ClaimMonthlyCard {
+        #[serde(default)]
+        card_start_hour: u8,
+        #[serde(default)]
+        card_end_hour: u8,
         sample_interval_ms: u64,
     },
     ClaimBattlePass {
@@ -168,6 +172,25 @@ const PASS: ClaimPage<'static> = ClaimPage {
     require_active_card: false,
 };
 
+fn within_hours(hour: u8, start: u8, end: u8) -> bool {
+    if start == end {
+        true
+    } else if start < end {
+        (start..end).contains(&hour)
+    } else {
+        hour >= start || hour < end
+    }
+}
+
+#[test]
+fn card_hours_support_overnight_and_all_day() {
+    assert!(within_hours(2, 22, 4));
+    assert!(!within_hours(4, 22, 4));
+    assert!(within_hours(23, 22, 4));
+    assert!(within_hours(12, 0, 0));
+    assert!(!within_hours(21, 6, 12));
+}
+
 impl Benefits {
     pub(super) fn can_start_from(&self, screens: &Frames) -> bool {
         match self {
@@ -195,7 +218,9 @@ impl Benefits {
                 sample_interval_ms, ..
             }
             | Self::ClaimAllMail { sample_interval_ms }
-            | Self::ClaimMonthlyCard { sample_interval_ms }
+            | Self::ClaimMonthlyCard {
+                sample_interval_ms, ..
+            }
             | Self::ClaimBattlePass { sample_interval_ms }
             | Self::UseDailyEchoBox {
                 sample_interval_ms, ..
@@ -206,6 +231,16 @@ impl Benefits {
     pub(super) fn validate(&self) -> Result<(), String> {
         if !(300..=3000).contains(&self.interval()) {
             return Err("两次识别间隔须为 300 至 3000 毫秒。".into());
+        }
+        if let Self::ClaimMonthlyCard {
+            card_start_hour,
+            card_end_hour,
+            ..
+        } = self
+        {
+            if *card_start_hour > 23 || *card_end_hour > 23 {
+                return Err("月卡时段应为 0 到 23 点".into());
+            }
         }
         let (name, label) = match self {
             Self::ClaimMail { mail_subject, .. } => (mail_subject, "邮件标题"),
@@ -253,7 +288,21 @@ impl Benefits {
                 },
                 ..MAIL
             },
-            Self::ClaimMonthlyCard { .. } => CARD,
+            Self::ClaimMonthlyCard {
+                card_start_hour,
+                card_end_hour,
+                ..
+            } => {
+                use chrono::Timelike;
+                if !within_hours(
+                    chrono::Local::now().hour() as u8,
+                    *card_start_hour,
+                    *card_end_hour,
+                ) {
+                    return Ok((StepStatus::Skipped, "当前不在月卡领取时段。".into()));
+                }
+                CARD
+            }
             Self::ClaimBattlePass { .. } => PASS,
             Self::UseDailyEchoBox { box_name, .. } => return use_echo_box(io, ms, box_name.trim()),
         };

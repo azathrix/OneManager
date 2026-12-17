@@ -123,6 +123,8 @@ fn verified_reward_receipts_close_once_before_checking_each_source_again() {
         ),
         (
             Benefits::ClaimMonthlyCard {
+                card_start_hour: 0,
+                card_end_hour: 0,
                 sample_interval_ms: 300,
             },
             month_frame("领取今日奖励"),
@@ -449,6 +451,8 @@ fn mail_duplicates_and_ambiguous_terminal_entries_stop_before_clicking() {
 #[test]
 fn monthly_and_pass_require_distinct_free_claim_scope() {
     let card = Benefits::ClaimMonthlyCard {
+        card_start_hour: 0,
+        card_end_hour: 0,
         sample_interval_ms: 300,
     };
     let io = Screens::default();
@@ -491,6 +495,8 @@ fn monthly_and_pass_require_distinct_free_claim_scope() {
 #[test]
 fn card_and_pass_open_only_verified_entries_and_keep_free_scope() {
     let card = Benefits::ClaimMonthlyCard {
+        card_start_hour: 0,
+        card_end_hour: 0,
         sample_interval_ms: 300,
     };
     let io = Screens::default();

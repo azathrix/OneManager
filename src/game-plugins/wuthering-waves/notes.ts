@@ -12,8 +12,9 @@ export function goalSummary(id: string, params: Record<string, unknown>) {
     case 'forgery':
     case 'simulation':
     case 'cultivation': {
-      const target = params.material ?? params.category ?? ('目标 ' + params.guideIndex)
-      return [target, params.untilDaily ? '按需补足' : params.runs + ' 次', '上限 ' + params.waveplateLimit + ' 波片'].join(' · ')
+      const target = params.dungeonName || [params.targetCharacter, params.material ?? params.category ?? ('目标 ' + params.guideIndex)].filter(Boolean).join(' · ')
+      if (params.previewOnly) return target + ' · 仅查看缺口'
+      return [target, params.untilDaily ? '按需补足' : params.runs + ' 次', '上限 ' + params.waveplateLimit + ' 波片', params.reserveWaveplates ? '保留 ' + params.reserveWaveplates : ''].filter(Boolean).join(' · ')
     }
     case 'farm-echo': return params.boss + ' · ' + params.runs + ' 次'
     case 'nightmare-nest': return String(params.nestNames || '')

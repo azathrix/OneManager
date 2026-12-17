@@ -136,6 +136,11 @@ pub(super) fn sanhua(s: &mut Memory, f: &Facts) -> Action {
             }
             1 => {
                 if used(f, Ult) {
+                    if s.flags & 8 != 0 {
+                        s.flags = 1;
+                        s.phase = 4;
+                        return Wait(800);
+                    }
                     s.flags = 1;
                     s.phase = 3;
                     return heavy(f, 950);

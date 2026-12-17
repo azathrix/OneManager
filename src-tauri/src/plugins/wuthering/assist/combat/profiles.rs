@@ -31,6 +31,13 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    pub(super) fn same_character(self, other: Self) -> bool {
+        self.entry.id == other.entry.id
+            && (self.element.is_empty()
+                || other.element.is_empty()
+                || self.element == other.element)
+    }
+
     pub(super) fn find(name: &str) -> Option<Self> {
         let (base, special) = match name {
             "尤诺·6链" => ("尤诺", "c6"),
@@ -357,6 +364,13 @@ impl Engine {
                 let t = ms.clamp(80, 8000);
                 self.pending[2] = Some(now + t);
                 Input::HoldAbility(82, Duration::from_millis(t))
+            }
+            Ult if facts.ult && facts.heavy && profile.entry.id == "Sanhua" => {
+                let duration = settings.heavy_attack.min(Duration::from_millis(950));
+                self.pending[2] = Some(now + duration.as_millis() as u64);
+                // The ice-breaking hold runs during liberation, not after confirmation.
+                self.slots[index].flags |= 8;
+                Input::HeavySkill(82, duration)
             }
             Ult if facts.ult => {
                 self.pending[2] = Some(now);

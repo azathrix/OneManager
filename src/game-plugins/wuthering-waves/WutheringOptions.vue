@@ -1,12 +1,19 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { Backpack, Crosshair, FastForward, LogIn, MousePointer2, Navigation, Play, Square } from '@lucide/vue'
+import TrainingPlans from './TrainingPlans.vue'
 import { assistOptions, type WutheringWorkspace } from './wutheringWorkspace'
 
 const props = defineProps<{ page: 'resident' | 'options'; running: boolean; blocked: string; disabled: boolean }>()
 defineEmits<{ start: []; stop: [] }>()
 const data = defineModel<WutheringWorkspace>('data', { required: true })
 const icons = { autoPickup: Backpack, autoCombat: Crosshair, fastTravel: Navigation, skipDialog: FastForward, autoLogin: LogIn, resetMouse: MousePointer2 }
+const keyOptions = Array.from('BCEFGHIJKLMNOPQRTUVXYZ')
+function changeKey(index: number, event: Event) {
+  const keys = Array.from(data.value.hotkeys ?? 'EQRF')
+  keys[index] = (event.target as HTMLSelectElement).value
+  data.value.hotkeys = keys.join('')
+}
 const count = computed(() => assistOptions.filter(([key]) => data.value.resident[key]).length)
 const startIssue = computed(() => props.blocked || (!count ? '请开启至少一项辅助。' : ''))
 </script>
@@ -56,6 +63,16 @@ const startIssue = computed(() => props.blocked || (!count ? '请开启至少一
       <input v-model.number="data.sampleIntervalMs" type="number" min="300" max="3000" step="1" data-testid="default-interval">
     </label>
     <p>适用于常驻辅助及支持调整识别间隔的新任务。范围为 300–3000 毫秒。</p>
+    <TrainingPlans v-model="data.training" />
+    <h3>游戏键位</h3>
+    <div class="hotkeys">
+      <label v-for="(action, i) in ['共鸣技能','声骸','共鸣解放','交互']" :key="action">{{ action }}
+        <select :data-testid="'hotkey-' + i" :value="(data.hotkeys ?? 'EQRF')[i]" @change="changeKey(i, $event)">
+          <option v-for="key in keyOptions" :key="key">{{ key }}</option>
+        </select>
+      </label>
+    </div>
+    <p>用于常驻辅助和新建任务表。旧表保留原键位。</p>
     <h3>日常领奖范围</h3>
     <label class="check-control switch-control"><input v-model="data.claimGoals" type="checkbox" role="switch" data-testid="default-goals">任务活跃度</label>
     <label class="check-control switch-control"><input v-model="data.claimMilestones" type="checkbox" role="switch">里程碑奖励</label>
@@ -63,6 +80,8 @@ const startIssue = computed(() => props.blocked || (!count ? '请开启至少一
 </template>
 
 <style scoped>
+.hotkeys { display:grid; grid-template-columns:repeat(4,minmax(0,1fr));gap:10px }
+.hotkeys label {display:grid;gap:6px}
 header,article,.defaults { padding: 17px 19px; border: 1px solid var(--line); border-radius: 14px; background: white; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: linear-gradient(105deg,#f1f4ff,#fcfcff); }
 h2 { font-size: 16px; } h3 { font-size: 14px; margin-top: 8px; }

@@ -229,13 +229,15 @@ impl Session<'_> {
     }
     pub(super) fn hold_ability_until(
         &self,
+        logical: u16,
         key: u16,
         until: Instant,
         inspect: impl FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
-        if !matches!(key, 69 | 82)
+        if !matches!(logical, 69 | 82)
+            || !(65..=90).contains(&key)
             || until.saturating_duration_since(Instant::now())
-                > Duration::from_secs(if key == 82 { 8 } else { 5 })
+                > Duration::from_secs(if logical == 82 { 8 } else { 5 })
         {
             return Err("长按技能或持续时间无效。".into());
         }

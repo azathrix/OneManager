@@ -32,10 +32,9 @@ const numbers = [
 
 const jsonMode = ref<'import' | 'export'>()
 const pastedJson = ref('')
-const exportText = computed(() => JSON.stringify(library.value, null, 2))
+const exportText = computed(() => JSON.stringify({ formatVersion: 1, ...library.value }, null, 2))
 const issue = computed(() => libraryIssue(library.value))
 const jsonInput = ref<HTMLTextAreaElement>()
-const jsonError = ref('')
 const jsonStatus = ref('')
 const nameInput = ref<HTMLInputElement>()
 const moveStatus = ref('')
@@ -157,7 +156,6 @@ function removeStep(index: number) {
 
 async function showJson(mode: 'import' | 'export') {
   jsonMode.value = mode
-  jsonError.value = ''
   jsonStatus.value = ''
   await nextTick()
   jsonInput.value?.focus()
@@ -174,18 +172,19 @@ async function copyJson() {
   }
 }
 
-function importJson() {
-  if (props.disabled) return
-  jsonStatus.value = ''
+const preview = computed(() => {
+  if (!pastedJson.value.trim()) return
   let parsed: unknown
   try {
     parsed = JSON.parse(pastedJson.value)
   } catch {
-    jsonError.value = '无法读取 JSON，请检查粘贴的文本是否完整。'
-    return
+    return { problem: '无法读取 JSON，请检查粘贴的文本是否完整。' }
   }
-  jsonError.value = libraryIssue(parsed)
-  if (jsonError.value) return
+  if (parsed && typeof parsed === 'object' && 'formatVersion' in parsed && parsed.formatVersion !== 1) {
+    return { problem: '该配置版本不受支持，当前支持版本 1 和旧版无版本号配置。' }
+  }
+  const problem = libraryIssue(parsed)
+  if (problem) return { problem }
 
   const imported = parsed as CombatLibrary
   const strategies = [...library.value.strategies]
@@ -201,6 +200,13 @@ function importJson() {
   }
   const nextTeam = teams[library.value.teams.length]
   const nextStrategy = strategies[library.value.strategies.length]
+  const names = [...teams.slice(library.value.teams.length), ...strategies.slice(library.value.strategies.length)].map(item => item.name)
+  return { problem: '', names, nextTeam, nextStrategy, teams, strategies, imported }
+})
+function importJson() {
+  const plan = preview.value
+  if (props.disabled || !plan?.imported) return
+  const { teams, strategies, imported, nextTeam, nextStrategy } = plan
   if (nextTeam) selectedTeamId.value = nextTeam.id
   if (nextStrategy) selectedStrategyId.value = nextStrategy.id
   library.value = { teams, strategies }
@@ -234,12 +240,16 @@ function importJson() {
         data-testid="combat-json-output" aria-label="导出的 JSON"/>
       <textarea v-else ref="jsonInput" v-model="pastedJson" rows="7" spellcheck="false" :disabled="disabled"
         data-testid="combat-json-input" aria-label="要导入的 JSON" placeholder="粘贴队伍与战斗方案 JSON"/>
-      <p v-if="jsonError" class="failed" role="alert">{{ jsonError }}</p>
+      <template v-if="jsonMode === 'import' && preview">
+        <p v-if="preview.problem" class="failed" role="alert">{{ preview.problem }}</p>
+        <p v-else data-testid="combat-preview">将新增 {{ preview.imported?.teams.length }} 支队伍和 {{ preview.imported?.strategies.length }} 套方案，保留原配置。重名自动编号，保存前可取消更改。</p>
+        <p v-if="preview.names">{{ preview.names.join('、') }}</p>
+      </template>
       <div v-if="jsonMode === 'export'" class="json-actions">
         <button class="btn outline" type="button" data-testid="combat-json-copy" :disabled="Boolean(issue)" @click="copyJson"><Clipboard/>复制 JSON</button>
         <small v-if="issue">修正配置后即可复制。</small>
       </div>
-      <button v-else class="btn outline" type="button" data-testid="combat-json-apply" :disabled="disabled || !pastedJson.trim()" @click="importJson">确认导入</button>
+      <button v-else class="btn outline" type="button" data-testid="combat-json-apply" :disabled="disabled || !preview?.imported" @click="importJson">确认导入</button>
     </section>
     <p v-if="jsonStatus" class="message" role="status">{{ jsonStatus }}</p>
 
@@ -362,7 +372,7 @@ function importJson() {
           </div>
           <p v-if="strategy.mode === 'smart'">根据战斗画面和技能状态选择动作。</p>
           <template v-else>
-            <p>按顺序循环，技能冷却时跳过该步。时长为最短间隔，重击按住指定时长。</p>
+            <p>按顺序循环，技能冷却时跳过该步。长按和重击使用指定时长，条件等待到时继续下一步。其余时长为最短间隔。</p>
             <div v-if="rotation.length" class="axis-labels" aria-hidden="true">
               <span></span><span>角色位</span><span>动作</span><span>时长（毫秒）</span><span></span>
             </div>

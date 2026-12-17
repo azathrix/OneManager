@@ -44,6 +44,7 @@ struct Settings {
     game_path: String,
     tasks: Vec<Step>,
     flow_version: Option<u8>,
+    hotkeys: Option<String>,
     #[serde(default)]
     resident: bool,
     #[serde(rename = "teamBindings")]
@@ -54,6 +55,7 @@ struct Table {
     path: String,
     checks: Vec<(String, Check)>,
     automatic_handoff: bool,
+    keys: control::Keys,
 }
 
 #[derive(Deserialize)]
@@ -300,6 +302,7 @@ fn parse(value: &Value) -> Result<Table, String> {
         return Err("请至少启用一项任务。".into());
     }
     Ok(Table {
+        keys: control::Keys::parse(settings.hotkeys.as_deref())?,
         path: settings.game_path,
         checks,
         automatic_handoff,
@@ -460,7 +463,13 @@ pub(crate) fn diagnose(path: &str) -> Result<Diagnosis, String> {
         cancelled: Arc::default(),
         messages,
     };
-    let capture = probe(&Session(&job, &window), false);
+    let capture = probe(
+        &control::Bound {
+            session: Session(&job, &window),
+            keys: control::Keys::parse(None)?,
+        },
+        false,
+    );
     let input_access = input_access(window.check_input_access());
     Ok(Diagnosis {
         capture,
@@ -620,6 +629,7 @@ fn run(
             path,
             checks,
             automatic_handoff,
+            keys,
         } = parse(value)?;
         job.check()?;
         job.progress("正在核对游戏安装、签名和后台窗口…");
@@ -630,7 +640,10 @@ fn run(
             |ms| job.wait(ms),
             |note| job.progress(note),
         )?;
-        let io = Session(&job, &w);
+        let io = control::Bound {
+            session: Session(&job, &w),
+            keys,
+        };
         let prepare_login = allow_start && automatic_launch_login(&checks);
         if prepare_login {
             assist::prepare_login(&io, starting)?;

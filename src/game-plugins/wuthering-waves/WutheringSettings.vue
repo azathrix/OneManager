@@ -103,6 +103,7 @@ function validParams(row: TaskRow, plugin: Plugin): boolean {
         Object.entries(schema).every(([key, initial]) => {
           if (key === 'combat' || key === 'firstCombat' || key === 'secondCombat') return validCombat(params[key], initial)
           if (key === 'rotation') return params.rotation === undefined || validRotation(params.rotation)
+          if (['cardStartHour','cardEndHour','previewOnly','targetCharacter','reserveWaveplates','dungeonName'].includes(key) && params[key] === undefined) return true
           if (key !== 'accounts') return validField(key, params[key], initial)
           const cards = params.accounts as AccountCard[]
           return Array.isArray(cards) && !cardIssue(cards, params) && cards.every(card =>
@@ -165,6 +166,7 @@ const combatSchema = computed(() => selectedType.value?.defaults.combat as Recor
 const combatValues = computed(() => (selected.value?.params.combat ?? {}) as Record<string, unknown>)
 const selectedBinding = computed(() => selected.value ? bindingsFor(config.value, selected.value.id) : {})
 const bindingSlots = computed(() => {
+  if (selected.value?.params.previewOnly) return []
   if (!v1.value || !props.workspace || !selectedType.value) return []
   if (selectedType.value.id === wastesTaskId) return [
     { key: 'firstCombat', label: '上半场队伍' }, { key: 'secondCombat', label: '下半场队伍' },
@@ -306,6 +308,15 @@ function assign(key: string, value: unknown) {
   patchTask({ [key]: value })
 }
 
+function applyTraining(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const plan = props.workspace?.training?.[select.selectedIndex - 1]
+  if (plan) {
+    const { targetCharacter, category, runs, waveplateLimit, reserveWaveplates, untilDaily } = plan
+    patchTask({ targetCharacter, category, runs, waveplateLimit, reserveWaveplates, untilDaily })
+  }
+  select.selectedIndex = 0
+}
 function patchTask(options: Record<string, unknown>) {
   const row = selected.value
   if (!row) return
@@ -393,11 +404,17 @@ function patchTask(options: Record<string, unknown>) {
           <button class="icon-btn" type="button" aria-label="收起任务参数" data-testid="task-parameters-close"
             @click="parametersOpen = false"><X :size="16"/></button>
         </header>
-        <p v-if="['claim-all-mail', 'claim-battle-pass', 'claim-monthly-card'].includes(selected.taskId)">{{ goals[selected.taskId].summary }}</p>
+        <p v-if="['claim-all-mail', 'claim-battle-pass'].includes(selected.taskId)">{{ goals[selected.taskId].summary }}</p>
         <template v-else>
           <div class="task-parameters" :class="{ 'reward-options': selected.taskId === 'claim-daily' }">
+            <label v-if="selected.taskId === 'cultivation' && workspace?.training?.length" class="control">培养方案
+              <select data-testid="training-apply" @change="applyTraining">
+                <option>套用保存的方案…</option>
+                <option v-for="plan in workspace.training" :key="plan.name">{{ plan.name }}</option>
+              </select>
+            </label>
             <template v-for="(initial, key) in selectedType.defaults" :key="key">
-              <template v-if="!showParam(selectedType, key) || (key === 'approachTarget' && embedded) || (key === 'guideIndex' && selected.taskId === 'farm-echo' && selected.params.approachTarget)" />
+              <template v-if="!showParam(selectedType, key) || (selected.params.previewOnly && !['previewOnly','targetCharacter','category'].includes(key)) || (key === 'guideIndex' && selected.params.dungeonName) || (key === 'approachTarget' && embedded) || (key === 'guideIndex' && selected.taskId === 'farm-echo' && selected.params.approachTarget)" />
               <fieldset v-else-if="key === 'effectiveStats'" class="stats">
                 <legend>有效词条</legend>
                 <label v-for="stat in stats" :key="stat" class="check-control">
@@ -421,8 +438,8 @@ function patchTask(options: Record<string, unknown>) {
                   <option v-for="choice in fields[key].choices" :key="choice">{{ choice }}</option>
                 </select>
                 <input v-else :type="typeof initial === 'number' ? 'number' : 'text'" :data-testid="'field-' + key"
-                  :value="selected.params[key]" :min="fields[key]?.min" :max="fields[key]?.max"
-                  :aria-invalid="!validField(key, selected.params[key], initial)" @input="setParam(key, $event)">
+                  :value="selected.params[key] ?? initial" :min="fields[key]?.min" :max="fields[key]?.max"
+                  :aria-invalid="!validField(key, selected.params[key] ?? initial, initial)" @input="setParam(key, $event)">
                 <small v-if="fields[key]?.hint">{{ fields[key].hint }}</small>
                 <small v-else-if="typeof initial === 'number'">{{ fields[key]?.min }}–{{ fields[key]?.max }}</small>
               </label>
@@ -449,7 +466,7 @@ function patchTask(options: Record<string, unknown>) {
             <small v-if="!workspace.library.teams.length">先到队伍管理新建队伍，再回来选择。</small>
             <small v-else-if="selectedBinding.combat">队伍角色和战斗方案在游戏详情中维护。</small>
           </fieldset>
-          <details v-if="!embedded && combatSchema && !selectedBinding.combat" class="combat-options">
+          <details v-if="!embedded && !selected.params.previewOnly && combatSchema && !selectedBinding.combat" class="combat-options">
             <summary data-testid="combat-options">战斗策略 · {{ combatValues.rotateTeam ? '队伍轮换' : '当前角色' }}</summary>
             <div class="task-parameters">
               <template v-for="(initial, key) in combatSchema" :key="key">

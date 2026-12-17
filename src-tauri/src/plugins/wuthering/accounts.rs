@@ -886,6 +886,17 @@ impl<C: Control> Control for Verified<'_, C> {
         self.check(&frame.lines)?;
         Ok(frame)
     }
+    fn heavy_skill(
+        &self,
+        key: u16,
+        duration: Duration,
+        mut observe: impl FnMut(&[Line]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.io.heavy_skill(key, duration, |lines| {
+            self.check(lines)?;
+            observe(lines)
+        })
+    }
     fn hold_ability(
         &self,
         key: u16,

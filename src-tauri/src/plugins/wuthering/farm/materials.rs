@@ -19,6 +19,18 @@ fn simulation_name(text: &str) -> Option<&'static str> {
     }
 }
 
+pub(super) fn selected_character(lines: &[Line], expected: &str) -> bool {
+    let mut names = lines.iter().map(compact).filter_map(|s| {
+        ["当前培养目标", "培养共鸣者", "当前共鸣者"]
+            .iter()
+            .find_map(|prefix| {
+                s.strip_prefix(prefix)
+                    .map(|n| n.trim_start_matches([':', '：']).to_owned())
+            })
+    });
+    names.next().as_deref() == Some(expected) && names.next().is_none()
+}
+
 fn cultivation_name(text: &str, choice: &str) -> bool {
     text == choice
         || match choice {
@@ -30,6 +42,56 @@ fn cultivation_name(text: &str, choice: &str) -> bool {
             }
             _ => false,
         }
+}
+
+pub(super) fn preview(
+    io: &impl Control,
+    character: &str,
+    category: &str,
+) -> Result<String, String> {
+    let screen = guide(io, "培养目标")?;
+    if !character.is_empty() && !screen.both(|lines| selected_character(lines, character)) {
+        return Err("当前培养共鸣者与所选角色不一致或无法识别。".into());
+    }
+    if screen.has(&["未设置培养目标", "请设置培养目标"]) {
+        return Ok("指南未设置培养目标。".into());
+    }
+    if screen.has(&["已完成共鸣者培养"]) && CATEGORIES[..2].contains(&category) {
+        return Ok("共鸣者培养已完成。".into());
+    }
+    let guide::Search::Found(screen, row) =
+        guide::find_matching_row(io, screen, "培养目标", |name| {
+            cultivation_name(name, category)
+        })?
+    else {
+        return Err("未找到所选培养方向，未进入挑战。".into());
+    };
+    if screen.verified_weekly_remaining(Some(row.point))? == Some(0) {
+        return Ok(format!("{} · 本周次数已用尽", row.name));
+    }
+    let done = cultivation_complete(&screen, &row, category)?;
+    let mut text = format!(
+        "{} · {}",
+        row.name,
+        if done {
+            "已达到目标或次数上限"
+        } else {
+            "仍有缺口"
+        }
+    );
+    if let Some(counts) = material_counts(&screen.0, &row.name, row.point)
+        .filter(|a| material_counts(&screen.1, &row.name, row.point).as_ref() == Some(a))
+    {
+        for (name, have, need) in counts {
+            if !name.contains("次数") {
+                text.push_str(&format!(
+                    " · {name} {have}/{need}，缺 {}",
+                    need.saturating_sub(have)
+                ))
+            }
+        }
+    }
+    Ok(text)
 }
 
 fn cultivation_complete(screen: &Pair, row: &guide::Row, choice: &str) -> Result<bool, String> {
@@ -296,6 +358,14 @@ impl Plan<'_> {
         expected: Option<&str>,
     ) -> Result<Option<String>, String> {
         let choice = self.selection;
+        if !self.character.is_empty()
+            && !screen.both(|lines| selected_character(lines, self.character))
+        {
+            return Err(format!(
+                "无法确认指南当前培养的是「{}」，未进入挑战。",
+                self.character
+            ));
+        }
         if self.page == "培养目标"
             && screen.has(&["已完成共鸣者培养"])
             && choice.is_some_and(|name| CATEGORIES[..2].contains(&name))
@@ -328,6 +398,9 @@ impl Plan<'_> {
                 guide::find_matching_row(io, screen, self.page, |text| {
                     cultivation_name(text, name)
                 })?
+            }
+            ("无音区" | "凝素领域", Some(name), _) => {
+                guide::find_row(io, screen, self.page, Some(name), None)?
             }
             _ => guide::find_row(io, screen, self.page, None, Some(usize::from(self.row)))?,
         };

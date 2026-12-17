@@ -123,7 +123,7 @@ function requestResident() {
   if (!options.length) return
   const params = residentParams(plugin.value, data)
   const item = { gameId: gameId.value, taskId: plugin.value.taskId,
-    config: { gamePath: savedPath.value, resident: true, tasks: [{ id: 'resident', taskId: 'continuous-assist', params }] } }
+    config: { gamePath: savedPath.value, hotkeys: data.hotkeys, resident: true, tasks: [{ id: 'resident', taskId: 'continuous-assist', params }] } }
   void ask({
     heading: '开启常驻辅助？',
     message: options.join('、') + '将作用于已打开的鸣潮。可在这里或控制台停止，调度开始时自动停止。',
@@ -211,7 +211,13 @@ const presetsOpen = ref(false)
 const presetId = ref('')
 const presetReviewed = ref(false)
 const preset = computed(() => presets.find(entry => entry.id === presetId.value) ?? presets[0])
-const presetTasks = computed(() => preset.value?.tasks.flatMap(id => plugin.value?.tasks.find(task => task.id === id) ?? []) ?? [])
+const dailyExtras = ref<string[]>([])
+const extras = ['claim-monthly-card','claim-all-mail','claim-battle-pass','weekly-garden','nightmare-nest','farm-echo','merge-discarded-echoes']
+const availableExtras = computed(() => preset.value.tasks.includes('claim-daily')
+  ? extras.filter(id => !preset.value.tasks.includes(id)) : [])
+const presetIds = computed(() => [...preset.value.tasks, ...availableExtras.value.filter(id => dailyExtras.value.includes(id))])
+const reviewText = computed(() => [preset.value.review, dailyExtras.value.length ? '追加' + dailyExtras.value.map(goalName).join('、') : ''].filter(Boolean).join('，'))
+const presetTasks = computed(() => presetIds.value.flatMap(id => plugin.value?.tasks.find(task => task.id === id) ?? []))
 
 function getDetectedPath(entry?: Plugin) {
   return typeof entry?.defaultConfig.gamePath === 'string' ? entry.defaultConfig.gamePath : ''
@@ -310,7 +316,7 @@ function makeDraft(name: string, tasks: { id: string; params: Record<string, unk
   if (!entry) return
   edit({
     id: '', gameId: entry.gameId, name, taskId: entry.taskId,
-    config: { gamePath: savedPath.value, tasks, ...(enhanced.value ? { flowVersion: 1,
+    config: { gamePath: savedPath.value, tasks, ...(enhanced.value ? { flowVersion: 1, hotkeys: savedWorkspace.value.hotkeys,
       teamBindings: Object.fromEntries(tasks.filter(row => row.params.combat && savedWorkspace.value.defaultTeamId)
         .map(row => [row.id, { combat: savedWorkspace.value.defaultTeamId }])) } : {}) },
   })
@@ -338,6 +344,7 @@ function copyProfile() {
 
 async function openPresets() {
   requestError.value = ''
+  dailyExtras.value = []
   presetReviewed.value = false
   presetsOpen.value = true
   await nextTick()
@@ -346,12 +353,13 @@ async function openPresets() {
 
 function selectPreset(id: string) {
   presetId.value = id
+  dailyExtras.value = []
   presetReviewed.value = false
 }
 
 function copyPreset() {
-  if (preset.value.review && !presetReviewed.value) return
-  if (presetTasks.value.length !== preset.value.tasks.length) return
+  if (reviewText.value && !presetReviewed.value) return
+  if (presetTasks.value.length !== presetIds.value.length) return
   const name = availableName(preset.value.name)
   const tasks = presetTasks.value.map((task, index) => ({
     id: task.id + '-' + index, taskId: task.id, params: { ...(enhanced.value ? newParams(task, savedWorkspace.value) : task.defaults), ...preset.value.options?.[task.id] },
@@ -700,16 +708,26 @@ watch(() => dirty.value || pathDirty.value || workspaceDirty.value, value => pro
             :data-testid="'preset-' + entry.id" :aria-pressed="preset.id === entry.id"
             @click="selectPreset(entry.id)">{{ entry.name }}</button>
         </div>
+        <details v-if="availableExtras.length" class="daily-extras">
+          <summary>追加任务 · 已选 {{ dailyExtras.length }}</summary>
+          <div>
+            <label v-for="id in availableExtras" :key="id">
+              <input type="checkbox" v-model="dailyExtras" :value="id" :data-testid="'extra-' + id" @change="presetReviewed = false">
+              {{ goalName(id) }}
+            </label>
+          </div>
+          <small>按顺序追加到当前任务表。周六单独执行的内容建议另建表，在调度中心勾选周六。刷取目标和融合阈值在创建后设置。</small>
+        </details>
         <ol class="preset-tasks">
           <li v-for="(task,index) in presetTasks" :key="index">{{ goalName(task.id) }}</li>
         </ol>
-        <label v-if="preset.review" class="preset-review">
-          <input v-model="presetReviewed" type="checkbox" data-testid="preset-review">{{ preset.review }}
+        <label v-if="reviewText" class="preset-review">
+          <input v-model="presetReviewed" type="checkbox" data-testid="preset-review">{{ reviewText }}
         </label>
         <footer class="confirm-actions">
           <button class="btn secondary" type="button" @click="closeDialog">返回</button>
           <button class="btn primary" type="button" data-testid="preset-copy"
-            :disabled="Boolean(preset.review && !presetReviewed) || presetTasks.length !== preset.tasks.length"
+            :disabled="Boolean(reviewText && !presetReviewed) || presetTasks.length !== presetIds.length"
             @click="copyPreset"><Copy :size="16"/>复制为草稿</button>
         </footer>
       </template>
@@ -806,6 +824,10 @@ dialog p { overflow-wrap: anywhere; line-height: 1.65; }
 .preset-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .preset-options button[aria-pressed=true] { background: #edf0ff; color: var(--plugin-accent); border-color: #d3d9ff; }
 .preset-tasks { margin-block: 12px; padding-inline-start: 20px; line-height: 1.7; }
+.daily-extras { margin:12px 0; font-size:13px }
+.daily-extras summary {cursor:pointer;color:var(--plugin-accent)}
+.daily-extras div {display:grid;grid-template-columns:repeat(2,1fr);gap:9px;margin:12px 0}
+.daily-extras label {display:flex;align-items:center;gap:6px}
 .preset-review { display: flex; align-items: center; gap: 7px; padding: 8px; border-radius: 7px; background: #f1f2ff; font-size: 13px; }
 .preset-review input { accent-color: var(--plugin-accent); }
 @container (max-width: 450px) {

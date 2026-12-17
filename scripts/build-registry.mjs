@@ -72,7 +72,7 @@ function pluginEntry({gameId: id, version, name, releaseNotes: notes}) {
 }
 const index = {
   protocol: 1,
-  app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '顶栏新增全部停止，取消运行和排队任务，暂停手动和定时调度。重启后保持暂停，点击恢复调度后重新启用。', 'onemanager.exe'),
+  app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '优化顶栏全部停止与恢复调度入口，缩小窗口后保留停止按钮。暂停状态重启后保留。', 'onemanager.exe'),
   plugins: plugins.map(pluginEntry),
 }
 writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

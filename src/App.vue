@@ -177,7 +177,7 @@ async function confirmExecution() {
           <LoaderCircle class="spin"/><span class="truncate">{{ activeTitle }}</span>
         </button>
         <small v-else class="push">{{ data.paused ? '调度已暂停' : 'v' + packageInfo.version }}</small>
-        <button v-if="ready" data-testid="pause-all" :class="data.paused ? 'primary' : 'danger'"
+        <button v-if="ready" class="btn dispatch-switch" data-testid="pause-all" :class="data.paused ? 'primary' : 'danger'"
           :title="data.paused ? '恢复手动与定时调度，已取消的任务不会重启' : '取消当前运行和排队任务，暂停定时与手动调度'"
           @click="setPaused(!data.paused)">{{ data.paused ? '恢复调度' : '全部停止' }}</button>
       </div>
@@ -270,7 +270,10 @@ nav { height: 100%; gap: 23px; flex-shrink: 0; }
 nav button { position: relative; height: 100%; color: #536078; font-weight: 550; padding-inline: 5px; gap: 8px; }
 nav button:hover, nav button[aria-current], .live { color: var(--accent); }
 nav button[aria-current]::after { content: ''; position: absolute; inset: auto 4px -1px; height: 3px; border-radius: 3px; background: currentColor; }
-.live { max-width: 480px; gap: 7px; font-size: 12px; }
+.dispatch-switch { flex: none; height:32px; margin-left:-14px; padding:0 12px; font-size:12px; border-radius:9px }
+.dispatch-switch.danger { color:#b82741; background:#fff3f5; border:1px solid #f6cbd3 }
+.dispatch-switch.danger:hover { color:white; background:#c73650 }
+.live { min-width:0; max-width: 400px; gap: 7px; font-size: 12px; }
 main { overflow: auto; }
 .inner { padding-bottom: 28px; }
 .window-scope { border-left: 3px solid var(--accent); background: #f3f5ff; padding: 8px 12px; }

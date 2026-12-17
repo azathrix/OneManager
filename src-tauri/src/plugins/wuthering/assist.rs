@@ -496,6 +496,7 @@ pub(super) enum Input {
     HoldLeft(Point, Duration),
     RotationHeavy(Point, Duration),
     HoldAbility(u16, Duration),
+    HeavySkill(u16, Duration),
     Key(u16),
     Move(Point),
 }
@@ -509,6 +510,7 @@ impl Input {
             }
             Self::Key(key) => io.key(key),
             Self::HoldAbility(key, duration) => io.hold_ability(key, duration, combat::watch_hold),
+            Self::HeavySkill(key, duration) => io.heavy_skill(key, duration, combat::watch_hold),
             Self::Move(point) => io.move_to(point),
         }
     }
@@ -534,6 +536,13 @@ impl Input {
             return Err("战斗观察时限已到。".into());
         }
         match self {
+            Self::HeavySkill(_, duration) if remaining.is_some_and(|left| left < duration) => {
+                Err("剩余时间不足以完成组合重击。".into())
+            }
+            Self::HeavySkill(key, duration) => io.heavy_skill(key, duration, |lines| {
+                combat::watch_hold(lines)?;
+                observe(lines)
+            }),
             Self::HoldAbility(_, duration) if remaining.is_some_and(|left| left < duration) => {
                 Err("战斗观察时限不足以完成技能长按。".into())
             }
@@ -788,7 +797,7 @@ fn name_in(list: &str, item: &str) -> bool {
             .any(|name| without_space(name) == item)
 }
 
-fn is_f_key(line: &Line) -> bool {
+pub(super) fn is_f_key(line: &Line) -> bool {
     (0.49..0.79).contains(&(line.x - line.width / 2.0))
         && (0.30..0.74).contains(&line.y)
         && line.height < 0.075
@@ -1135,6 +1144,22 @@ mod tests {
         assert!(tick(&cd, &next, 12800).is_none());
         tick(&next, &next, 13000);
         assert!(io.messages.borrow().iter().any(|s| s.contains("尤诺·6链")));
+    }
+
+    #[test]
+    fn party_name_mismatch_stops_before_cast_and_menus_interrupt_holds() {
+        let io = Fake::default();
+        let settings = combat::Settings::new(true, true, true, true, "忌炎，尤诺·6链，莉莉", 0, 40)
+            .unwrap()
+            .with_profiles(true);
+        let mut state = combat::State::new(settings);
+        let mut live = combat::Frame::from(fight(1, "12000/12000"));
+        live.lines.push(line("散华", 0.84, 0.328));
+        assert!(
+            matches!(state.next_frame(&io,&live,&live,Duration::ZERO),Err(s) if s.contains("2 号位"))
+        );
+        assert!(combat::watch_hold(&[line("索拉指南", 0.1, 0.1)]).is_err());
+        assert!(combat::watch_hold(&[line("放下控物", 0.8, 0.6)]).is_err());
     }
 
     #[test]

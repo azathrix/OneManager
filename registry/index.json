@@ -11,10 +11,10 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.27",
-      "notes": "智能战斗可开启自动锁敌。连续确认敌人和未锁定标记后只尝试一次，战斗结束重置。默认保留手动锁敌。",
-      "sha256": "9f2e494cf8dca2f83bf701060b8940832ee6851a0e762e2f8f32b89ccf865da0",
-      "uiSha256": "f874e8ac4b144402ffc4412435049469619660b1a0aef6fde6be2641c2d82419",
+      "version": "0.3.28",
+      "notes": "智能轮换根据解放冷却复核补偿动画时间。守岸人延奏后支持空中闪避。手写轴增加等待声骸、解放冷却和重击期间施放解放。",
+      "sha256": "91fc75ebcc9f969ddfe738bd671b0c9795cfb4c6b5921265d0331d7379360c3b",
+      "uiSha256": "80919e2040bb0cabd32717f90590ab1611ec283b4146ca20760327bae775af4d",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

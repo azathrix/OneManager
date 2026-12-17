@@ -140,10 +140,6 @@ pub(super) fn qiuyuan(s: &mut Memory, f: &Facts) -> Action {
                 enter(s, f, 2);
                 return Heavy(800);
             }
-            1 if f.airborne && f.has_teammate("ShoreKeeper") && !recent(f, s.timers[0], 500) => {
-                s.timers[0] = f.now;
-                return Dodge;
-            }
             1 => {
                 if spent(s, f) >= 500 {
                     s.flags |= 2;

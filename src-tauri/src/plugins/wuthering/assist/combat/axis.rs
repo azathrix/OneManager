@@ -52,16 +52,24 @@ impl RotationStep {
                     Input::HoldAbility(if skill { 69 } else { 82 }, Duration::from_millis(self.ms))
                 });
             }
-            Action::HeavySkill => {
-                return Some(if sight.cooling_down(Move::Resonance) {
+            Action::HeavySkill | Action::HeavyUltimate => {
+                let (key, action) = if self.action == Action::HeavySkill {
+                    (69, Move::Resonance)
+                } else {
+                    (82, Move::Liberation)
+                };
+                return Some(if sight.cooling_down(action) {
                     Input::RotationHeavy((0.5, 0.5), Duration::from_millis(self.ms))
                 } else {
-                    Input::HeavySkill(69, Duration::from_millis(self.ms))
-                })
+                    Input::HeavySkill(key, Duration::from_millis(self.ms))
+                });
             }
-            Action::Wait | Action::WaitForte | Action::WaitConcerto | Action::WaitSkill => {
-                return None
-            }
+            Action::Wait
+            | Action::WaitForte
+            | Action::WaitConcerto
+            | Action::WaitSkill
+            | Action::WaitEcho
+            | Action::WaitUltimate => return None,
         };
         (!sight.cooling_down(action)).then(|| action.input(Duration::ZERO))
     }
@@ -84,6 +92,9 @@ enum Action {
     HoldSkill,
     HoldUltimate,
     HeavySkill,
+    HeavyUltimate,
+    WaitEcho,
+    WaitUltimate,
 }
 
 #[test]
@@ -107,6 +118,36 @@ fn conditions_hold_the_cursor_and_release_at_timeout_or_on_evidence() {
     }
     axis.run_step(step, 3, &sight, Duration::from_millis(1000));
     assert_eq!(axis.step, 1);
+    let combo = RotationStep {
+        action: Action::HeavyUltimate,
+        ..step
+    };
+    assert!(matches!(
+        combo.input(&sight),
+        Some(Input::HeavySkill(82, _))
+    ));
+    let cooldown = [super::Line {
+        text: "12.0".into(),
+        x: 0.94,
+        y: 0.90,
+        width: 0.03,
+        height: 0.03,
+    }];
+    sight.current = &cooldown;
+    let wait = RotationStep {
+        action: Action::WaitUltimate,
+        ..step
+    };
+    assert!(matches!(
+        combo.input(&sight),
+        Some(Input::RotationHeavy(..))
+    ));
+    let mut second = Cursor::default();
+    second.run_step(wait, 3, &sight, Duration::from_millis(1001));
+    assert_eq!(second.step, 0);
+    sight.current = &[];
+    second.run_step(wait, 3, &sight, Duration::from_millis(1010));
+    assert_eq!(second.step, 1);
     sight.forte = true;
     axis.run_step(step, 3, &sight, Duration::from_millis(1010));
     assert_eq!(axis.step, 2);
@@ -154,6 +195,8 @@ impl Cursor {
             Action::WaitForte => Some(sight.forte),
             Action::WaitConcerto => Some(sight.concerto.is_some()),
             Action::WaitSkill => Some(!sight.cooling_down(Move::Resonance)),
+            Action::WaitEcho => Some(!sight.cooling_down(Move::Echo)),
+            Action::WaitUltimate => Some(!sight.cooling_down(Move::Liberation)),
             _ => None,
         };
         if let Some(ready) = condition {

@@ -94,6 +94,59 @@ fn sanhua_channels_during_ultimate_without_repeating_heavy() {
 }
 
 #[test]
+fn shorekeeper_dodge_requires_full_outro_and_distinct_air_events() {
+    let cfg = Settings::new(true, true, true, true, "守岸人，珂莱塔，仇远", 0, 40)
+        .unwrap()
+        .with_profiles(true);
+    let mut run = Engine::default();
+    let t = Duration::from_secs;
+    run.enter(1, &cfg.profiles, t(0));
+    run.enter(2, &cfg.profiles, t(1));
+    assert!(!run.shore_dodge("Carlotta", true, t(2)));
+    run.enter(1, &cfg.profiles, t(3));
+    run.outgoing = true;
+    run.enter(3, &cfg.profiles, t(4));
+    assert!(!run.shore_dodge("Lily", true, t(5)));
+    for n in 0..5 {
+        assert!(run.shore_dodge("Qiuyuan", true, t(n + 6)));
+        assert!(!run.shore_dodge("Qiuyuan", true, t(n + 6)));
+        assert!(!run.shore_dodge("Qiuyuan", false, t(n + 6)));
+    }
+    assert!(!run.shore_dodge("Qiuyuan", true, t(12)));
+    run.shore_uses = 1;
+    assert!(!run.shore_dodge("Qiuyuan", true, t(34)));
+}
+
+#[test]
+fn animation_only_extends_active_buffs_on_verified_liberation() {
+    let mut run = Engine::default();
+    let ms = Duration::from_millis;
+    run.buff_until = [ms(500), ms(10000), ms(0)];
+    let cd = [super::super::Line {
+        text: "14.0".into(),
+        x: 0.94,
+        y: 0.90,
+        width: 0.03,
+        height: 0.03,
+    }];
+    let sight = Sight {
+        previous: &cd,
+        current: &cd,
+        concerto: None,
+        ring: None,
+        forte: false,
+    };
+    run.animation(false, ms(1000), &sight);
+    run.animation(true, ms(2000), &sight);
+    assert_eq!(run.buff_until[1], ms(10000));
+    run.pending[2] = Some(2100);
+    run.animation(false, ms(2300), &sight);
+    run.animation(true, ms(4000), &sight);
+    run.animation(true, ms(4100), &sight);
+    assert_eq!(run.buff_until, [ms(500), ms(11600), ms(0)]);
+}
+
+#[test]
 fn intro_prioritizes_missing_buffs_and_avoids_support_loops() {
     let cfg = Settings::new(true, true, true, true, "今汐，锁冥，千咲", 0, 40)
         .unwrap()
@@ -118,6 +171,88 @@ fn intro_prioritizes_missing_buffs_and_avoids_support_loops() {
     engine.enter(3, &cfg.profiles, t(25));
     assert_eq!(engine.next_slot(&cfg, 3, t(26)), 1);
     assert_eq!(engine.buff_until[1], t(12));
+}
+
+#[test]
+fn full_rosters_confirm_casts_and_handoff_in_all_three_slots() {
+    let variants = [
+        "漂泊者·衍射",
+        "漂泊者·湮灭",
+        "漂泊者·气动",
+        "漂泊者·导电",
+        "千咲·主输出",
+        "锁冥·主输出",
+        "洛可可·6链",
+        "尤诺·6链",
+    ];
+    for name in CATALOG.iter().map(|p| p.name).chain(variants) {
+        let peers: Vec<_> = ["守岸人", "忌炎", "散华"]
+            .into_iter()
+            .filter(|&n| n != name)
+            .take(2)
+            .collect();
+        for slot in 1u8..=3 {
+            let mut team = [name, peers[0], peers[1]];
+            team.rotate_right(usize::from(slot - 1));
+            let settings = Settings::new(true, true, true, true, &team.join("，"), 0, 40)
+                .unwrap()
+                .with_profiles(true)
+                .with_heavy_attack(600)
+                .unwrap();
+            let mut engine = Engine::default();
+            engine.enter(slot, &settings.profiles, Duration::ZERO);
+            let mut cd = Vec::new();
+            let mut handoff = false;
+            for frame in 0..=151 {
+                let t = Duration::from_millis(frame * 200);
+                let sight = Sight {
+                    previous: &cd,
+                    current: &cd,
+                    ring: None,
+                    concerto: None,
+                    forte: frame > 3,
+                };
+                let decision = engine.step(&settings, &sight, t, false).unwrap();
+                match decision {
+                    Decision::Leave => {
+                        let next = engine.next_slot(&settings, slot, t);
+                        assert_ne!(slot, next);
+                        engine.enter(next, &settings.profiles, t);
+                        assert_eq!(
+                            engine.previous,
+                            settings.profiles[usize::from(slot - 1)].unwrap().entry.id
+                        );
+                        assert_eq!(engine.pending, [None; 3]);
+                        handoff = true;
+                        break;
+                    }
+                    Decision::Send(
+                        Input::Key(k) | Input::HoldAbility(k, _) | Input::HeavySkill(k, _),
+                    ) if matches!(k, 69 | 81 | 82) => {
+                        let x = match k {
+                            69 => 0.84,
+                            81 => 0.9,
+                            _ => 0.94,
+                        };
+                        if !cd.iter().any(|l| l.x == x) {
+                            cd.push(super::super::Line {
+                                text: "9.0".into(),
+                                x,
+                                y: 0.90,
+                                width: 0.03,
+                                height: 0.03,
+                            })
+                        }
+                    }
+                    Decision::Send(Input::HoldLeft(_, t)) => {
+                        assert!(t <= Duration::from_millis(600))
+                    }
+                    _ => {}
+                }
+            }
+            assert!(handoff, "{name} {slot}");
+        }
+    }
 }
 
 #[test]

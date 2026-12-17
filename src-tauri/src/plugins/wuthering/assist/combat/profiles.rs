@@ -174,6 +174,10 @@ pub(super) struct Engine {
     buff_until: [Duration; 3],
     last_entry: [Option<Duration>; 3],
     support_chain: bool,
+    shore_until: Duration,
+    shore_uses: u8,
+    air_dodged: bool,
+    freeze_start: Option<Duration>,
     entered: u64,
     ready: u64,
     pending: [Option<u64>; 3],
@@ -187,6 +191,60 @@ pub(super) enum Decision {
 }
 
 impl Engine {
+    // Only count a HUD interruption bracketed by an issued R and a confirmed cooldown.
+    pub(super) fn animation(&mut self, visible: bool, elapsed: Duration, sight: &Sight<'_>) {
+        if self.pending[2].is_none() {
+            self.freeze_start = None;
+            return;
+        }
+        if !visible {
+            self.freeze_start.get_or_insert(elapsed);
+            return;
+        }
+        let Some(start) = self.freeze_start.take() else {
+            return;
+        };
+        let gap = elapsed.saturating_sub(start);
+        if gap > Duration::from_secs(6)
+            || !Move::Liberation.cooling_down(sight.previous)
+            || !Move::Liberation.cooling_down(sight.current)
+        {
+            return;
+        }
+        let pause = gap.saturating_sub(Duration::from_millis(100));
+        for until in self.buff_until.iter_mut().chain([&mut self.shore_until]) {
+            if *until > start {
+                *until += pause;
+            }
+        }
+    }
+
+    fn shore_dodge(&mut self, id: &str, airborne: bool, now: Duration) -> bool {
+        if !airborne {
+            self.air_dodged = false;
+            return false;
+        }
+        if self.air_dodged
+            || self.shore_uses == 0
+            || now >= self.shore_until
+            || !matches!(
+                id,
+                "Augusta"
+                    | "Xigelika"
+                    | "Carlotta"
+                    | "Qiuyuan"
+                    | "Phrolova"
+                    | "Phoebe"
+                    | "Galbrena"
+            )
+        {
+            return false;
+        }
+        self.air_dodged = true;
+        self.shore_uses -= 1;
+        true
+    }
+
     pub(super) fn can_enter(
         &self,
         settings: &Settings,
@@ -282,6 +340,10 @@ impl Engine {
             if self.outgoing {
                 if let Some(profile) = roster[old] {
                     self.buff_until[old] = now + Duration::from_secs(profile.buff_seconds());
+                    if profile.entry.id == "ShoreKeeper" {
+                        self.shore_uses = 5;
+                        self.shore_until = now + Duration::from_secs(30);
+                    }
                 }
             }
         }
@@ -291,6 +353,8 @@ impl Engine {
         self.slot = next + 1;
         self.entered = now.as_millis() as u64;
         self.ready = self.entered;
+        self.freeze_start = None;
+        self.air_dodged = false;
         self.pending = [None; 3];
         self.confirmed = None;
         let old = &mut self.slots[next];
@@ -397,6 +461,13 @@ impl Engine {
         // Bound a single visit even if a unique character signal never appears.
         if facts.elapsed >= 30000 || (healing && facts.elapsed >= 6500) {
             return Ok(Decision::Leave);
+        }
+        if !healing
+            && facts.cast.is_none()
+            && self.shore_dodge(profile.entry.id, facts.airborne, elapsed)
+        {
+            self.ready = now + 350;
+            return Ok(Decision::Send(Input::Key(0xA0)));
         }
         let action = decide(profile.entry, &mut self.slots[index], &facts)
             .ok_or_else(|| format!("没有找到{}的战斗策略", profile.name))?;

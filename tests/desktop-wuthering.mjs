@@ -94,6 +94,10 @@ export function registerWutheringDesktopTests({
     await id('rotation-ms').first().fill('790')
     await id('rotation-add').click()
     await expect(id('rotation-step')).toHaveCount(6)
+    for (const action of ['waitecho','waitultimate','heavyultimate']) {
+      await id('rotation-action').last().selectOption(action)
+      await expect(id('rotation-action').last()).toHaveValue(action)
+    }
     await save()
     await capture('combat')
     await tab('teams')
@@ -215,6 +219,7 @@ export function registerWutheringDesktopTests({
     await id('strategy-select').first().click()
     await expect(id('strategy-autoTarget')).toBeChecked()
     await id('strategy-select').nth(1).click()
+    await expect(id('rotation-action').last()).toHaveValue('heavyultimate')
     await id('rotation-ms').first().fill('910')
     await save()
     await first.stop()

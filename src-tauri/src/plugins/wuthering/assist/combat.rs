@@ -682,6 +682,7 @@ impl State {
             return Ok(None);
         }
         self.party.check_timeout(elapsed)?;
+        self.engine.animation(confirmed, elapsed, &sight);
         if !confirmed {
             self.observe_end(previous, current, elapsed)?;
             return Ok(None);

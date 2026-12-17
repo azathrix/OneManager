@@ -103,7 +103,8 @@ function validParams(row: TaskRow, plugin: Plugin): boolean {
         Object.entries(schema).every(([key, initial]) => {
           if (key === 'combat' || key === 'firstCombat' || key === 'secondCombat') return validCombat(params[key], initial)
           if (key === 'rotation') return params.rotation === undefined || validRotation(params.rotation)
-          if (['cardStartHour','cardEndHour','previewOnly','targetCharacter','selectTarget','dailyLimit','reserveWaveplates','dungeonName'].includes(key) && params[key] === undefined) return true
+          if (['cardStartHour','cardEndHour','previewOnly','targetCharacter','selectTarget','dailyLimit','reserveWaveplates','useAvailable','doubleReward','byOutput','allNests','dungeonName'].includes(key) && params[key] === undefined) return true
+          if (key === 'nestNames' && params.allNests) return typeof params.nestNames === 'string'
           if (key !== 'accounts') return validField(key, params[key], initial)
           const cards = params.accounts as AccountCard[]
           return Array.isArray(cards) && !cardIssue(cards, params) && cards.every(card =>
@@ -443,7 +444,7 @@ function patchTask(options: Record<string, unknown>) {
               </select>
             </label>
             <template v-for="(initial, key) in selectedType.defaults" :key="key">
-              <template v-if="!showParam(selectedType, key) || (selected.params.previewOnly && !['previewOnly','targetCharacter','category'].includes(key)) || (key === 'guideIndex' && selected.params.dungeonName) || (key === 'approachTarget' && embedded) || (key === 'guideIndex' && selected.taskId === 'farm-echo' && selected.params.approachTarget)" />
+              <template v-if="!showParam(selectedType, key) || (key === 'nestNames' && selected.params.allNests) || (selected.params.previewOnly && !['previewOnly','targetCharacter','category'].includes(key)) || (key === 'guideIndex' && selected.params.dungeonName) || (key === 'approachTarget' && embedded) || (key === 'guideIndex' && selected.taskId === 'farm-echo' && selected.params.approachTarget)" />
               <fieldset v-else-if="key === 'effectiveStats'" class="stats">
                 <legend>有效词条</legend>
                 <label v-for="stat in stats" :key="stat" class="check-control">

@@ -155,7 +155,8 @@ fn connect(
     let session = current_session()?;
     let restore = std::cell::Cell::new(None);
     let probe = || observe(&installation, session, &restore);
-    wait_ready(
+    let spawned = std::cell::Cell::new(None);
+    let (mut window, starting) = wait_ready(
         StartRequest {
             active: &mut active,
             target: StartTarget {
@@ -176,13 +177,37 @@ fn connect(
             progress(&format!("正在从已核验的安装目录启动{name}…"));
             check()?;
             restore.set(Focus::current());
-            spawn_client(installation.executable(), arg)?;
+            spawned.set(Some(spawn_client(installation.executable(), arg)?));
             Ok(Start::Launched)
         },
         &check,
         wait,
         &progress,
-    )
+    )?;
+    if let Some((pid, _handle)) = spawned.take() {
+        // Retain the launcher handle until the direct child relationship is checked.
+        window.started_here = window.pid == pid || direct_child(window.pid, pid);
+    }
+    Ok((window, starting))
+}
+
+fn direct_child(child: u32, parent: u32) -> bool {
+    let Ok(raw) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let _owned = unsafe { OwnedHandle::from_raw_handle(raw.0) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut status = unsafe { Process32FirstW(raw, &mut entry) };
+    while status.is_ok() {
+        if entry.th32ProcessID == child {
+            return entry.th32ParentProcessID == parent;
+        }
+        status = unsafe { Process32NextW(raw, &mut entry) };
+    }
+    false
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -221,7 +246,7 @@ impl Focus {
     }
 }
 
-fn spawn_client(exe: &Path, argument: Option<&'static str>) -> Result<(), String> {
+fn spawn_client(exe: &Path, argument: Option<&'static str>) -> Result<(u32, OwnedHandle), String> {
     let application = wide_nul(exe.as_os_str());
     let directory = wide_nul(exe.parent().ok_or("客户端缺少安装目录。")?.as_os_str());
     // Use an explicit executable and only the built-in resource quality flag. No shell.
@@ -254,10 +279,10 @@ fn spawn_client(exe: &Path, argument: Option<&'static str>) -> Result<(), String
             &mut info,
         )
         .map_err(|err| launch_error(io::Error::from_raw_os_error(err.code().0 & 0xffff)))?;
-        let _process = OwnedHandle::from_raw_handle(info.hProcess.0);
+        let process = OwnedHandle::from_raw_handle(info.hProcess.0);
         let _thread = OwnedHandle::from_raw_handle(info.hThread.0);
+        Ok((info.dwProcessId, process))
     }
-    Ok(())
 }
 
 enum Observation<T> {

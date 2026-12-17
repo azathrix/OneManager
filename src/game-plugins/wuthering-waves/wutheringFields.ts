@@ -57,13 +57,17 @@ export const fields: Record<string, Field> = {
   autoPickup: { label: '自动拾取' },
   autoCombat: { label: '自动战斗' },
   resetMouse: { label: '鼠标复位' },
-  dungeonName: { label: '副本名称', hint: '填写指南中的完整名称。留空按序号选择' },
+  byOutput: { label: '按指南标注的套装、区域、材料或产出查找' },
+  dungeonName: { label: '副本或产出名称', hint: '默认匹配完整副本名。选择按产出查找后填写同一行标注的名称，须唯一匹配' },
+  allNests: { label: '扫描全部残象聚落和梦魇祓除，只挑战进度为零的巢穴' },
   cardStartHour: {label:'月卡领取开始时间（时）',min:0,max:23},
   cardEndHour: {label:'结束时间（时）',min:0,max:23,hint:'按本地时间，可跨午夜。起止相同表示全天，结束整点不领取'},
   previewOnly: { label: '仅查看培养缺口', hint: '读取指南并写入运行报告，不进入挑战' },
   dailyLimit: { label:'每日共用培养上限', min:0, max:240, hint:'0 不参与。勾选该预算的培养任务共用消耗记录，本地 04:00 刷新' },
   selectTarget: { label: '允许在指南切换培养角色' },
   targetCharacter: { label: '培养共鸣者', hint: '留空跟随指南。默认核对当前角色，可单独允许切换' },
+  doubleReward: { label: '余额和上限允许时双倍领取，按日常补足时仍用单倍' },
+  useAvailable: { label: '按可用波片刷取，扣除保留量后仍受次数与波片上限限制' },
   reserveWaveplates: { label: '保留波片', min: 0, max: 240, hint: '0 表示不预留。启用后余额无法核实时停止领取' },
   guideIndex: { label: '指南列表序号', min: 1, max: 30, hint: '当前可见第一项为 1，超出可见范围再向下翻页' },
   runs: { label: '挑战次数上限', min: 1, max: 20 },
@@ -147,7 +151,9 @@ export function optionIssue(id: string, params: Record<string, unknown>) {
       return '接近目标需要选择下方支持的路线，首领等级设为 0。'
     }
   }
-  if (id === 'nightmare-nest') {
+  if (params.byOutput && !String(params.dungeonName || '').trim()) return '请填写产出名称。'
+  if (id === 'nightmare-nest' && params.allNests && params.approachTarget) return '全部巢穴不支持指定路线，请关闭自动接近。'
+  if (id === 'nightmare-nest' && !params.allNests) {
     const names = String(params.nestNames).split(/[,，]/).map(s => s.trim())
     if (names.some(n => !n || Array.from(n).length > 40) || new Set(names).size !== names.length || names.length > 10) return '请填写 1–10 个不重复的巢穴名称。'
   }

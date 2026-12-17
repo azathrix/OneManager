@@ -23,6 +23,16 @@ export const functionalPresets: GoalPreset[] = [
     review: '仅在日常未达标时刷 1 次贝币，最多消耗 40 波片',
   },
   {
+    id: 'available-tacet', name: '剩余波片刷无音区', tasks: ['tacet'],
+    options: { tacet: { useAvailable: true, runs: 4, waveplateLimit: 240 } },
+    review: '按当前可用波片刷取，最多 4 次、240 波片。可在保存前设置保留量',
+  },
+  {
+    id: 'daily-dynamic', name: '动态补日常', tasks: ['simulation', 'claim-daily'],
+    options: { simulation: { untilDaily: true, runs: 5, waveplateLimit: 200 } },
+    review: '逐轮核对活跃度和今日波片进度，达标即停。最多刷 5 次贝币，消耗不超过 200 波片',
+  },
+  {
     id: 'cultivation-check', name: '查看培养缺口', tasks: ['cultivation'],
     options: { cultivation: { previewOnly: true, category: '聚落 → 突破 → 技能 → 无音区' } },
   },

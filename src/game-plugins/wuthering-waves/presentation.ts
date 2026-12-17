@@ -4,6 +4,8 @@ import { rotationActions, type RotationStep } from './combatLibrary'
 
 function parameters(config: Record<string, unknown>, plugin: Plugin) {
   return Object.entries(config).flatMap(([key, value]) => {
+    if (key === 'executionScope') return []
+    if (key === 'deduplicateExtras' || key === 'closeAfterRun') return value ? [{ key, label: '同轮调度', value: key === 'closeAfterRun' ? '结束后请求退出本轮启动的鸣潮' : '相同日常与追加任务去重' }] : []
     if (config.previewOnly && !['category','targetCharacter','previewOnly'].includes(key)) return []
     if (key === 'guideIndex' && config.dungeonName) return []
     if (['flowVersion', 'teamBindings', 'sampleIntervalMs'].includes(key) || (key === 'autoNavigate' && value === true)) return []

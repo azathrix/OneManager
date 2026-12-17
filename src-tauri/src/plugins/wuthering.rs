@@ -40,7 +40,19 @@ pub(super) const PLUGIN: Plugin = Plugin {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExecutionScope {
+    run_id: String,
+    last: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Settings {
+    execution_scope: Option<ExecutionScope>,
+    #[serde(default)]
+    close_after_run: bool,
+    #[serde(default)]
+    deduplicate_extras: bool,
     game_path: String,
     tasks: Vec<Step>,
     flow_version: Option<u8>,
@@ -52,6 +64,9 @@ struct Settings {
 }
 
 struct Table {
+    scope: Option<ExecutionScope>,
+    close: bool,
+    once: std::collections::HashMap<String, String>,
     path: String,
     checks: Vec<(String, Check)>,
     automatic_handoff: bool,
@@ -301,7 +316,30 @@ fn parse(value: &Value) -> Result<Table, String> {
     if checks.is_empty() {
         return Err("请至少启用一项任务。".into());
     }
+    let once = settings
+        .tasks
+        .iter()
+        .filter(|step| {
+            settings.deduplicate_extras
+                && step.enabled
+                && matches!(
+                    step.task_id.as_str(),
+                    "claim-daily"
+                        | "claim-monthly-card"
+                        | "claim-all-mail"
+                        | "claim-battle-pass"
+                        | "weekly-garden"
+                        | "nightmare-nest"
+                        | "farm-echo"
+                        | "merge-discarded-echoes"
+                )
+        })
+        .map(|s| (s.id.clone(), format!("{}:{}", s.task_id, s.params)))
+        .collect();
     Ok(Table {
+        scope: settings.execution_scope,
+        close: settings.close_after_run,
+        once,
         keys: control::Keys::parse(settings.hotkeys.as_deref())?,
         path: settings.game_path,
         checks,
@@ -613,6 +651,15 @@ fn world(lines: &[Line]) -> bool {
         })
 }
 
+struct Round {
+    id: String,
+    window: crate::game_window::GameWindow,
+    close: bool,
+    done: std::collections::HashSet<String>,
+}
+
+static ROUND: std::sync::Mutex<Option<Round>> = std::sync::Mutex::new(None);
+
 fn run(
     value: &Value,
     cancel: Arc<AtomicBool>,
@@ -625,7 +672,12 @@ fn run(
     };
     let mut retryable = false;
     let mut execute = || -> Result<String, String> {
+        // Consume the handoff before validation and connection, so any failure invalidates it.
+        let handoff = ROUND.lock().map_err(|_| "轮次记录异常")?.take();
         let Table {
+            scope,
+            close,
+            once,
             path,
             checks,
             automatic_handoff,
@@ -640,6 +692,13 @@ fn run(
             |ms| job.wait(ms),
             |note| job.progress(note),
         )?;
+        let previous = handoff.filter(|r| {
+            scope.as_ref().is_some_and(|s| s.run_id == r.id) && r.window.same_client(&w)
+        });
+        let owned = w.started_here || previous.as_ref().is_some_and(|r| r.window.started_here);
+        let close = close || previous.as_ref().is_some_and(|r| r.close);
+        let mut done = previous.map(|r| r.done).unwrap_or_default();
+        let mut completed = Vec::new();
         let io = control::Bound {
             session: Session(&job, &w),
             keys,
@@ -668,7 +727,12 @@ fn run(
                         require_daily_page: false
                     }
                 );
-            let (mut status, mut text) = if automatic_handoff {
+            let (mut status, mut text) = if once.get(id).is_some_and(|key| done.contains(key)) {
+                (
+                    StepStatus::Skipped,
+                    "本轮其他任务表已完成同一目标与配置。".into(),
+                )
+            } else if automatic_handoff {
                 flows::execute_step(&io, check, checks.get(index + 1).map(|(_, check)| check))
             } else {
                 execute_step(&io, check)
@@ -677,6 +741,11 @@ fn run(
                 let access = input_access(w.check_input_access())
                     .unwrap_or_else(|reason| format!("受限，{reason}"));
                 text.push_str(&format!(" · 操作权限：{access}"));
+            }
+            if status == StepStatus::Success {
+                if let Some(key) = once.get(id) {
+                    completed.push(key.clone());
+                }
             }
             let failed = !matches!(status, StepStatus::Success | StepStatus::Skipped);
             if failed && status != StepStatus::Unknown && job.check().is_err() {
@@ -687,6 +756,32 @@ fn run(
             if failed {
                 return Err(results.join("\n"));
             }
+        }
+        job.check()?;
+        match scope {
+            Some(s) if !s.last => {
+                done.extend(completed);
+                let mut window = w;
+                window.started_here = owned;
+                *ROUND.lock().map_err(|_| "轮次记录异常")? = Some(Round {
+                    id: s.run_id,
+                    window,
+                    close,
+                    done,
+                });
+            }
+            Some(_) if close && owned => {
+                job.check()?;
+                results.push(match w.request_close() {
+                    Ok(()) => "已向本轮启动的鸣潮发送退出请求。".into(),
+                    Err(reason) => format!("已保留客户端，{reason}"),
+                });
+            }
+            Some(_) if close => results.push("未确认客户端由本轮启动，已保留窗口。".into()),
+            None if close || !once.is_empty() => {
+                results.push("当前管理器未提供轮次信息，已跳过去重和退出。".into())
+            }
+            _ => {}
         }
         Ok(results.join("\n"))
     };
@@ -745,6 +840,35 @@ mod tests {
         config["tasks"][1]["enabled"] = json!(true);
         config["tasks"][0]["params"]["requireDailyPage"] = json!("invalid");
         assert!(parse(&config).is_err());
+    }
+
+    #[test]
+    fn run_options_only_apply_to_explicitly_selected_goals() {
+        let manifest: Value = serde_json::from_str(PLUGIN.manifest).unwrap();
+        let tasks: Vec<_> = ["claim-daily", "tacet", "claim-daily"]
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let t = manifest["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|t| t["id"] == *id)
+                    .unwrap();
+                json!({"id":index.to_string(),"taskId":id,"params":t["defaults"]})
+            })
+            .collect();
+        let mut cfg = json!({"tasks":tasks,"gamePath":"","flowVersion":1,"executionScope":null});
+        let original = parse(&cfg).unwrap();
+        assert!(original.once.is_empty() && !original.close && original.scope.is_none());
+        cfg["deduplicateExtras"] = json!(true);
+        cfg["closeAfterRun"] = json!(true);
+        cfg["executionScope"] = json!({"runId":"a","last":false});
+        let t = parse(&cfg).unwrap();
+        assert!(t.close && !t.scope.unwrap().last);
+        assert_eq!(t.once.len(), 2);
+        assert_eq!(t.once["0"], t.once["2"]);
+        assert!(!t.once.contains_key("1"));
     }
 
     #[test]

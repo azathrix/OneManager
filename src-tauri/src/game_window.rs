@@ -408,6 +408,7 @@ impl WindowScan<'_> {
             return None;
         }
         let window = GameWindow {
+            started_here: false,
             hwnd: hwnd.0 as isize,
             pid,
             thread,
@@ -456,6 +457,7 @@ fn is_top_level(hwnd: HWND) -> bool {
 }
 
 pub struct GameWindow {
+    pub(crate) started_here: bool,
     hwnd: isize,
     pid: u32,
     thread: u32,
@@ -463,6 +465,27 @@ pub struct GameWindow {
 }
 
 impl GameWindow {
+    pub(crate) fn same_client(&self, other: &Self) -> bool {
+        self.pid == other.pid
+            && self.hwnd == other.hwnd
+            && self.check_owner().is_ok()
+            && other.check_owner().is_ok()
+    }
+
+    pub(crate) fn request_close(&self) -> Result<(), String> {
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        self.check()?;
+        unsafe {
+            PostMessageW(
+                Some(self.window_handle()),
+                WM_CLOSE,
+                Default::default(),
+                Default::default(),
+            )
+        }
+        .map_err(|_| "系统未接受退出请求。".to_owned())
+    }
+
     pub fn hwnd(&self) -> isize {
         self.hwnd
     }

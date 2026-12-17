@@ -3,18 +3,18 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.3.24",
-    "notes": "优化顶栏全部停止与恢复调度入口，缩小窗口后保留停止按钮。暂停状态重启后保留。",
-    "sha256": "9bba21fb75cb6f00e70376561bd2055085a461899f6012027d96f14e2979acdc"
+    "version": "0.3.41",
+    "notes": "为插件提供同轮任务表衔接信息，支持鸣潮按轮去重与结束时退出本轮启动的客户端。",
+    "sha256": "bbf82510710a4ed585a78fc5a42e501a0a2d8c22c066a20edf53b6c54696f4eb"
   },
   "plugins": [
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.36",
-      "notes": "培养预览覆盖四个方向。支持明确授权切换指南角色、等级材料测算、共用库存分配和跨表每日培养预算。",
-      "sha256": "23a01be1642576d1d78c3a851ce464c75aa2e4b0e7cb68413ab0cad397bc54c3",
-      "uiSha256": "d73e9e74eac37ec0c3ff1f4d07472d94bdc77b1a88e38829ec978f666a7b318f",
+      "version": "0.3.41",
+      "notes": "支持指南按同排材料或套装查找副本，新增动态补日常、跨表去重与本轮结束退出选项。轮次功能需管理器 0.3.41。",
+      "sha256": "5a8391f50f149ffe6f7808902bae9d057bc058a1700c7b6c00c16a76db1e390c",
+      "uiSha256": "a4232d72f5165972f0f05c638ef26953dab4631b2e1c476e2246d22048bbedf4",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

@@ -26,6 +26,19 @@ impl LiveLaunch {
     pub(super) fn for_run(run: &Run) -> Result<Self> {
         let item_index = run.current_item_index()?;
         let mut item = run.group.items[item_index].clone();
+        // Opt-in runtime metadata is written on the worker copy only.
+        if item.config.is_object()
+            && run
+                .group
+                .items
+                .iter()
+                .any(|i| i.game_id == item.game_id && i.config.get("executionScope").is_some())
+        {
+            let last = !run.group.items[item_index + 1..]
+                .iter()
+                .any(|next| next.game_id == item.game_id);
+            item.config["executionScope"] = serde_json::json!({"runId":run.id,"last":last});
+        }
         if run.attempts.last().unwrap().number > 1 {
             item.launch_on_demand = false;
         }
@@ -52,6 +65,27 @@ fn retry_never_restarts_the_game_or_changes_the_confirmed_snapshot() {
     run.start_attempt(0, 2, 2).unwrap();
     assert!(!LiveLaunch::for_run(&run).unwrap().item.launch_on_demand);
     assert!(run.group.items[0].launch_on_demand);
+}
+
+#[test]
+fn runtime_scope_is_per_game_and_does_not_change_the_snapshot() {
+    let group:super::Group=serde_json::from_value(serde_json::json!({
+        "id":"daily","name":"daily","mode":"live","time":"06:00","enabled":false,"retries":0,
+        "items":[{"gameId":"a","config":{"executionScope":null}},{"gameId":"b","config":{"executionScope":null}},{"gameId":"a","config":{}}]
+    })).unwrap();
+    for index in 0..3 {
+        let mut run = Run::new(
+            group.clone(),
+            super::Trigger::Manual,
+            1,
+            "2031-01-01".into(),
+        );
+        run.start_attempt(index, 1, 1).unwrap();
+        let item = LiveLaunch::for_run(&run).unwrap().item;
+        assert_eq!(item.config["executionScope"]["last"], index != 0);
+        assert_eq!(item.config["executionScope"]["runId"], run.id);
+        assert!(run.group.items[index].config["executionScope"].is_null());
+    }
 }
 
 pub(super) struct LiveWorker {

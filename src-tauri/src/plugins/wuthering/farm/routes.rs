@@ -196,6 +196,7 @@ mod tests {
     fn task(target: &str) -> Farm {
         if target == NEST {
             Farm::NightmareNest {
+                all_nests: false,
                 nest_names: target.into(),
                 approach_target: true,
                 first_echo_only: true,
@@ -432,6 +433,7 @@ mod tests {
         io.twice(hud(NEST, "F：吸收"), false);
         io.twice(hud(NEST, "获得声骸"), false);
         let plan = Farm::NightmareNest {
+            all_nests: false,
             nest_names: format!("已清理聚落，{NEST}，下一处聚落"),
             approach_target: false,
             first_echo_only: true,

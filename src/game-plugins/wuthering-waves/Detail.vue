@@ -413,7 +413,7 @@ function formatGroups(groups: Group[]) {
 function requestSave() {
   if (!draft.value || !valid.value || workspaceDirty.value || busy.value || props.disabled) return
   const profile = cloneProfile(draft.value)
-  if (enhanced.value) profile.config = bindPlans(profile.config, savedWorkspace.value)
+  if (enhanced.value) profile.config = { ...bindPlans(profile.config, savedWorkspace.value), executionScope: null }
   profile.name = profile.name.trim()
   const groups = scheduledReferences.value
   if (!groups.length && !legacy.value) {
@@ -586,6 +586,12 @@ watch(() => dirty.value || pathDirty.value || workspaceDirty.value, value => pro
                   <button v-if="storedProfile" class="btn text-button delete-profile" type="button" data-testid="profile-delete"
                     :disabled="Boolean(references.length)" @click="requestDelete"><Trash2 :size="15"/>删除</button>
                 </div>
+                <details v-if="enhanced" class="daily-extras">
+                  <summary>同轮调度与结束动作</summary>
+                  <label><input v-model="draft.config.deduplicateExtras" type="checkbox" data-testid="once-per-run">跳过本轮已完成的相同日常、福利与追加任务</label>
+                  <small>参与去重的任务表都需勾选。仅匹配相同配置，材料刷取不受影响。</small>
+                  <label><input v-model="draft.config.closeAfterRun" type="checkbox" data-testid="close-after-run">最后一张鸣潮任务表成功后，请求退出本轮启动的客户端</label>
+                </details>
                 <small v-if="nameError" id="profile-name-error" class="failed">{{ nameError }}</small>
               </template>
 

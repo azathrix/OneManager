@@ -14,10 +14,10 @@ export function goalSummary(id: string, params: Record<string, unknown>) {
     case 'cultivation': {
       const target = params.dungeonName || [params.targetCharacter, params.material ?? params.category ?? ('目标 ' + params.guideIndex)].filter(Boolean).join(' · ')
       if (params.previewOnly) return target + ' · 仅查看缺口'
-      return [target, params.untilDaily ? '按需补足' : params.runs + ' 次', '上限 ' + params.waveplateLimit + ' 波片', params.reserveWaveplates ? '保留 ' + params.reserveWaveplates : ''].filter(Boolean).join(' · ')
+      return [target, params.untilDaily ? '按需补足' : params.runs + ' 次', params.useAvailable ? '按可用余额' : '', params.doubleReward && !params.untilDaily ? '允许双倍' : '', '上限 ' + params.waveplateLimit + ' 波片', params.reserveWaveplates ? '保留 ' + params.reserveWaveplates : ''].filter(Boolean).join(' · ')
     }
     case 'farm-echo': return params.boss + ' · ' + params.runs + ' 次'
-    case 'nightmare-nest': return String(params.nestNames || '')
+    case 'nightmare-nest': return params.allNests ? '全部未开始巢穴' : String(params.nestNames || '')
     case 'whimpering-wastes':
     case 'weekly-garden': return '最多 ' + params.maxMinutes + ' 分钟'
     case 'merge-discarded-echoes': return '最多 ' + params.maxBatches + ' 批'

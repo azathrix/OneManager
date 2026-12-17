@@ -181,10 +181,28 @@ export function registerWutheringDesktopTests({
     await expect(id('field-autoNavigate')).toHaveCount(0)
     expect(await id('task-row').evaluateAll(rows => rows.map(row => row.dataset.taskType))).toEqual(
       ['claim-daily', 'claim-all-mail', 'claim-battle-pass'])
+    await page.getByText('同轮调度与结束动作', {exact:true}).click()
+    await expect(id('close-after-run')).not.toBeChecked()
+    await expect(id('once-per-run')).not.toBeChecked()
+    await id('once-per-run').check()
+    await id('close-after-run').check()
     await saveTable(page, '日常与福利')
     const saved = await page.evaluate(async () => (await window.__TAURI_INTERNALS__.invoke('snapshot')).profiles.find(p => p.name === '日常与福利'))
+    expect(saved.config).toMatchObject({executionScope:null,closeAfterRun:true,deduplicateExtras:true})
     expect(saved.config.tasks[0].params).toMatchObject({sampleIntervalMs:850, autoNavigate:true})
     await capture('tasks')
+    for (const [preset,task,runs,cost] of [['daily-dynamic','simulation',5,200],['available-tacet','tacet',4,240]]) {
+      await id('profile-presets').click()
+      await id('preset-' + preset).click()
+      await expect(id('preset-copy')).toBeDisabled()
+      await id('preset-review').check()
+      await id('preset-copy').click()
+      await expect(id('task-row').first()).toHaveAttribute('data-task-type',task)
+      await expect(id('field-runs')).toHaveValue(String(runs))
+      await expect(id('field-waveplateLimit')).toHaveValue(String(cost))
+      await expect(id(task==='tacet'?'field-useAvailable':'field-untilDaily')).toBeChecked()
+      await saveTable(page, task==='tacet'?'剩余波片刷无音区':'动态补日常')
+    }
     for (const [type, label, cost] of [['tacet','无音区日常',60],['forgery','凝素日常',40]]) {
       await id('profile-presets').click()
       await id('preset-daily-' + type).click()
@@ -194,7 +212,12 @@ export function registerWutheringDesktopTests({
       await id('preset-copy').click()
       expect(await id('task-row').evaluateAll(rows => rows.map(row => row.dataset.taskType))).toEqual([type,'claim-daily'])
       await expect(id('field-waveplateLimit')).toHaveValue(String(cost))
+      await expect(id('field-byOutput')).not.toBeChecked()
+      await expect(id('field-doubleReward')).not.toBeChecked()
+      await id('field-byOutput').check()
+      await expect(id('profile-save')).toBeDisabled()
       await id('field-dungeonName').fill('紫珊瑚无音区')
+      await id('field-byOutput').uncheck()
       await expect(id('field-guideIndex')).toHaveCount(0)
       await id('field-dungeonName').fill('')
       await id('field-reserveWaveplates').fill('60')
@@ -296,6 +319,12 @@ export function registerWutheringDesktopTests({
       'weekly-garden','whimpering-wastes','merge-discarded-echoes','enhance-echoes','reconstruct-echo-primary'])
     for (const type of types) {
       await addTask(page, type)
+      if (type === 'nightmare-nest') {
+        await id('field-allNests').check()
+        await expect(id('field-nestNames')).toHaveCount(0)
+        await expect(id('profile-save')).toBeEnabled()
+        await id('field-allNests').uncheck()
+      }
       if (captions[type]) {
         const [key, value] = captions[type]
         await id('field-' + key).fill(value)

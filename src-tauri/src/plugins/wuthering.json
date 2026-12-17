@@ -3,8 +3,8 @@
   "gameId": "wuthering-waves",
   "name": "鸣潮",
   "taskId": "daily-checks",
-  "version": "0.3.36",
-  "releaseNotes": "培养预览覆盖四个方向。支持明确授权切换指南角色、等级材料测算、共用库存分配和跨表每日培养预算。",
+  "version": "0.3.41",
+  "releaseNotes": "支持指南按同排材料或套装查找副本，新增动态补日常、跨表去重与本轮结束退出选项。轮次功能需管理器 0.3.41。",
   "description": "默认自动启动鸣潮，已打开时直接连接。请逐项核对会消耗游戏资源的设置。",
   "tasks": [
     {
@@ -96,21 +96,21 @@
       "name": "刷无音区",
       "category": "刷取与养成",
       "description": "获取声骸与养成资源，每次领取消耗 60 波片。",
-      "defaults": { "dungeonName": "", "guideIndex": 1, "runs": 1, "waveplateLimit": 60, "reserveWaveplates": 0, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
+      "defaults": { "byOutput": false, "dungeonName": "", "guideIndex": 1, "doubleReward": false, "useAvailable": false, "runs": 1, "waveplateLimit": 60, "reserveWaveplates": 0, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "forgery",
       "name": "刷凝素领域",
       "category": "刷取与养成",
       "description": "获取武器突破与技能升级材料，每次领取消耗 40 波片。",
-      "defaults": { "dungeonName": "", "guideIndex": 1, "runs": 1, "waveplateLimit": 40, "reserveWaveplates": 0, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
+      "defaults": { "byOutput": false, "dungeonName": "", "guideIndex": 1, "doubleReward": false, "useAvailable": false, "runs": 1, "waveplateLimit": 40, "reserveWaveplates": 0, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "simulation",
       "name": "刷模拟材料",
       "category": "刷取与养成",
       "description": "选择经验或贝币，每次领取消耗 40 波片。",
-      "defaults": { "material": "贝币", "runs": 1, "waveplateLimit": 40, "reserveWaveplates": 0, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
+      "defaults": { "material": "贝币", "doubleReward": false, "useAvailable": false, "runs": 1, "waveplateLimit": 40, "reserveWaveplates": 0, "untilDaily": false, "approachTarget": false, "combat": { "useResonanceSkill": true, "useLiberation": false, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "cultivation",
@@ -124,7 +124,7 @@
       "name": "刷梦魇巢穴",
       "category": "刷取与养成",
       "description": "收集指定巢穴的梦魇声骸。",
-      "defaults": { "nestNames": "", "approachTarget": false, "firstEchoOnly": true, "useLiberation": false, "combat": { "useResonanceSkill": true, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
+      "defaults": { "allNests": false, "nestNames": "", "approachTarget": false, "firstEchoOnly": true, "useLiberation": false, "combat": { "useResonanceSkill": true, "useEchoSkill": false, "rotateTeam": false, "teamCharacters": "", "healerSlot": 0, "healBelowPercent": 40, "heavyAttackMs": 0 } }
     },
     {
       "id": "farm-echo",

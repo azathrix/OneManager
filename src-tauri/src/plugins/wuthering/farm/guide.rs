@@ -4,6 +4,8 @@ use super::{
 };
 use std::collections::HashSet;
 
+pub(super) mod nests;
+
 const ROW_ACTIONS: &[&str] = &["前往", "传送", "挑战", "前往挑战", "直接挑战", "追踪"];
 const MAX_SCROLLS: usize = 30;
 
@@ -62,6 +64,7 @@ pub(super) fn tab(screen: &Pair, page: &str) -> Option<Point> {
 }
 
 pub(super) struct Row {
+    pub(super) outputs: Vec<String>,
     pub(super) name: String,
     pub(super) point: Point,
 }
@@ -97,7 +100,12 @@ pub(super) fn other_nest_tab(screen: &Pair) -> Option<(&'static str, Point)> {
     })
 }
 
-fn rows(lines: &[Line]) -> Option<Vec<Row>> {
+fn output(text: &str) -> Option<&str> {
+    let (kind, value) = text.split_once(['：', ':'])?;
+    (matches!(kind, "套装" | "材料" | "产出" | "区域") && !value.is_empty()).then_some(value)
+}
+
+fn rows(lines: &[Line], by_output: bool) -> Option<Vec<Row>> {
     let mut actions: Vec<_> = lines
         .iter()
         .filter(|l| {
@@ -108,9 +116,28 @@ fn rows(lines: &[Line]) -> Option<Vec<Row>> {
     if actions.is_empty() || actions.windows(2).any(|p| p[1].y - p[0].y < 0.045) {
         return None;
     }
+    let mut outputs = vec![Vec::new(); actions.len()];
+    for line in lines
+        .iter()
+        .filter(|l| by_output && (0.22..0.8).contains(&l.x))
+    {
+        let text = compact(line);
+        if let Some(value) = output(&text) {
+            let mut near = actions
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| (a.y - line.y).abs() < 0.047);
+            let (i, _) = near.next()?;
+            if near.next().is_some() {
+                return None;
+            }
+            outputs[i].push(value.to_owned());
+        }
+    }
     actions
         .into_iter()
-        .map(|action| {
+        .zip(outputs)
+        .map(|(action, mut outputs)| {
             let mut labels = lines.iter().filter_map(|l| {
                 if !(0.22..0.68).contains(&l.x) || (l.y - action.y).abs() >= 0.047 {
                     return None;
@@ -118,6 +145,7 @@ fn rows(lines: &[Line]) -> Option<Vec<Row>> {
                 let label = compact(l);
                 (label.chars().count() >= 2
                     && label.chars().any(|ch| ch.is_alphabetic())
+                    && output(&label).is_none()
                     && labeled_quantity(&label).is_none()
                     && !material_label(&label)
                     && weekly_label(&label).is_none()
@@ -129,7 +157,10 @@ fn rows(lines: &[Line]) -> Option<Vec<Row>> {
                 .then_some(label)
             });
             let name = labels.next()?;
+            outputs.sort_unstable();
+            outputs.dedup();
             labels.next().is_none().then_some(Row {
+                outputs,
                 name,
                 point: (action.x, action.y),
             })
@@ -137,11 +168,11 @@ fn rows(lines: &[Line]) -> Option<Vec<Row>> {
         .collect()
 }
 
-fn verified_rows(screen: &Pair, page: &str) -> Result<Vec<Row>, String> {
+fn verified_rows(screen: &Pair, page: &str, by_output: bool) -> Result<Vec<Row>, String> {
     if !screen.both(|lines| selected_page(lines, page)) {
         return Err(format!("翻动列表后无法确认仍在{page}页。"));
     }
-    let (Some(first), Some(last)) = (rows(&screen.0), rows(&screen.1)) else {
+    let (Some(first), Some(last)) = (rows(&screen.0, by_output), rows(&screen.1, by_output)) else {
         return Err("指南行名称或入口不可读，无法核对列表顺序。".into());
     };
     if !names_equal(&first, &last)
@@ -163,8 +194,8 @@ fn verified_rows(screen: &Pair, page: &str) -> Result<Vec<Row>, String> {
 
 fn names_equal(a: &[Row], b: &[Row]) -> bool {
     a.iter()
-        .map(|row| &row.name)
-        .eq(b.iter().map(|row| &row.name))
+        .map(|row| (&row.name, &row.outputs))
+        .eq(b.iter().map(|row| (&row.name, &row.outputs)))
 }
 
 fn overlap(a: &[Row], b: &[Row]) -> Option<usize> {
@@ -185,7 +216,8 @@ fn verified_name(screen: &Pair, page: &str, matches: &impl Fn(&str) -> bool) -> 
     }
     let locate = |lines: &[Line]| {
         let (x, y) = super::one(lines, |line| {
-            (0.22..0.8).contains(&line.x) && matches(&compact(line))
+            let text = compact(line);
+            (0.22..0.8).contains(&line.x) && output(&text).is_none() && matches(&text)
         })?;
         let name = lines
             .iter()
@@ -197,17 +229,26 @@ fn verified_name(screen: &Pair, page: &str, matches: &impl Fn(&str) -> bool) -> 
                 && (line.y - y).abs() < 0.06
                 && ROW_ACTIONS.contains(&compact(line).as_str())
         })?;
-        Some(Row { name, point })
+        Some(Row {
+            name,
+            point,
+            outputs: vec![],
+        })
     };
     let first = locate(&screen.0)?;
     let last = locate(&screen.1)?;
     (first.name == last.name && same(first.point, last.point)).then_some(last)
 }
 
-fn top(io: &impl Control, page: &str, mut rows: Vec<Row>) -> Result<(Pair, Vec<Row>), String> {
+fn top(
+    io: &impl Control,
+    page: &str,
+    mut rows: Vec<Row>,
+    by_output: bool,
+) -> Result<(Pair, Vec<Row>), String> {
     for _ in 0..MAX_SCROLLS {
         let screen = scroll(io, &rows, 1)?;
-        let next = verified_rows(&screen, page)?;
+        let next = verified_rows(&screen, page, by_output)?;
         if names_equal(&rows, &next) {
             return Ok((screen, next));
         }
@@ -247,6 +288,81 @@ pub(super) fn find_matching_row(
     find(io, screen, page, matches, None)
 }
 
+pub(super) fn find_output_row(
+    io: &impl Control,
+    screen: Pair,
+    page: &str,
+    wanted: &str,
+) -> Result<Search, String> {
+    let rows = verified_rows(&screen, page, true)?;
+    let (_, mut rows) = top(io, page, rows, true)?;
+    let mut seen: HashSet<_> = rows.iter().map(|row| row.name.clone()).collect();
+    let mut scanned: Vec<Row> = Vec::new();
+    for _ in 0..MAX_SCROLLS {
+        let screen = scroll(io, &rows, -1)?;
+        let next = verified_rows(&screen, page, true)?;
+        if names_equal(&rows, &next) {
+            let first = scanned.len();
+            scanned.extend(rows);
+            let mut candidates = scanned
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.outputs.iter().any(|value| value == wanted));
+            let Some((index, _)) = candidates.next() else {
+                return Ok(Search::Missing(screen));
+            };
+            if candidates.next().is_some() {
+                return Err("产出对应多个副本，请填写完整副本名。".into());
+            }
+            return relocate_output_row(io, page, &scanned, first, index);
+        }
+        let count = overlap(&rows, &next).ok_or("向下滚动后没有连续可核对的指南行。")?;
+        if next[count..]
+            .iter()
+            .any(|row| !seen.insert(row.name.clone()))
+        {
+            return Err("跨页发现名称重复或滚动方向异常。".into());
+        }
+        let new_rows = rows.len() - count;
+        scanned.extend(rows.into_iter().take(new_rows));
+        rows = next;
+    }
+    Err("在最大翻页次数内未确认指南列表末尾。".into())
+}
+
+fn relocate_output_row(
+    io: &impl Control,
+    page: &str,
+    scanned: &[Row],
+    mut first: usize,
+    index: usize,
+) -> Result<Search, String> {
+    let mut screen = Pair::read(io)?;
+    let mut rows = verified_rows(&screen, page, true)?;
+    for _ in 0..=MAX_SCROLLS {
+        let expected = scanned
+            .get(first..first + rows.len())
+            .filter(|expected| names_equal(expected, &rows))
+            .ok_or("重新定位时副本名称或产出发生变化。")?;
+        if let Some(offset) = index
+            .checked_sub(first)
+            .filter(|&offset| offset < expected.len())
+        {
+            return Ok(Search::Found(screen, rows.swap_remove(offset)));
+        }
+        screen = scroll(io, &rows, 1)?;
+        let next = verified_rows(&screen, page, true)?;
+        let count = overlap(&next, &rows).ok_or("重新定位时没有连续可核对的指南行。")?;
+        let moved = next.len() - count;
+        first = first
+            .checked_sub(moved)
+            .filter(|_| moved > 0)
+            .ok_or("重新定位时无法核对向上滚动。")?;
+        rows = next;
+    }
+    Err("在最大翻页次数内未重新定位所选产出。".into())
+}
+
 fn find(
     io: &impl Control,
     mut screen: Pair,
@@ -259,10 +375,10 @@ fn find(
             return Ok(Search::Found(screen, row));
         }
     }
-    let mut rows = verified_rows(&screen, page)?;
+    let mut rows = verified_rows(&screen, page, false)?;
     // A saved guide ordinal is relative to the visible list where the task starts.
     if ordinal.is_none() {
-        (screen, rows) = top(io, page, rows)?;
+        (screen, rows) = top(io, page, rows, false)?;
     }
     let mut seen: HashSet<_> = rows.iter().map(|row| row.name.clone()).collect();
     let mut first = 1;
@@ -293,7 +409,7 @@ fn find(
         }
 
         screen = scroll(io, &rows, -1)?;
-        let next = verified_rows(&screen, page)?;
+        let next = verified_rows(&screen, page, false)?;
         if names_equal(&rows, &next) {
             break;
         }
@@ -352,6 +468,100 @@ mod tests {
             frame.push(line("前往", 0.9, y));
         }
         frame
+    }
+
+    #[test]
+    fn named_search_keeps_the_full_name_when_another_row_labels_it_as_output() {
+        let io = Scrolling::default();
+        let mut frame = viewport(["凝夜白霜", "乙区", "丙区"]);
+        frame.push(line("套装：凝夜白霜", 0.4, 0.58));
+        io.0.twice(frame, false);
+        let screen = Pair::read(&io).unwrap();
+        let Search::Found(_, row) =
+            find_row(&io, screen, "无音区", Some("凝夜白霜"), None).unwrap()
+        else {
+            panic!("未找到完整副本名");
+        };
+        assert_eq!(row.point, (0.9, 0.3));
+        assert!(io.0.actions.borrow().is_empty());
+    }
+
+    #[test]
+    fn output_search_deduplicates_overlapping_rows_and_relocates_the_match() {
+        let io = Scrolling::default();
+        let mut top = viewport(["凝夜白霜", "乙区", "丙区"]);
+        top.extend([
+            line("套装：凝夜白霜", 0.4, 0.58),
+            line("产出:凝夜白霜", 0.4, 0.56),
+        ]);
+        let mut middle = viewport(["乙区", "丙区", "丁区"]);
+        middle.push(line("套装：凝夜白霜", 0.4, 0.32));
+        let bottom = viewport(["丙区", "丁区", "戊区"]);
+        for frame in [&top, &top, &middle, &bottom, &bottom, &bottom, &middle] {
+            io.0.twice(frame.clone(), false);
+        }
+        let screen = Pair::read(&io).unwrap();
+        let Search::Found(_, row) = find_output_row(&io, screen, "无音区", "凝夜白霜").unwrap()
+        else {
+            panic!("未找到唯一产出");
+        };
+        assert_eq!(row.name, "乙区");
+        assert_eq!(row.point, (0.9, 0.3));
+        assert_eq!(
+            *io.0.actions.borrow(),
+            [
+                "scroll 1",
+                "scroll -1",
+                "scroll -1",
+                "scroll -1",
+                "scroll 1"
+            ]
+        );
+    }
+
+    #[test]
+    fn output_search_rejects_matches_on_different_pages() {
+        let io = Scrolling::default();
+        let mut top = viewport(["甲区", "乙区", "丙区"]);
+        top.push(line("套装：凝夜白霜", 0.4, 0.32));
+        let mut bottom = viewport(["丙区", "丁区", "戊区"]);
+        bottom.push(line("产出:凝夜白霜", 0.4, 0.82));
+        for frame in [&bottom, &top, &top, &bottom, &bottom] {
+            io.0.twice(frame.clone(), false);
+        }
+        let screen = Pair::read(&io).unwrap();
+        let result = find_output_row(&io, screen, "无音区", "凝夜白霜");
+        assert!(matches!(result, Err(ref error) if error.contains("多个副本")));
+        assert_eq!(
+            *io.0.actions.borrow(),
+            ["scroll 1", "scroll 1", "scroll -1", "scroll -1"]
+        );
+    }
+
+    #[test]
+    fn output_search_rejects_a_label_that_changes_when_relocated() {
+        let io = Scrolling::default();
+        let mut top = viewport(["甲区", "乙区", "丙区"]);
+        top.push(line("套装：凝夜白霜", 0.4, 0.32));
+        let bottom = viewport(["乙区", "丙区", "丁区"]);
+        let changed = viewport(["甲区", "乙区", "丙区"]);
+        for frame in [&top, &top, &bottom, &bottom, &bottom, &changed] {
+            io.0.twice(frame.clone(), false);
+        }
+        let screen = Pair::read(&io).unwrap();
+        let result = find_output_row(&io, screen, "无音区", "凝夜白霜");
+        assert!(matches!(result, Err(ref error) if error.contains("产出发生变化")));
+    }
+
+    #[test]
+    fn output_search_requires_two_frames_to_agree_on_row_labels() {
+        let io = Scrolling::default();
+        let before = viewport(["甲区", "乙区", "丙区"]);
+        let mut after = before.clone();
+        after.push(line("套装：凝夜白霜", 0.4, 0.58));
+        let screen = Pair(before.into(), after.into());
+        assert!(find_output_row(&io, screen, "无音区", "凝夜白霜").is_err());
+        assert!(io.0.actions.borrow().is_empty());
     }
 
     #[test]

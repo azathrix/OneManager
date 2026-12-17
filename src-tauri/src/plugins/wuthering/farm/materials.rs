@@ -521,6 +521,9 @@ impl Plan<'_> {
                     cultivation_name(text, name)
                 })?
             }
+            ("无音区" | "凝素领域", Some(name), _) if self.by_output && expected.is_none() => {
+                guide::find_output_row(io, screen, self.page, name)?
+            }
             ("无音区" | "凝素领域", Some(name), _) => {
                 guide::find_row(io, screen, self.page, Some(name), None)?
             }

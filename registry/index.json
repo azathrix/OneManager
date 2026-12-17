@@ -11,10 +11,10 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.24",
-      "notes": "新增游戏键位、战斗轴条件等待与组合重击、方案导入预览。培养方案可核对共鸣者、查看缺口、按顺序共享刷取上限。支持按名称选本、保留波片和日常追加任务。",
-      "sha256": "54aa0369d70b21a338d76431a7669cebbc3dc1a950fe25246f61e09fc71f8eb6",
-      "uiSha256": "4d32ed4e5905a9f42196b05668d8495eafcbae9f17ed66ff374ca31aed9bcea8",
+      "version": "0.3.25",
+      "notes": "智能轮换按延奏增益和定位选人，自定义轴加快采样。自动登录可关闭已发放的月卡回执。培养任务支持关联方案，指定角色的突破和技能刷取逐轮核对库存与周余次。",
+      "sha256": "9d29f90c3d5eed3bb2287f21ec21082cab76fd8f6349c9225bd23faa390d2985",
+      "uiSha256": "72b44ac32d2c68595670b80338a8769c2da901c56d82ebb2a073d334173d9ffc",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

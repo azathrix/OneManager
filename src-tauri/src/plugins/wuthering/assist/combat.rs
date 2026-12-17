@@ -442,8 +442,8 @@ impl State {
 
     pub(in crate::plugins::wuthering) fn profile_engaged(&self) -> bool {
         self.engaged
-            && self.settings.rotation.is_empty()
-            && self.settings.profiles.iter().any(Option::is_some)
+            && (!self.settings.rotation.is_empty()
+                || self.settings.profiles.iter().any(Option::is_some))
     }
 
     pub(in crate::plugins::wuthering) fn uses_team(&self) -> bool {

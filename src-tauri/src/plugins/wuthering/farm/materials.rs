@@ -94,6 +94,56 @@ pub(super) fn preview(
     Ok(text)
 }
 
+#[derive(Default, PartialEq)]
+pub(super) struct Inventory {
+    counts: Vec<(String, u32, u32)>,
+    weekly: Option<u32>,
+}
+
+impl Inventory {
+    pub(super) fn read(screen: &Pair, row: &guide::Row) -> Result<Self, String> {
+        let mut counts = material_counts(&screen.0, &row.name, row.point)
+            .filter(|a| material_counts(&screen.1, &row.name, row.point).as_ref() == Some(a))
+            .ok_or("无法核实两帧材料明细。")?;
+        counts.retain(|(name, _, _)| !name.contains("次数"));
+        Ok(Self {
+            counts,
+            weekly: screen.verified_weekly_remaining(Some(row.point))?,
+        })
+    }
+
+    pub(super) fn reconcile(&self, after: &Self) -> Result<String, String> {
+        if self.weekly.map(|n| n.checked_sub(1)) != after.weekly.map(Some) {
+            return Err("本周余次与本轮领取不一致。".into());
+        }
+        if self.counts.len() != after.counts.len() {
+            return Err("材料种类发生变化。".into());
+        }
+        let mut progress = false;
+        let mut details = Vec::new();
+        for (label, have, need) in &self.counts {
+            let (_, now, _) = after
+                .counts
+                .iter()
+                .find(|(name, _, target)| name == label && need == target)
+                .ok_or("材料或需求数量发生变化。")?;
+            let delta = now.checked_sub(*have).ok_or("材料库存减少。")?;
+            progress |= delta > 0 && have < need;
+            details.push(format!(
+                "{label} +{delta}，现有 {now}/{need}，缺 {}",
+                need.saturating_sub(*now)
+            ));
+        }
+        if !progress {
+            return Err("缺少的材料没有增加，已停止后续领取。".into());
+        }
+        if let Some(n) = after.weekly {
+            details.push(format!("周余次 {n}"))
+        }
+        Ok(details.join("，"))
+    }
+}
+
 fn cultivation_complete(screen: &Pair, row: &guide::Row, choice: &str) -> Result<bool, String> {
     if screen.verified_weekly_remaining(Some(row.point))? == Some(0) {
         return Ok(true);
@@ -357,6 +407,16 @@ impl Plan<'_> {
         screen: Pair,
         expected: Option<&str>,
     ) -> Result<Option<String>, String> {
+        self.select_material(io, screen, expected, None)
+    }
+
+    pub(super) fn select_material(
+        &self,
+        io: &impl Control,
+        screen: Pair,
+        expected: Option<&str>,
+        audit: Option<&mut Inventory>,
+    ) -> Result<Option<String>, String> {
         let choice = self.selection;
         if !self.character.is_empty()
             && !screen.both(|lines| selected_character(lines, self.character))
@@ -414,12 +474,42 @@ impl Plan<'_> {
         } else if screen.verified_weekly_remaining(Some(row.point))? == Some(0) {
             return Ok(None);
         }
+        if let Some(snapshot) = audit {
+            if !screen.both(|lines| selected_character(lines, self.character)) {
+                return Err("翻页后无法核实培养角色。".into());
+            }
+            let current = Inventory::read(&screen, &row)?;
+            if !snapshot.counts.is_empty() && current != *snapshot {
+                return Err("再次进入前材料或周余次发生变化。".into());
+            }
+            *snapshot = current;
+        }
         press(io, row.point)?;
         Ok(Some(if self.page == "模拟领域" {
             choice.ok_or("需要模拟领域的材料名称。")?.to_owned()
         } else {
             row.name
         }))
+    }
+
+    pub(super) fn verify_reward(
+        &self,
+        io: &impl Control,
+        target: &str,
+        before: &Inventory,
+    ) -> Result<(Inventory, String), String> {
+        let screen = guide(io, self.page)?;
+        let guide::Search::Found(screen, row) =
+            guide::find_row(io, screen, self.page, Some(target), None)?
+        else {
+            return Err("领取后找不到原培养材料。".into());
+        };
+        if !screen.both(|lines| selected_character(lines, self.character)) {
+            return Err("领取后无法核实原培养角色。".into());
+        }
+        let after = Inventory::read(&screen, &row)?;
+        let report = before.reconcile(&after)?;
+        Ok((after, report))
     }
 
     pub(super) fn material_entry(

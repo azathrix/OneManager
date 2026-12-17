@@ -10,7 +10,7 @@ function add(source?: TrainingPlan) {
   while (plans.value.some(p => p.name === '培养方案 ' + n)) n++
   const initial = source ?? { targetCharacter: '', category: '突破 → 技能', runs: 1, waveplateLimit: 60, reserveWaveplates: 0, untilDaily: false }
   selected.value = plans.value.length
-  plans.value = [...plans.value, { ...initial, name: '培养方案 ' + n }]
+  plans.value = [...plans.value, { ...initial, id: crypto.getRandomValues(new Uint32Array(4)).join('-'), name: '培养方案 ' + n }]
 }
 function move(index: number) {
   const list = [...plans.value]
@@ -24,7 +24,7 @@ function move(index: number) {
 <template>
   <section>
     <header><h3>培养方案</h3><button type="button" class="btn outline" data-testid="training-add" @click="add()">＋ 新建方案</button></header>
-    <p>在「刷培养材料」中套用。任务表保存一份独立副本，修改方案不会改变已有调度。</p>
+    <p>在「刷培养材料」中套用副本或关联方案。保存时同步关联任务，已入队的任务保持原配置。</p>
     <template v-if="plans.length">
       <header>
         <select aria-label="选择培养方案" v-model="selected">

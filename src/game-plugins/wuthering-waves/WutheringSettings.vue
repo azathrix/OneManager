@@ -3,11 +3,11 @@ import type { Plugin, PluginTask, Profile } from '../../model'
 import AccountCards, { cardIssue, type AccountCard } from './AccountCards.vue'
 import { combatDefaults, teamCombat, validRotation } from './combatLibrary'
 import { echoRoutes, teamExample, fields, validField, optionIssue, selectedStats, stats } from './wutheringFields'
-import { isFunctionalTask, newParams, type WutheringWorkspace } from './wutheringWorkspace'
+import { isFunctionalTask, newParams, trainingParams, type WutheringWorkspace } from './wutheringWorkspace'
 
 type TaskRow = { id: string; taskId: string; enabled?: boolean; params: Record<string, unknown> }
 type TeamSlot = 'combat' | 'firstCombat' | 'secondCombat'
-type TeamBinding = Partial<Record<TeamSlot, string>>
+type TeamBinding = Partial<Record<TeamSlot | 'training', string>>
 type TeamBindings = Record<string, TeamBinding>
 const wastesTaskId = 'whimpering-wastes'
 
@@ -261,6 +261,7 @@ function setBinding(slot: TeamSlot, event: Event) {
 }
 
 function showParam(task: PluginTask, key: string) {
+  if (selectedBinding.value.training && ['targetCharacter','category','runs','waveplateLimit','reserveWaveplates','untilDaily'].includes(key)) return false
   if (key === 'autoNavigate' || key === 'sampleIntervalMs') return false
   if (key === 'combat' || key === 'firstCombat' || key === 'secondCombat' || key === 'rotation') return false
   return !(key === 'useLiberation' && selectedBinding.value.combat && isRecord(task.defaults.combat))
@@ -308,12 +309,26 @@ function assign(key: string, value: unknown) {
   patchTask({ [key]: value })
 }
 
+function linkTraining(event: Event) {
+  const row = selected.value
+  if (!row || row.taskId !== 'cultivation') return
+  const id = (event.target as HTMLSelectElement).value
+  const plan = props.workspace?.training?.find(p => p.id === id)
+  if (id && !plan) return
+  const binding = { ...selectedBinding.value }
+  if (id) binding.training = id
+  else delete binding.training
+  const bindings = { ...config.value.teamBindings as TeamBindings, [row.id]: binding }
+  if (!Object.keys(binding).length) delete bindings[row.id]
+  const updated = plan ? { ...row, params: { ...row.params, ...trainingParams(plan) } } : row
+  updateRows(rows.value.map(item => item.id === row.id ? updated : item), bindings)
+}
+
 function applyTraining(event: Event) {
   const select = event.target as HTMLSelectElement
   const plan = props.workspace?.training?.[select.selectedIndex - 1]
   if (plan) {
-    const { targetCharacter, category, runs, waveplateLimit, reserveWaveplates, untilDaily } = plan
-    patchTask({ targetCharacter, category, runs, waveplateLimit, reserveWaveplates, untilDaily })
+    patchTask(trainingParams(plan))
   }
   select.selectedIndex = 0
 }
@@ -407,7 +422,18 @@ function patchTask(options: Record<string, unknown>) {
         <p v-if="['claim-all-mail', 'claim-battle-pass'].includes(selected.taskId)">{{ goals[selected.taskId].summary }}</p>
         <template v-else>
           <div class="task-parameters" :class="{ 'reward-options': selected.taskId === 'claim-daily' }">
-            <label v-if="selected.taskId === 'cultivation' && workspace?.training?.length" class="control">培养方案
+            <label v-if="selected.taskId === 'cultivation' && workspace?.training?.length" class="control">关联培养方案
+              <select data-testid="training-link" :value="selectedBinding.training ?? ''" @change="linkTraining">
+                <option value="">独立配置</option>
+                <option v-for="plan in workspace.training" :key="plan.id" :value="plan.id">{{ plan.name }}</option>
+              </select>
+            </label>
+            <p v-if="selectedBinding.training" data-testid="training-summary">
+              {{ selected.params.targetCharacter || '当前角色' }} · {{ selected.params.category }}
+              {{ selected.params.previewOnly ? '仅查看缺口' : '最多 ' + selected.params.runs + ' 轮，限 ' + selected.params.waveplateLimit + ' 波片，保留 ' + selected.params.reserveWaveplates + ' 波片' }}
+              · 随方案更新，切回独立配置可保留副本
+            </p>
+            <label v-else-if="selected.taskId === 'cultivation' && workspace?.training?.length" class="control">复制参数
               <select data-testid="training-apply" @change="applyTraining">
                 <option>套用保存的方案…</option>
                 <option v-for="plan in workspace.training" :key="plan.name">{{ plan.name }}</option>

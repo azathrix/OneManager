@@ -10,7 +10,7 @@ import WutheringSettings, { validWutheringConfig } from './WutheringSettings.vue
 import { moveTo, useSortable } from '../../plugins/sortable'
 import WutheringCombat from './WutheringCombat.vue'
 import WutheringOptions from './WutheringOptions.vue'
-import { assistOptions, bindTeams, equalConfig, initialWorkspace, isFunctionalTask, newParams, residentParams, supportsWorkspace, workspaceIssue, type WutheringWorkspace } from './wutheringWorkspace'
+import { assistOptions, bindPlans, equalConfig, initialWorkspace, isFunctionalTask, newParams, residentParams, supportsWorkspace, workspaceIssue, type WutheringWorkspace } from './wutheringWorkspace'
 import { functionalPresets as presets } from './wutheringPresets'
 import { goalName } from './goals'
 
@@ -56,7 +56,11 @@ type DetailTab = 'tasks' | 'settings' | typeof pluginTabs[number]['id']
 const enhanced = computed(() => supportsWorkspace(plugin.value))
 const workspace = ref(initialWorkspace())
 const expected = ref<unknown>(null)
-const savedWorkspace = computed(() => (expected.value ?? initialWorkspace()) as WutheringWorkspace)
+const savedWorkspace = computed(() => {
+  const data = (expected.value ?? initialWorkspace()) as WutheringWorkspace
+  if (!data.training) return data
+  return { ...data, training: data.training.map(plan => ({ ...plan, id: plan.id ?? 'legacy:' + plan.name })) }
+})
 const workspaceDirty = computed(() => enhanced.value && !equalConfig(savedWorkspace.value, workspace.value))
 const running = computed(() => props.active?.group.id.startsWith('resident:') && props.active.group.items[0]?.gameId === gameId.value)
 const blocked = computed(() => props.activeRun ? '请等待当前调度结束。' : pathDirty.value || !savedPath.value
@@ -70,7 +74,7 @@ function changesForWorkspace(): [Profile, Profile['config']][] {
   for (const profile of profiles.value) {
     if (!profile.config.teamBindings) continue
     try {
-      const config = bindTeams(profile.config, workspace.value.library)
+      const config = bindPlans(profile.config, workspace.value)
       if (!equalConfig(profile.config, config)) changes.push([profile, config])
     } catch (error) {
       throw Error('「' + profile.name + '」' + (error as Error).message)
@@ -84,7 +88,7 @@ const issue = computed(() => {
   if (error) return error
   try {
     changesForWorkspace()
-    if (draft.value) bindTeams(draft.value.config, workspace.value.library)
+    if (draft.value) bindPlans(draft.value.config, workspace.value)
   } catch (error) { return (error as Error).message }
   return ''
 })
@@ -102,7 +106,7 @@ function requestWorkspaceSave() {
     if (!success) return false
     resetWorkspace()
     if (wasDirty && draft.value) {
-      draft.value.config = bindTeams(draft.value.config, savedWorkspace.value.library)
+      draft.value.config = bindPlans(draft.value.config, savedWorkspace.value)
       if (storedProfile.value) original.value = editableProfile(storedProfile.value)
     } else if (storedProfile.value) edit(storedProfile.value, true)
     status.value = '插件配置已保存'
@@ -111,8 +115,8 @@ function requestWorkspaceSave() {
   })
   if (!groups.length) return void save()
   void ask({
-    heading: '同步战斗配置到定时任务？',
-    message: formatGroups(groups) + '已开启定时。下次运行会使用新的队伍和战斗方案，已入队的任务保持原配置。',
+    heading: '同步方案到定时任务？',
+    message: formatGroups(groups) + '已开启定时。请核对培养目标、波片上限和队伍。下次运行会使用更新后的方案，已入队的任务保持原配置。',
     label: '确认并保存', action: save,
   })
 }
@@ -409,7 +413,7 @@ function formatGroups(groups: Group[]) {
 function requestSave() {
   if (!draft.value || !valid.value || workspaceDirty.value || busy.value || props.disabled) return
   const profile = cloneProfile(draft.value)
-  if (enhanced.value) profile.config = bindTeams(profile.config, savedWorkspace.value.library)
+  if (enhanced.value) profile.config = bindPlans(profile.config, savedWorkspace.value)
   profile.name = profile.name.trim()
   const groups = scheduledReferences.value
   if (!groups.length && !legacy.value) {

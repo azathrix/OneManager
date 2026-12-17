@@ -41,6 +41,7 @@ fn needs_activity_page(check: &Check) -> bool {
                     until_daily: true,
                     ..
                 } | Farm::Cultivation {
+                    preview_only: false,
                     until_daily: true,
                     ..
                 }

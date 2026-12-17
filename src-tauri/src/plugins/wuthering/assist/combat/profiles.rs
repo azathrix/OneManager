@@ -31,6 +31,24 @@ pub(super) struct Profile {
 }
 
 impl Profile {
+    fn role(self) -> &'static str {
+        if self.dps || self.c6 {
+            "main"
+        } else {
+            self.entry.role
+        }
+    }
+
+    fn buff_seconds(self) -> u64 {
+        match self.entry.id {
+            "Chisa" if !self.dps => 20,
+            "Suoming" => 8,
+            "Lily" => 30,
+            _ if self.role() == "support" => 28,
+            _ => 14,
+        }
+    }
+
     pub(super) fn same_character(self, other: Self) -> bool {
         self.entry.id == other.entry.id
             && (self.element.is_empty()
@@ -153,6 +171,9 @@ pub(super) struct Engine {
     previous: &'static str,
     intro: bool,
     outgoing: bool,
+    buff_until: [Duration; 3],
+    last_entry: [Option<Duration>; 3],
+    support_chain: bool,
     entered: u64,
     ready: u64,
     pending: [Option<u64>; 3],
@@ -190,16 +211,49 @@ impl Engine {
         if !self.can_enter(settings, next, elapsed, self.outgoing) {
             return other;
         }
-        // Without an Outro, avoid consecutive support visits if a main is available.
-        let role = |slot: u8| {
-            settings.profiles[usize::from(slot - 1)].map(|p| {
-                if p.dps || p.c6 {
-                    "main"
-                } else {
-                    p.entry.role
-                }
-            })
-        };
+        if !self.can_enter(settings, other, elapsed, self.outgoing) {
+            return next;
+        }
+        let role = |slot: u8| settings.profiles[usize::from(slot - 1)].map(Profile::role);
+        // 双输出未满协奏时保留用户指定的接力顺序。
+        if !self.outgoing && role(slot) == Some("main") && role(next) == Some("main") {
+            return next;
+        }
+        if settings.profiles.iter().all(Option::is_some) {
+            let rank = |candidate: u8| {
+                let index = usize::from(candidate - 1);
+                let remaining = self.buff_until[index].saturating_sub(elapsed);
+                let priority = match role(candidate) {
+                    Some("support") if self.outgoing && remaining.is_zero() => 0,
+                    Some("sub") if self.outgoing && remaining.is_zero() => 1,
+                    Some("main") if self.outgoing || self.support_chain => 2,
+                    Some("main") => 4,
+                    Some("support")
+                        if !self.outgoing
+                            && role(slot) == Some("support")
+                            && [next, other].into_iter().any(|s| role(s) == Some("main")) =>
+                    {
+                        5
+                    }
+                    _ if remaining.is_zero() || role(slot) == Some("main") => 3,
+                    _ => 5,
+                };
+                (
+                    priority,
+                    if priority == 3 || priority == 5 {
+                        remaining
+                    } else {
+                        Duration::ZERO
+                    },
+                    self.last_entry[index],
+                )
+            };
+            return if rank(other) < rank(next) {
+                other
+            } else {
+                next
+            };
+        }
         if !self.outgoing
             && role(slot) == Some("support")
             && role(next) == Some("support")
@@ -218,7 +272,21 @@ impl Engine {
         } else {
             ""
         };
-        self.intro = self.outgoing && self.slot != next + 1;
+        let switched = self.slot > 0 && self.slot != next + 1;
+        if switched {
+            let old = self.slot - 1;
+            self.support_chain = !self.outgoing
+                && [old, next]
+                    .iter()
+                    .all(|&i| roster[i].is_some_and(|p| p.role() != "main"));
+            if self.outgoing {
+                if let Some(profile) = roster[old] {
+                    self.buff_until[old] = now + Duration::from_secs(profile.buff_seconds());
+                }
+            }
+        }
+        self.last_entry[next] = Some(now);
+        self.intro = self.outgoing && switched;
         self.outgoing = false;
         self.slot = next + 1;
         self.entered = now.as_millis() as u64;

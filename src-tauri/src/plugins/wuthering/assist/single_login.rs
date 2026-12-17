@@ -149,6 +149,7 @@ fn observe(
     let mut previous_lines = Vec::new();
     let mut previous_action = None;
     let mut previous_current_page = false;
+    let mut dismissed = false;
     let mut waiting = None;
 
     if use_current_page {
@@ -194,6 +195,20 @@ fn observe(
             || login_screen(&lines);
         if let Some(reason) = obstacle(&lines, login_context) {
             return Err(reason.into());
+        }
+        if let Some(receipt) = super::monthly_receipt(&lines) {
+            if !dismissed
+                && super::monthly_receipt(&previous_lines).is_some_and(|a| a.matches(&receipt))
+            {
+                io.preflight()?;
+                receipt.send(io)?;
+                dismissed = true;
+                io.progress("已关闭月相观测卡奖励回执，正在核对游戏画面");
+            }
+            previous_current_page = false;
+            previous_action = None;
+            previous_lines = lines;
+            continue;
         }
         let next_wait = wait_reason(&lines);
         if let Some(reason) = next_wait.filter(|&r| Some(r) != waiting) {

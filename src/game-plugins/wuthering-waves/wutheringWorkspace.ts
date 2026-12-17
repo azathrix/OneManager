@@ -16,11 +16,12 @@ export const assistOptions = [
   ['autoCombat', '自动战斗', '进入战斗后使用指定队伍的战斗方案。'],
   ['fastTravel', '快速旅行', '确认地图上已选中的传送信标。'],
   ['skipDialog', '跳过剧情', '出现跳过按钮时自动确认，可能错过剧情。'],
-  ['autoLogin', '自动登录', '使用客户端已登录的账号进入游戏。'],
+  ['autoLogin', '自动登录', '使用已登录账号进入游戏，自动关闭已发放的月卡回执。'],
   ['resetMouse', '鼠标复位', '将游戏内的光标移回中心。'],
 ] as const
 
 export interface TrainingPlan {
+  id?: string
   name: string
   targetCharacter: string
   category: string
@@ -58,6 +59,8 @@ export function initialWorkspace(): WutheringWorkspace {
 
 export function workspaceIssue(data: WutheringWorkspace) {
   const plans = data.training ?? []
+  const ids = new Set(plans.map(p => p.id))
+  if (ids.size !== plans.length || plans.some(p => !p.id)) return '培养方案编号重复或缺失。'
   const names = new Set<string>()
   for (const [i, plan] of plans.entries()) {
     if (!plan.name.trim() || names.has(plan.name.trim()) || plan.name.length > 40) return '请检查第 ' + (i+1) + ' 个培养方案的名称，名称不能为空或重复。'
@@ -102,12 +105,24 @@ export function newParams(task: PluginTask, data: WutheringWorkspace) {
 
 export type Bindings = Record<string, Record<string, string>>
 
-export function bindTeams(config: Profile['config'], library: CombatLibrary) {
+export function trainingParams(plan: TrainingPlan) {
+  const { targetCharacter, category, runs, waveplateLimit, reserveWaveplates, untilDaily } = plan
+  return { targetCharacter, category, runs, waveplateLimit, reserveWaveplates, untilDaily }
+}
+
+export function bindPlans(config: Profile['config'], workspace: WutheringWorkspace) {
+  const { library, training } = workspace
   const bindings = config.teamBindings as Bindings | undefined
   if (!bindings || !Array.isArray(config.tasks)) return config
   const tasks = config.tasks.map(row => {
     const params = { ...row.params }
     for (const [key, id] of Object.entries(bindings[row.id] ?? {})) {
+      if (key === 'training') {
+        const plan = training?.find(p => p.id === id)
+        if (row.taskId !== 'cultivation' || !plan) throw Error('仍有任务引用已移除的培养方案，请先解除关联。')
+        Object.assign(params, trainingParams(plan))
+        continue
+      }
       if (!['combat', 'firstCombat', 'secondCombat'].includes(key) || !(key in params)) throw Error('队伍引用与任务类型不匹配。')
       const combat = teamCombat(library, id)
       if (!combat) throw Error('仍有任务引用已移除的队伍，请先更换队伍。')

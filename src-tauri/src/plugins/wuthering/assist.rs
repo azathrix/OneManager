@@ -675,6 +675,36 @@ pub(super) fn clear_center(lines: &[Line], allowed: &[&Line]) -> bool {
     })
 }
 
+// 只关闭已经发放的月卡回执，领取按钮由独立福利任务处理。
+fn monthly_receipt(lines: &[Line]) -> Option<Action> {
+    if play_hud(lines)
+        || has(
+            lines,
+            &[
+                "购买", "支付", "充值", "续费", "确认", "领取", "开通", "取消", "交易", "授权",
+                "选择", "兑换",
+            ],
+        )
+    {
+        return None;
+    }
+    let exact = |names: &[&str], low: f32, high: f32| {
+        unique(lines.iter().filter(|l| {
+            (0.25..0.75).contains(&l.x)
+                && (low..high).contains(&l.y)
+                && names.contains(&compact(l).as_str())
+        }))
+    };
+    exact(
+        &["月相观测卡", "月相观测卡奖励", "今日月相观测卡奖励"],
+        0.05,
+        0.70,
+    )?;
+    exact(&["获得奖励", "已获得奖励"], 0.05, 0.65)?;
+    let close = exact(&["点击空白处关闭", "点击空白处返回"], 0.68, 0.98)?;
+    Some(button(Kind::Login, close, compact(close)))
+}
+
 fn login_screen(lines: &[Line]) -> bool {
     !world(lines)
         && lines.iter().any(|line| {
@@ -950,6 +980,11 @@ impl Options<'_> {
     }
 
     fn action(&self, lines: &[Line], skip_requested: bool) -> Option<Action> {
+        if self.login {
+            if let Some(receipt) = monthly_receipt(lines) {
+                return Some(receipt);
+            }
+        }
         if self.dialog && skip_requested {
             if let Some(action) = dialog_confirmation(lines) {
                 return Some(action);
@@ -1542,6 +1577,30 @@ mod tests {
             assert_eq!(task.outcome(&already_ready).0, StepStatus::Skipped);
             assert!(already_ready.sent.borrow().is_empty());
             assert_eq!(already_ready.frames.borrow().len(), 1);
+        }
+    }
+
+    #[test]
+    fn monthly_receipt_needs_two_frames_and_never_claims_or_purchases() {
+        let receipt = vec![
+            line("月相观测卡奖励", 0.5, 0.15),
+            line("获得奖励", 0.5, 0.31),
+            line("点击空白处关闭", 0.5, 0.85),
+        ];
+        for warning in ["领取今日奖励", "确认购买", "开通", "充值"] {
+            let mut danger = receipt.clone();
+            danger.push(line(warning, 0.5, 0.6));
+            assert!(monthly_receipt(&danger).is_none());
+        }
+        for n in 1..=4 {
+            let mut frames = VecDeque::from(vec![receipt.clone(); n]);
+            frames.extend([hud(), hud()]);
+            let io = Fake {
+                frames: RefCell::new(frames),
+                ..Default::default()
+            };
+            prepare_login(&io, true).unwrap();
+            assert_eq!(io.sent.borrow().len(), usize::from(n >= 2));
         }
     }
 

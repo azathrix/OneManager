@@ -1257,7 +1257,19 @@ impl Plan<'_> {
             }
             remaining_daily = Some(left);
         }
-        let Some(target) = self.focus(io)? else {
+        let audit = self.page == "培养目标"
+            && !self.character.is_empty()
+            && self
+                .selection
+                .is_some_and(|dir| CATEGORIES[..2].contains(&dir));
+        let mut inventory = materials::Inventory::default();
+        let mut receipts = Vec::new();
+        let initial = if audit {
+            self.select_material(io, guide(io, self.page)?, None, Some(&mut inventory))?
+        } else {
+            self.focus(io)?
+        };
+        let Some(target) = initial else {
             return Ok((
                 StepStatus::Skipped,
                 "所选目标材料已满或周次数用尽，未刷取。".into(),
@@ -1335,6 +1347,43 @@ impl Plan<'_> {
                     .map_err(|reason| format!("已核实 {done} 轮，已消耗 {spent} 波片。{reason}"))?;
                 exhausted = remaining == Some(0);
             }
+            if audit {
+                let stop = |reason: String| {
+                    format!("已核实 {done} 轮，已消耗 {spent} 波片。材料复核停止，{reason}")
+                };
+                self.leave_material(io, round.final_screen).map_err(stop)?;
+                let (after, detail) = self.verify_reward(io, &target, &inventory).map_err(stop)?;
+                io.progress(&detail);
+                receipts.push(format!("第 {wave} 轮 {detail}"));
+                if exhausted || wave == self.runs || spent + minimum > self.budget {
+                    break;
+                }
+                if self.only_daily {
+                    let left = checked_daily_left(io).map_err(stop)?;
+                    if left == 0 {
+                        daily_done = true;
+                        break;
+                    }
+                    if remaining_daily.is_some_and(|old| left > old.saturating_sub(round.used)) {
+                        return Err(stop("日常进度与已核实消耗不一致。".into()));
+                    }
+                    remaining_daily = Some(left);
+                }
+                inventory = after;
+                if self
+                    .select_material(
+                        io,
+                        guide(io, self.page).map_err(stop)?,
+                        Some(&target),
+                        Some(&mut inventory),
+                    )
+                    .map_err(stop)?
+                    .is_none()
+                {
+                    break;
+                }
+                continue;
+            }
             last_round = Some(round);
             if exhausted {
                 break;
@@ -1365,6 +1414,9 @@ impl Plan<'_> {
             } else {
                 report.push_str("，已达到培养目标或周次数上限。");
             }
+        }
+        if !receipts.is_empty() {
+            report.push_str(&receipts.join("；"));
         }
         if let Some(round) = last_round {
             if self.material_route() {
@@ -3002,6 +3054,85 @@ mod tests {
         );
         assert!(task.run(&io).unwrap_err().contains("材料数量不明确"));
         assert!(io.actions.borrow().is_empty());
+    }
+
+    #[test]
+    fn cultivation_stops_after_first_charge_when_inventory_does_not_move() {
+        for (label, expected) in [("材料8/10", true), ("材料7/10", false)] {
+            let task:Farm=serde_json::from_value(serde_json::json!({"taskId":"cultivation","params":{"targetCharacter":"今汐","category":"共鸣者突破材料","runs":if expected{1}else{2},"waveplateLimit":120,"untilDaily":false}})).unwrap();
+            let io = Screens::default();
+            let guide = |s: &str| {
+                cultivation_frame(
+                    CATEGORIES[0],
+                    vec![line(s, 0.53, 0.31), line("当前培养目标：今汐", 0.43, 0.18)],
+                )
+            };
+            io.twice(guide("材料7/10"), false);
+            io.twice(
+                vec![
+                    line(CATEGORIES[0], 0.35, 0.15),
+                    line("推荐等级", 0.2, 0.4),
+                    line("单人挑战", 0.83, 0.9),
+                ],
+                false,
+            );
+            io.twice(
+                vec![
+                    line("UID", 0.9, 0.97),
+                    line("12000/12000", 0.5, 0.94),
+                    line("Lv.90 目标", 0.49, 0.08),
+                ],
+                false,
+            );
+            io.twice(
+                vec![
+                    line("挑战成功", 0.52, 0.21),
+                    line("领取奖励需消耗60点结晶波片", 0.5, 0.5),
+                    line("确认领取", 0.64, 0.7),
+                ],
+                false,
+            );
+            simulate_paid_exit(&io);
+            io.twice(guide(label), false);
+            let result = task.run(&io);
+            if expected {
+                assert!(result.unwrap().contains("材料 +1"));
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    error.contains("没有增加") && error.contains("消耗 60"),
+                    "{error}"
+                );
+            }
+            assert_eq!(
+                io.actions
+                    .borrow()
+                    .iter()
+                    .filter(|a| *a == "click 0.64 0.7")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn cultivation_receipts_reconcile_inventory_and_weekly_limit() {
+        let read = |count: &str| {
+            let lines = cultivation_frame("技能升级材料", vec![line(count, 0.53, 0.31)]);
+            let row = guide::Row {
+                name: "技能升级材料".into(),
+                point: (0.91, 0.31),
+            };
+            materials::Inventory::read(&Pair(lines.clone().into(), lines.into()), &row).unwrap()
+        };
+        let before = read("材料7/10");
+        assert!(before
+            .reconcile(&read("材料9/10"))
+            .unwrap()
+            .contains("+2，现有 9/10，缺 1"));
+        for bad in ["材料6/10", "材料7/10", "材料9/11", "已持有9/10"] {
+            assert!(before.reconcile(&read(bad)).is_err());
+        }
     }
 
     #[test]

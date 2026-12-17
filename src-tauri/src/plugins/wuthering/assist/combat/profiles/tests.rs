@@ -94,6 +94,33 @@ fn sanhua_channels_during_ultimate_without_repeating_heavy() {
 }
 
 #[test]
+fn intro_prioritizes_missing_buffs_and_avoids_support_loops() {
+    let cfg = Settings::new(true, true, true, true, "今汐，锁冥，千咲", 0, 40)
+        .unwrap()
+        .with_profiles(true);
+    let mut engine = Engine::default();
+    let t = Duration::from_secs;
+    engine.enter(1, &cfg.profiles, t(0));
+    engine.outgoing = true;
+    assert_eq!(engine.next_slot(&cfg, 1, t(1)), 3);
+    engine.enter(3, &cfg.profiles, t(1));
+    engine.outgoing = true;
+    assert_eq!(engine.next_slot(&cfg, 3, t(3)), 2);
+    engine.enter(2, &cfg.profiles, t(3));
+    assert_eq!(engine.buff_until[2], t(23));
+    engine.outgoing = true;
+    assert_eq!(engine.next_slot(&cfg, 2, t(4)), 1);
+    engine.enter(1, &cfg.profiles, t(4));
+    assert_eq!(engine.buff_until[1], t(12));
+    assert_eq!(engine.next_slot(&cfg, 1, t(6)), 2);
+    engine.enter(2, &cfg.profiles, t(24));
+    assert_eq!(engine.next_slot(&cfg, 2, t(25)), 3);
+    engine.enter(3, &cfg.profiles, t(25));
+    assert_eq!(engine.next_slot(&cfg, 3, t(26)), 1);
+    assert_eq!(engine.buff_until[1], t(12));
+}
+
+#[test]
 fn six_chain_damage_roles_change_rotation() {
     for (name, expected) in [("洛可可", 2), ("洛可可·6链", 3), ("尤诺·6链", 3)] {
         let config = Settings::new(
@@ -156,7 +183,10 @@ fn every_catalog_entry_reaches_the_engine_with_ability_toggles_enforced() {
                         break;
                     }
                     Decision::Send(
-                        Input::Key(69 | 81 | 82) | Input::HoldAbility(..) | Input::HoldLeft(..),
+                        Input::Key(69 | 81 | 82)
+                        | Input::HoldAbility(..)
+                        | Input::HoldLeft(..)
+                        | Input::HeavySkill(..),
                     ) => assert!(enabled, "{}", entry.id),
                     _ => {}
                 }

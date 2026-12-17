@@ -1,6 +1,8 @@
 # 鸣潮战斗引擎与角色验收
 
-**插件 0.3.24，首版待验收，完整移植进行中。** 对照 [OK-WW 的 CharFactory](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/char/CharFactory.py)，按 `cls` 去重得到 58 类，包含变体。下表列出 Rust 决策入口和需要逐项实测的条件。空框表示尚未取得该项的游戏内验收记录。
+**插件 0.3.25，首版待验收，完整移植进行中。** 对照 [OK-WW 的 CharFactory](https://github.com/ok-oldking/ok-wuthering-waves/blob/512112b7ca407f408ad379e3d9eaef0ea0d9d929/src/char/CharFactory.py)，按 `cls` 去重得到 58 类，包含变体。下表列出 Rust 决策入口和需要逐项实测的条件。
+
+智能轮换在确认满协奏换人后估计增益窗口。默认治疗 28 秒、副输出 14 秒，千咲辅助 20 秒、锁冥 8 秒、莉莉 30 秒。优先补未生效的延奏，连续辅助交接后让主输出上场，双输出未满协奏时保留接力顺序。计时按战斗经过时间估算，未补偿动画冻结，不能作为实际图标生效的证明。手写轴独立按配置执行。空框表示尚未取得该项的游戏内验收记录。
 
 ## 使用方式
 

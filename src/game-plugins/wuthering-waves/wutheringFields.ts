@@ -1,8 +1,22 @@
 import routes from '../../../src-tauri/src/plugins/wuthering/routes.json'
+import roster from '../../../src-tauri/src/plugins/wuthering/assist/combat/roster.json'
 
 export const echoRoutes = routes
+
 export const teamExample = '安可，维里奈，散华'
-export const combatCharacters = ['通用', '安可', '维里奈', '散华', '守岸人', '白芷'] as const
+export const characterGroups = [
+  { label: '主输出', role: 'main' },
+  { label: '副输出', role: 'sub' },
+  { label: '治疗与辅助', role: 'support' },
+].map(({ label, role }) => ({
+  label,
+  names: roster.filter(entry => entry.role === role).map(entry => entry.name)
+    .sort((a,b) => a.localeCompare(b, 'zh-CN')),
+}))
+characterGroups.push({label:'属性与特殊配置', names:[
+  '漂泊者·衍射', '漂泊者·湮灭', '漂泊者·气动', '漂泊者·导电', '尤诺·6链', '洛可可·6链', '千咲·主输出', '锁冥·主输出',
+]})
+export const combatCharacters = ['通用', ...characterGroups.flatMap(group => group.names)]
 
 interface Field {
   label: string
@@ -32,6 +46,7 @@ export const fields: Record<string, Field> = {
   useEchoSkill: { label: '使用声骸技能' },
   heavyAttackMs: { label: '重击时长（毫秒）', min: 0, max: 1500, hint: '0 关闭，启用时填 200–1500。仅在确认战斗画面后按住左键' },
   rotateTeam: { label: '轮换队伍成员' },
+  useProfiles: { label: '角色专属策略' },
   teamCharacters: { label: '队伍角色', hint: '按 1–3 号位填写，用逗号分隔。未适配的角色填「通用」，全队通用可留空' },
   healerSlot: { label: '治疗位', min: 0, max: 3, hint: '填 1–3 号位，0 关闭低血量切换' },
   healBelowPercent: { label: '治疗触发血量（%）', min: 1, max: 99 },

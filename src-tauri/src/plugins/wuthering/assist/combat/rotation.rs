@@ -29,20 +29,25 @@ impl Move {
     }
 
     pub(super) fn cooling_down(self, lines: &[Line]) -> bool {
+        self.cooldown_ms(lines).is_some()
+    }
+
+    pub(super) fn cooldown_ms(self, lines: &[Line]) -> Option<u64> {
         // The decimal readout is centered inside its 16:9 HUD cooldown cell.
         let cell = match self {
             Resonance => 0.82..0.86,
             Echo => 0.86..0.91,
             Liberation => 0.91..0.97,
-            Attack | Jump | Heavy => return false,
+            Attack | Jump | Heavy => return None,
         };
-        lines.iter().any(|line| {
+        lines.iter().find_map(|line| {
             if !(0.86..0.93).contains(&line.y) || !cell.contains(&line.x) {
-                return false;
+                return None;
             }
             let text = compact(line).replace('．', ".");
             let number = text.trim_end_matches(['s', '秒']);
-            number.contains('.') && number.parse::<f32>().is_ok_and(|n| n > 0.0 && n <= 180.0)
+            let n = number.parse::<f32>().ok()?;
+            (number.contains('.') && n > 0.0 && n <= 180.0).then_some((n * 1000.0) as u64)
         })
     }
 
@@ -60,6 +65,7 @@ impl Move {
 pub(super) enum Character {
     #[default]
     Generic,
+    Profile(super::profiles::Profile),
     Verina,
     Shorekeeper,
     Baizhi,
@@ -76,15 +82,16 @@ impl Character {
             "白芷" => Ok(Self::Baizhi),
             "安可" => Ok(Self::Encore),
             "散华" => Ok(Self::Sanhua),
-            name => Err(format!(
-                "队伍角色「{name}」未适配，可填写通用、维里奈、守岸人、白芷、安可或散华"
-            )),
+            name => super::profiles::Profile::find(name)
+                .map(Self::Profile)
+                .ok_or_else(|| format!("队伍角色「{name}」未适配，请从角色列表选择")),
         }
     }
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Generic => "通用",
+            Self::Profile(profile) => profile.name,
             Self::Verina => "维里奈",
             Self::Shorekeeper => "守岸人",
             Self::Baizhi => "白芷",
@@ -102,7 +109,7 @@ impl Character {
             Self::Verina | Self::Shorekeeper => Some(Element::Spectro),
             Self::Baizhi | Self::Sanhua => Some(Element::Glacio),
             Self::Encore => Some(Element::Fusion),
-            Self::Generic => None,
+            Self::Generic | Self::Profile(_) => None,
         }
     }
 
@@ -112,6 +119,7 @@ impl Character {
             (Verina, true) => &[Liberation, Resonance, Jump, Attack, Attack],
             (Shorekeeper | Baizhi, true) => &[Liberation, Resonance],
             (_, true) => &[Resonance, Liberation],
+            (Profile(_), false) => unreachable!("角色策略由独立状态机处理"),
             (Generic, false) => &[Attack, Resonance, Attack, Echo, Attack, Liberation],
             (Verina, false) => &[
                 Attack, Attack, Attack, Liberation, Resonance, Echo, Jump, Attack, Attack,

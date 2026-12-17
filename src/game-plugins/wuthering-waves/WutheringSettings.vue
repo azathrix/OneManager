@@ -469,7 +469,7 @@ function patchTask(options: Record<string, unknown>) {
             </div>
           </details>
           <aside v-if="!embedded && !v1 && (combatSchema || 'teamCharacters' in selectedType.defaults)" class="task-advice">
-            <strong>专属策略 · 安可、维里奈、散华、守岸人、白芷</strong>
+            <strong>角色专属策略</strong>
             <small>未适配的角色填「通用」。以游戏内队伍顺序为准，轮换、解放与重击需单独开启。</small>
             <button type="button" data-testid="fill-team" @click="fillTeam">填入{{ teamExample }} · 治疗位 2</button>
           </aside>

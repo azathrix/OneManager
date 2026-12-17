@@ -36,7 +36,7 @@ const settingsDefaults = {
   heavyAttackMs: 0,
 }
 
-export const combatDefaults: Record<string, unknown> = { ...settingsDefaults, teamCharacters: '', healerSlot: 0 }
+export const combatDefaults: Record<string, unknown> = { ...settingsDefaults, useProfiles: false, teamCharacters: '', healerSlot: 0 }
 
 type CombatSettings = typeof settingsDefaults
 
@@ -86,6 +86,7 @@ export function teamCombat(library: CombatLibrary, id: string): Record<string, u
     rotateTeam: strategy.rotateTeam,
     healBelowPercent: strategy.healBelowPercent,
     heavyAttackMs: strategy.heavyAttackMs,
+    ...(strategy.mode === 'smart' && team.characters.some(name => name !== '通用') ? { useProfiles: true } : {}),
     teamCharacters: team.characters.join('，'),
     healerSlot: team.healerSlot,
     rotation: strategy.mode === 'custom' ? strategy.rotation.map(({ slot, action, ms }) => ({ slot, action, ms })) : [],

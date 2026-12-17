@@ -20,6 +20,14 @@ pub(super) trait Control {
     }
     fn wait(&self, ms: u64) -> Result<(), String>;
     fn key(&self, key: u16) -> Result<(), String>;
+    fn hold_ability(
+        &self,
+        _key: u16,
+        _duration: Duration,
+        _observe: impl FnMut(&[Line]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        Err("当前控制器不支持长按技能。".into())
+    }
     fn click(&self, point: Point) -> Result<(), String>;
     fn hold_left(
         &self,
@@ -59,11 +67,16 @@ impl Control for Session<'_> {
             bottom: y + 0.022,
             foreground_rgb: |r, g, b| r.min(g).min(b) >= 210,
         });
-        let (lines, concerto) =
-            crate::vision::read_frame(self.1.hwnd(), slots, combat::full_concerto)?;
+        let (lines, (concerto, ring, forte)) =
+            crate::vision::read_frame(self.1.hwnd(), slots, combat::read_hud)?;
         self.0.check()?;
         self.1.check()?;
-        Ok(combat::Frame { lines, concerto })
+        Ok(combat::Frame {
+            lines,
+            concerto,
+            ring,
+            forte,
+        })
     }
     fn read(&self, score: bool) -> Result<Vec<Line>, String> {
         self.0.read(self.1, score.then(super::score_region))
@@ -86,6 +99,14 @@ impl Control for Session<'_> {
     fn progress(&self, msg: &str) {
         self.0.progress(msg);
     }
+    fn hold_ability(
+        &self,
+        key: u16,
+        duration: Duration,
+        observe: impl FnMut(&[Line]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.monitor_hold(Held::Ability(key), duration, observe)
+    }
     fn key(&self, key: u16) -> Result<(), String> {
         self.send_key(key)
     }
@@ -96,17 +117,39 @@ impl Control for Session<'_> {
         &self,
         point: Point,
         duration: Duration,
+        observe: impl FnMut(&[Line]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.monitor_hold(Held::Mouse(point), duration, observe)
+    }
+    fn move_to(&self, point: Point) -> Result<(), String> {
+        self.mouse(point, false)
+    }
+    fn scroll(&self, point: Point, detents: i16) -> Result<(), String> {
+        self.wheel(point, detents)
+    }
+}
+
+enum Held {
+    Mouse(Point),
+    Ability(u16),
+}
+
+impl Session<'_> {
+    fn monitor_hold(
+        &self,
+        action: Held,
+        duration: Duration,
         mut observe: impl FnMut(&[Line]) -> Result<(), String>,
     ) -> Result<(), String> {
         type Readout<'a> = thread::ScopedJoinHandle<'a, Result<Vec<Line>, String>>;
         fn collect(reader: Readout<'_>) -> Result<Vec<Line>, String> {
             reader
                 .join()
-                .map_err(|_| "重击期间窗口识别线程异常退出。".to_owned())?
+                .map_err(|_| "长按期间窗口识别线程异常退出。".to_owned())?
         }
         thread::scope(|scope| {
             let mut reader: Option<Readout<'_>> = None;
-            let held = self.hold_mouse(point, duration, || {
+            let mut inspect = || {
                 if let Some(finished) = reader.take_if(|reader| reader.is_finished()) {
                     observe(&collect(finished)?)?;
                 }
@@ -116,11 +159,17 @@ impl Control for Session<'_> {
                         thread::Builder::new()
                             .name("combat-hold-ocr".into())
                             .spawn_scoped(scope, || self.read(false))
-                            .map_err(|error| format!("无法启动重击画面识别线程（{error}）。"))?,
+                            .map_err(|error| format!("无法启动长按画面识别线程（{error}）。"))?,
                     );
                 }
                 Ok(())
-            });
+            };
+            let held = match action {
+                Held::Mouse(point) => self.hold_mouse(point, duration, &mut inspect),
+                Held::Ability(key) => {
+                    self.hold_ability_until(key, Instant::now() + duration, &mut inspect)
+                }
+            };
             let final_read = reader.map(collect);
             held?;
             if let Some(lines) = final_read {
@@ -128,11 +177,5 @@ impl Control for Session<'_> {
             }
             self.0.check()
         })
-    }
-    fn move_to(&self, point: Point) -> Result<(), String> {
-        self.mouse(point, false)
-    }
-    fn scroll(&self, point: Point, detents: i16) -> Result<(), String> {
-        self.wheel(point, detents)
     }
 }

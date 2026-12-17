@@ -306,7 +306,9 @@ fn fight(
     let mut sent_second = false;
     let mut observed_id = None;
     while Instant::now() < deadline {
-        io.wait(SAMPLE_MS)?;
+        let fighting = last_confirmed
+            .is_some_and(|half| states[usize::from(half == Half::Second)].profile_engaged());
+        io.wait(if fighting { 150 } else { SAMPLE_MS })?;
         let current = read()?;
         combat::check_fault(&previous, &current)?;
         if Instant::now() >= deadline {

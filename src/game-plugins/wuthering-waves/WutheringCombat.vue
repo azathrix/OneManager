@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useId, watch } from 'vue'
 import { ArrowDown, ArrowUp, Braces, ChevronRight, Clipboard, Copy, GripVertical, Plus, Repeat, Swords, Trash2, Users, X } from '@lucide/vue'
+import { characterGroups } from './wutheringFields'
 import { moveTo, useSortable } from '../../plugins/sortable'
 import {
   combatCharacters, combatSlots, createStrategy, libraryIssue, maxRotationMs, maxRotationSteps, minRotationMs, rotationActions,
@@ -273,10 +274,16 @@ function importJson() {
           <label v-for="slot in combatSlots" :key="slot" class="control slot">
             <span><span class="slot-icon" aria-hidden="true">{{ slot }}</span><span class="sr-only">{{ slot }}</span>号位</span>
             <select :data-testid="'team-character-' + slot" :value="team.characters[slot - 1]" :disabled="disabled" @change="updateCharacter(slot, $event)">
-              <option v-for="character in combatCharacters" :key="character" :value="character">{{ character }}</option>
+              <option value="通用">通用</option>
+              <optgroup v-for="group in characterGroups" :key="group.label" :label="group.label">
+                <option v-for="character in group.names" :key="character" :value="character">{{ character }}</option>
+              </optgroup>
             </select>
           </label>
         </div>
+        <small v-if="strategyById.get(team.strategyId)?.mode === 'smart'" class="roster-hint" data-testid="team-profile-summary">
+          {{ team.characters.every(name => name === '通用') ? '三个栏位均使用通用动作' : team.characters.join(' → ') }} · 按游戏内栏位顺序配置
+        </small>
         <div class="form-pair">
           <label class="control">治疗位
             <select data-testid="team-healer-slot" :value="team.healerSlot" :disabled="disabled"
@@ -290,7 +297,7 @@ function importJson() {
               @change="updateTeam({ strategyId: ($event.target as HTMLSelectElement).value })">
               <option v-for="item in library.strategies" :key="item.id" :value="item.id">{{ item.name || '未命名方案' }}</option>
             </select>
-            <small>{{ strategyById.get(team.strategyId)?.mode === 'custom' ? '按自定义战斗轴循环' : '按画面和技能状态智能战斗' }}</small>
+            <small>{{ strategyById.get(team.strategyId)?.mode === 'custom' ? '按自定义战斗轴循环' : '按角色策略、技能状态和协奏轮换' }}</small>
           </label>
         </div>
       </section>
@@ -401,6 +408,7 @@ function importJson() {
 </template>
 
 <style scoped>
+.roster-hint { color: var(--muted); line-height: 1.6; }
 .combat-library {
   --combat-tone: var(--plugin-accent, var(--accent));
   --combat-tint: color-mix(in srgb, var(--combat-tone) 8%, white);

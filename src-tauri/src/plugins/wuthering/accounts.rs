@@ -1,5 +1,5 @@
 use super::{
-    assist::{play_hud, Assist},
+    assist::{combat, play_hud, Assist},
     compact, daily, daily_page,
     farm::Farm,
     has, run_check, same, Check, Control, Line, Point,
@@ -879,9 +879,34 @@ impl<C: Control> Control for Verified<'_, C> {
         self.io.preflight()
     }
     fn read_combat(&self) -> Result<Vec<Line>, String> {
-        let lines = self.io.read_combat()?;
-        self.check(&lines)?;
-        Ok(lines)
+        Ok(self.read_combat_frame()?.lines)
+    }
+    fn read_combat_frame(&self) -> Result<combat::Frame, String> {
+        let frame = self.io.read_combat_frame()?;
+        self.check(&frame.lines)?;
+        Ok(frame)
+    }
+    fn hold_ability(
+        &self,
+        key: u16,
+        duration: Duration,
+        mut observe: impl FnMut(&[Line]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.io.hold_ability(key, duration, |lines| {
+            self.check(lines)?;
+            observe(lines)
+        })
+    }
+    fn hold_left(
+        &self,
+        point: Point,
+        duration: Duration,
+        mut observe: impl FnMut(&[Line]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.io.hold_left(point, duration, |lines| {
+            self.check(lines)?;
+            observe(lines)
+        })
     }
     fn read(&self, score: bool) -> Result<Vec<Line>, String> {
         let lines = self.io.read(score)?;
@@ -1182,6 +1207,63 @@ mod tests {
         io.twice(login, false);
         assert!(switch_account(&io, plan, 20).unwrap_err().contains("验证"));
         assert!(io.actions.borrow().is_empty());
+    }
+
+    #[test]
+    fn verified_combat_preserves_hud_and_guards_holds() {
+        struct TestControl;
+        impl Control for TestControl {
+            fn read(&self, _: bool) -> Result<Vec<Line>, String> {
+                Ok(world("UID:987222222"))
+            }
+            fn read_combat_frame(&self) -> Result<combat::Frame, String> {
+                Ok(combat::Frame {
+                    lines: self.read(false)?,
+                    concerto: None,
+                    ring: Some((combat::Element::Glacio, 3)),
+                    forte: true,
+                })
+            }
+            fn hold_ability(
+                &self,
+                key: u16,
+                _: Duration,
+                mut observe: impl FnMut(&[Line]) -> Result<(), String>,
+            ) -> Result<(), String> {
+                assert_eq!(key, 69);
+                observe(&self.read(false)?)?;
+                observe(&world("UID:987111111"))
+            }
+            fn wait(&self, _: u64) -> Result<(), String> {
+                unreachable!()
+            }
+            fn key(&self, _: u16) -> Result<(), String> {
+                unreachable!()
+            }
+            fn click(&self, _: Point) -> Result<(), String> {
+                unreachable!()
+            }
+            fn move_to(&self, _: Point) -> Result<(), String> {
+                unreachable!()
+            }
+            fn progress(&self, _: &str) {}
+        }
+        let verified = Verified {
+            io: &TestControl,
+            suffix: "222222",
+        };
+        let frame = verified.read_combat_frame().unwrap();
+        assert!(frame.forte);
+        assert_eq!(frame.ring, Some((combat::Element::Glacio, 3)));
+        let mut inspected = 0;
+        let error = verified
+            .hold_ability(69, Duration::from_millis(1400), |_| {
+                inspected += 1;
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(inspected, 1);
+        assert!(error.contains("账号变化"));
     }
 
     #[test]

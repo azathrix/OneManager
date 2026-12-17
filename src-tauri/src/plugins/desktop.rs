@@ -222,12 +222,31 @@ impl Session<'_> {
 
 impl Session<'_> {
     pub(super) fn send_key(&self, key: u16) -> Result<(), String> {
-        self.post_key(key, None)
+        self.post_key(key, None, || Ok(()))
     }
     pub(super) fn walk_forward_until(&self, release_at: Instant) -> Result<(), String> {
-        self.post_key(b'W'.into(), Some(release_at))
+        self.post_key(b'W'.into(), Some(release_at), || Ok(()))
     }
-    fn post_key(&self, key: u16, release_at: Option<Instant>) -> Result<(), String> {
+    pub(super) fn hold_ability_until(
+        &self,
+        key: u16,
+        until: Instant,
+        inspect: impl FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if !matches!(key, 69 | 82)
+            || until.saturating_duration_since(Instant::now())
+                > Duration::from_secs(if key == 82 { 8 } else { 5 })
+        {
+            return Err("长按技能或持续时间无效。".into());
+        }
+        self.post_key(key, Some(until), inspect)
+    }
+    fn post_key(
+        &self,
+        key: u16,
+        release_at: Option<Instant>,
+        mut inspect: impl FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
         let hwnd = self.target()?;
         let scan = unsafe { MapVirtualKeyW(key.into(), MAPVK_VK_TO_VSC) };
         if !(1..=255).contains(&scan) {
@@ -253,7 +272,7 @@ impl Session<'_> {
             self.0.check()?;
             self.1.check_owner()?;
             if Instant::now() >= end {
-                return Err("移动前已超时。".into());
+                return Err("按键前已超时。".into());
             }
             hold_with_release(
                 || post(WM_KEYDOWN, down),
@@ -261,6 +280,7 @@ impl Session<'_> {
                     while Instant::now() < end {
                         self.0.check()?;
                         self.1.check()?;
+                        inspect()?;
                         thread::sleep(
                             end.saturating_duration_since(Instant::now())
                                 .min(Duration::from_millis(25)),

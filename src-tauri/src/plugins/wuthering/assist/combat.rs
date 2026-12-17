@@ -6,9 +6,10 @@ use std::time::Duration;
 
 mod axis;
 mod hud;
+mod profiles;
 mod rotation;
 pub(in crate::plugins::wuthering) use axis::RotationStep;
-pub(in crate::plugins::wuthering) use hud::{full_concerto, Element, Frame};
+pub(in crate::plugins::wuthering) use hud::{read_hud, Element, Frame};
 use rotation::{Character, Move, Visit, VisitAction};
 use Move::{Attack, Echo, Liberation, Resonance};
 
@@ -29,6 +30,7 @@ pub(in crate::plugins::wuthering) struct Settings {
     liberation: bool,
     echo: bool,
     rotate: bool,
+    profiles: [Option<profiles::Profile>; 3],
     roster: Option<[Character; 3]>,
     healer: Option<u8>,
     threshold: u8,
@@ -70,12 +72,27 @@ impl Settings {
             liberation,
             echo,
             rotate,
+            profiles: roster.map_or([None; 3], |items: [Character; 3]| {
+                items.map(|item| match item {
+                    Character::Profile(p) => Some(p),
+                    _ => None,
+                })
+            }),
             roster,
             healer: (healer != 0).then_some(healer),
             threshold,
             heavy_attack: Duration::ZERO,
             rotation: Vec::new(),
         })
+    }
+
+    pub(in crate::plugins::wuthering) fn with_profiles(mut self, enabled: bool) -> Self {
+        if enabled || self.profiles.iter().any(Option::is_some) {
+            if let Some(roster) = self.roster {
+                self.profiles = roster.map(|c| profiles::Profile::find(c.name()));
+            }
+        }
+        self
     }
 
     pub(in crate::plugins::wuthering) fn with_rotation(
@@ -195,6 +212,8 @@ struct Sight<'a> {
     previous: &'a [Line],
     current: &'a [Line],
     concerto: Option<Element>,
+    ring: Option<(Element, u8)>,
+    forte: bool,
 }
 
 impl Sight<'_> {
@@ -346,6 +365,7 @@ pub(in crate::plugins::wuthering) struct State {
     party: Party,
     visit: Visit,
     axis: axis::Cursor,
+    engine: profiles::Engine,
 }
 
 impl State {
@@ -359,7 +379,14 @@ impl State {
             party: Party::default(),
             visit: Visit::default(),
             axis: axis::Cursor::default(),
+            engine: profiles::Engine::default(),
         }
+    }
+
+    pub(in crate::plugins::wuthering) fn profile_engaged(&self) -> bool {
+        self.engaged
+            && self.settings.rotation.is_empty()
+            && self.settings.profiles.iter().any(Option::is_some)
     }
 
     pub(in crate::plugins::wuthering) fn uses_team(&self) -> bool {
@@ -406,6 +433,8 @@ impl State {
                 previous,
                 current,
                 concerto: None,
+                ring: None,
+                forte: false,
             },
             enemy_confirmed(previous, current),
             elapsed,
@@ -461,6 +490,12 @@ impl State {
             Sight {
                 previous,
                 current,
+                forte: previous.forte && current.forte,
+                ring: current.ring.filter(|(el, v)| {
+                    previous
+                        .ring
+                        .is_some_and(|(p, n)| p == *el && n.abs_diff(*v) <= 15)
+                }),
                 concerto: current
                     .concerto
                     .filter(|found| previous.concerto == Some(*found)),
@@ -530,6 +565,7 @@ impl State {
             self.party = Party::default();
             self.visit = Visit::default();
             self.axis = axis::Cursor::default();
+            self.engine = profiles::Engine::default();
             self.lost_since = None;
         } else if elapsed.saturating_sub(*self.lost_since.get_or_insert(elapsed)) >= HUD_TIMEOUT {
             return Err("战斗画面持续不明确，自动战斗已停止".into());
@@ -578,13 +614,28 @@ impl State {
             .map_or(Character::Generic, |team| team[slot as usize - 1]);
         if changed {
             self.visit = Visit::new(slot, character, elapsed);
+            self.engine.enter(slot, &self.settings.profiles, elapsed);
             io.progress(&format!("已识别 {slot} 号位，使用{}策略", character.name()));
         }
         if let Some(input) = self.start_heal(io, previous, current, slot, elapsed) {
             return Ok(Some(input));
         }
         let healing = self.party.healing.is_some();
-        match self.visit.next(io, &self.settings, sight, elapsed, healing) {
+        let decision = if self.settings.profiles[slot as usize - 1].is_some() {
+            match self.engine.step(&self.settings, sight, elapsed, healing)? {
+                profiles::Decision::Send(input) => {
+                    if healing && matches!(input, Input::Key(69 | 82) | Input::HoldAbility(..)) {
+                        self.visit.heal_attempted = true
+                    }
+                    return Ok(Some(input));
+                }
+                profiles::Decision::Wait => return Ok(None),
+                profiles::Decision::Leave => VisitAction::Complete("角色策略结束"),
+            }
+        } else {
+            self.visit.next(io, &self.settings, sight, elapsed, healing)
+        };
+        match decision {
             VisitAction::Wait => Ok(None),
             VisitAction::Send(action) => {
                 if matches!(action, Attack) && !healing && character.uses_periodic_heavy() {
@@ -606,11 +657,12 @@ impl State {
                     io.progress(&format!("{slot} 号位{detail}，尝试切回 {wounded} 号位"));
                     Ok(Some(self.party.switch_to(slot, wounded, elapsed)))
                 } else if self.settings.rotate {
-                    let target = slot % 3 + 1;
+                    let target = self.engine.next_slot(&self.settings, slot, elapsed);
                     io.progress(&format!("{slot} 号位{reason}，尝试切至 {target} 号位"));
                     Ok(Some(self.party.switch_to(slot, target, elapsed)))
                 } else {
                     self.visit = Visit::new(slot, character, elapsed);
+                    self.engine.enter(slot, &self.settings.profiles, elapsed);
                     Ok(Some(Attack.input(Duration::ZERO)))
                 }
             }
@@ -626,7 +678,10 @@ impl State {
         elapsed: Duration,
     ) -> Option<Input> {
         let healer = self.settings.healer.filter(|&healer| healer != slot)?;
-        if self.party.healing.is_some()
+        if !self
+            .engine
+            .can_enter(&self.settings, healer, elapsed, false)
+            || self.party.healing.is_some()
             || self
                 .party
                 .last_heal

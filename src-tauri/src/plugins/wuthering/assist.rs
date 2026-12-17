@@ -55,6 +55,8 @@ pub(super) enum Assist {
         #[serde(default)]
         team_characters: String,
         #[serde(default)]
+        use_profiles: bool,
+        #[serde(default)]
         healer_slot: u8,
         #[serde(default = "default_heal_percent")]
         heal_below_percent: u8,
@@ -89,6 +91,8 @@ pub(super) enum Assist {
         heavy_attack_ms: u64,
         #[serde(default)]
         team_characters: String,
+        #[serde(default)]
+        use_profiles: bool,
         #[serde(default)]
         healer_slot: u8,
         #[serde(default = "default_heal_percent")]
@@ -221,6 +225,7 @@ impl Assist {
             rotate_team,
             heavy_attack_ms,
             team_characters,
+            use_profiles,
             healer_slot,
             heal_below_percent,
             rotation,
@@ -233,6 +238,7 @@ impl Assist {
             rotate_team,
             heavy_attack_ms,
             team_characters,
+            use_profiles,
             healer_slot,
             heal_below_percent,
             rotation,
@@ -250,6 +256,7 @@ impl Assist {
             *healer_slot,
             *heal_below_percent,
         )?
+        .with_profiles(*use_profiles)
         .with_heavy_attack(*heavy_attack_ms)?
         .with_rotation(rotation)?;
         Ok((!matches!(
@@ -325,12 +332,11 @@ impl Assist {
                 (_, text) => Err(text),
             };
         }
-        let interval = Duration::from_millis(interval_ms);
         let start = Instant::now();
         let deadline = (seconds > 0).then(|| start + Duration::from_secs(seconds));
-        let mut samples = deadline.map(|_| seconds * 1000 / interval_ms);
         let options = self.options();
         let mut combat = self.combat_options()?.map(combat::State::new);
+        let mut sample_budget = deadline.map(|_| seconds * 1000);
         let team_ocr = combat.as_ref().is_some_and(combat::State::uses_team);
         let read = || {
             if team_ocr {
@@ -352,11 +358,17 @@ impl Assist {
         let mut previous = options.observe(&previous_lines, false)?;
 
         loop {
-            if let Some(left) = &mut samples {
-                if *left == 0 {
+            let interval_ms = if combat.as_ref().is_some_and(combat::State::profile_engaged) {
+                interval_ms.min(150)
+            } else {
+                interval_ms
+            };
+            let interval = Duration::from_millis(interval_ms);
+            if let Some(left) = &mut sample_budget {
+                if *left < interval_ms {
                     break;
                 }
-                *left -= 1;
+                *left -= interval_ms;
             }
             if deadline.is_some_and(|end| end.saturating_duration_since(Instant::now()) <= interval)
             {
@@ -483,6 +495,7 @@ pub(super) enum Input {
     Click(Point),
     HoldLeft(Point, Duration),
     RotationHeavy(Point, Duration),
+    HoldAbility(u16, Duration),
     Key(u16),
     Move(Point),
 }
@@ -495,6 +508,7 @@ impl Input {
                 io.hold_left(point, duration, combat::watch_hold)
             }
             Self::Key(key) => io.key(key),
+            Self::HoldAbility(key, duration) => io.hold_ability(key, duration, combat::watch_hold),
             Self::Move(point) => io.move_to(point),
         }
     }
@@ -520,6 +534,13 @@ impl Input {
             return Err("战斗观察时限已到。".into());
         }
         match self {
+            Self::HoldAbility(_, duration) if remaining.is_some_and(|left| left < duration) => {
+                Err("战斗观察时限不足以完成技能长按。".into())
+            }
+            Self::HoldAbility(key, duration) => io.hold_ability(key, duration, |lines| {
+                combat::watch_hold(lines)?;
+                observe(lines)
+            }),
             Self::HoldLeft(point, duration) if remaining.is_some_and(|left| left < duration) => {
                 io.click(point)
             }
@@ -1001,6 +1022,20 @@ mod tests {
             Ok(())
         }
 
+        fn hold_ability(
+            &self,
+            key: u16,
+            duration: Duration,
+            mut observe: impl FnMut(&[Line]) -> Result<(), String>,
+        ) -> Result<(), String> {
+            self.sent
+                .borrow_mut()
+                .push(Input::HoldAbility(key, duration));
+            let result = self.held_frames.iter().try_for_each(|frame| observe(frame));
+            self.released.set(self.released.get() + 1);
+            result
+        }
+
         fn hold_left(
             &self,
             point: Point,
@@ -1068,6 +1103,88 @@ mod tests {
             }
         }
         frame
+    }
+
+    #[test]
+    fn profile_burst_waits_for_confirmation_and_hands_off_to_the_next_slot() {
+        let io = Fake::default();
+        let mut data = combo();
+        data["params"]["autoCombat"] = json!(true);
+        data["params"]["teamCharacters"] = json!("忌炎，尤诺·6链，莉莉");
+        data["params"]["useLiberation"] = json!(true);
+        data["params"]["rotateTeam"] = json!(true);
+        data["params"]["useProfiles"] = json!(true);
+        let task: Assist = serde_json::from_value(data).unwrap();
+        let mut state = combat::State::new(task.combat_options().unwrap().unwrap());
+        let live = combat::Frame::from(fight(1, "12000/12000"));
+        let mut burst = live.clone();
+        burst.lines.push(line("14.0", 0.94, 0.90));
+        let mut tick = |a: &combat::Frame, b: &combat::Frame, t| {
+            state
+                .next_frame(&io, a, b, Duration::from_millis(t))
+                .unwrap()
+        };
+        assert!(matches!(tick(&live, &live, 0), Some(Input::Key(82))));
+        assert!(tick(&live, &burst, 180).is_none());
+        assert!(matches!(tick(&burst, &burst, 360), Some(Input::Key(69))));
+        let mut cd = burst.clone();
+        cd.lines.push(line("3.0", 0.84, 0.90));
+        assert!(matches!(tick(&cd, &cd, 620), Some(Input::Click(_))));
+        assert!(matches!(tick(&cd, &cd, 12500), Some(Input::Key(50))));
+        let next = combat::Frame::from(fight(2, "12000/12000"));
+        assert!(tick(&cd, &next, 12800).is_none());
+        tick(&next, &next, 13000);
+        assert!(io.messages.borrow().iter().any(|s| s.contains("尤诺·6链")));
+    }
+
+    #[test]
+    fn ability_hold_observes_the_same_stage_guard_as_heavy_attacks() {
+        let io = Fake {
+            held_frames: vec![fight(1, "12000/12000")],
+            ..Default::default()
+        };
+        let result =
+            Input::HoldAbility(69, Duration::from_secs(1))
+                .send_combat_guarded(&io, None, |_| Err("场次已切换".into()));
+        assert_eq!(result, Err("场次已切换".into()));
+        assert_eq!(io.released.get(), 1);
+    }
+
+    #[test]
+    fn custom_rotation_takes_precedence_over_new_profiles() {
+        let io = Fake::default();
+        let settings = combat::Settings::new(
+            true,
+            true,
+            true,
+            true,
+            "今汐，千咲·主输出，漂泊者·气动",
+            0,
+            40,
+        )
+        .unwrap()
+        .with_profiles(true)
+        .with_rotation(
+            &serde_json::from_value::<Vec<combat::RotationStep>>(
+                json!([{"slot":1,"action":"jump","ms":450}]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let mut state = combat::State::new(settings);
+        let live = combat::Frame::from(fight(1, "12000/12000"));
+        assert!(matches!(
+            state.next_frame(&io, &live, &live, Duration::ZERO).unwrap(),
+            Some(Input::Key(32))
+        ));
+        assert!(state
+            .next_frame(&io, &live, &live, Duration::from_millis(160))
+            .unwrap()
+            .is_none());
+        assert!(Input::HoldAbility(69, Duration::from_secs(1))
+            .send_combat(&io, Instant::now() + Duration::from_millis(100))
+            .unwrap_err()
+            .contains("时限不足"));
     }
 
     #[test]

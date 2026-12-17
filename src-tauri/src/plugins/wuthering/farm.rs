@@ -99,6 +99,7 @@ pub(super) struct FarmCombat {
     use_echo_skill: bool,
     rotate_team: bool,
     team_characters: String,
+    use_profiles: bool,
     healer_slot: u8,
     heal_below_percent: Option<u8>,
     heavy_attack_ms: u64,
@@ -116,6 +117,7 @@ impl FarmCombat {
             self.healer_slot,
             self.heal_below_percent.unwrap_or(40),
         )?
+        .with_profiles(self.use_profiles)
         .with_heavy_attack(self.heavy_attack_ms)?
         .with_rotation(&self.rotation)
     }
@@ -654,9 +656,9 @@ impl Pair {
         Ok(pair)
     }
     fn read_encounter(io: &impl Control) -> Result<Self, String> {
-        Self::read_for_combat(io, false)
+        Self::read_for_combat(io, false, false)
     }
-    fn read_for_combat(io: &impl Control, team: bool) -> Result<Self, String> {
+    fn read_for_combat(io: &impl Control, team: bool, fighting: bool) -> Result<Self, String> {
         let read = || {
             if team {
                 io.read_combat_frame()
@@ -665,7 +667,7 @@ impl Pair {
             }
         };
         let a = read()?;
-        io.wait(350)?;
+        io.wait(if fighting { 150 } else { 350 })?;
         let b = read()?;
         if !safe(&a) || !safe(&b) {
             return Err("检测到资源不足、挑战失败或其他需人工处理的提示，已停止。".into());
@@ -1304,7 +1306,7 @@ impl Plan<'_> {
         let mut route = routes::Approach::default();
         let mut arena = materials::Approach::default();
         while Instant::now() < deadline {
-            let p = Pair::read_for_combat(io, combat.uses_team())?;
+            let p = Pair::read_for_combat(io, combat.uses_team(), combat.profile_engaged())?;
             if self.approach_target && !material && !fought {
                 route.check(&p, target)?;
             }
@@ -1529,7 +1531,7 @@ impl Plan<'_> {
                     previous.clear();
                     continue;
                 }
-                if combat.rotation_engaged() {
+                if combat.rotation_engaged() || combat.profile_engaged() {
                     continue;
                 }
             }

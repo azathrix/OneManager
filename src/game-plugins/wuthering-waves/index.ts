@@ -3,6 +3,6 @@ import Detail from './Detail.vue'
 import { presentation } from './presentation'
 
 export default {
-  api: 1, gameId: 'wuthering-waves', version: '0.3.28',
+  api: 1, gameId: 'wuthering-waves', version: '0.3.30',
   detail: Detail, ...presentation,
 } satisfies PluginUI

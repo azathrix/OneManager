@@ -8,7 +8,7 @@ import {
   type CombatLibrary, type CombatStrategy, type CombatTeam, type RotationStep,
 } from './combatLibrary'
 
-const props = defineProps<{ page: 'teams' | 'combat'; disabled: boolean }>()
+const props = defineProps<{ page: 'teams' | 'combat'; disabled: boolean; dirty: boolean }>()
 const library = defineModel<CombatLibrary>('library', { required: true })
 const uid = useId()
 const selectedTeamId = ref('')
@@ -37,6 +37,23 @@ const exportText = computed(() => JSON.stringify({ formatVersion: 1, ...library.
 const issue = computed(() => libraryIssue(library.value))
 const jsonInput = ref<HTMLTextAreaElement>()
 const jsonStatus = ref('')
+const undo = ref<{ before: CombatLibrary; after: string; team: string; strategy: string }>()
+const canUndo = computed(() => props.dirty && undo.value?.after === JSON.stringify(library.value))
+watch(() => props.dirty, dirty => {
+  if (!dirty) {
+    undo.value = undefined
+    jsonStatus.value = ''
+  }
+})
+function rollbackImport() {
+  if (!canUndo.value || !undo.value || props.disabled) return
+  const snapshot = undo.value
+  library.value = snapshot.before
+  selectedTeamId.value = snapshot.team
+  selectedStrategyId.value = snapshot.strategy
+  undo.value = undefined
+  jsonStatus.value = '已撤销本次导入。'
+}
 const nameInput = ref<HTMLInputElement>()
 const moveStatus = ref('')
 
@@ -208,6 +225,11 @@ function importJson() {
   const plan = preview.value
   if (props.disabled || !plan?.imported) return
   const { teams, strategies, imported, nextTeam, nextStrategy } = plan
+  undo.value = {
+    before: JSON.parse(JSON.stringify(library.value)),
+    after: JSON.stringify({ teams, strategies }),
+    team: selectedTeamId.value, strategy: selectedStrategyId.value,
+  }
   if (nextTeam) selectedTeamId.value = nextTeam.id
   if (nextStrategy) selectedStrategyId.value = nextStrategy.id
   library.value = { teams, strategies }
@@ -252,7 +274,9 @@ function importJson() {
       </div>
       <button v-else class="btn outline" type="button" data-testid="combat-json-apply" :disabled="disabled || !preview?.imported" @click="importJson">确认导入</button>
     </section>
-    <p v-if="jsonStatus" class="message" role="status">{{ jsonStatus }}</p>
+    <p v-if="jsonStatus" class="message" role="status">{{ jsonStatus }}
+      <button v-if="canUndo" class="btn outline" type="button" data-testid="undo-import" :disabled="disabled" @click="rollbackImport">撤销本次导入</button>
+    </p>
 
     <div v-if="page === 'teams'" class="library-grid">
       <aside class="entry-panel" aria-label="队伍列表">

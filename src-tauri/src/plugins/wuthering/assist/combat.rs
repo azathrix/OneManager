@@ -678,13 +678,13 @@ impl State {
         let (previous, current) = (sight.previous, sight.current);
         check_fault(previous, current)?;
         if menu_or_tool(current) || menu_or_tool(previous) {
-            self.observe_end(previous, current, elapsed)?;
+            self.observe_end(io, previous, current, elapsed)?;
             return Ok(None);
         }
         self.party.check_timeout(elapsed)?;
         self.engine.animation(confirmed, elapsed, &sight);
         if !confirmed {
-            self.observe_end(previous, current, elapsed)?;
+            self.observe_end(io, previous, current, elapsed)?;
             return Ok(None);
         }
         if let Some(roster) = self.settings.roster {
@@ -719,6 +719,7 @@ impl State {
 
     fn observe_end(
         &mut self,
+        io: &impl Control,
         previous: &[Line],
         current: &[Line],
         elapsed: Duration,
@@ -743,6 +744,9 @@ impl State {
             self.party = Party::default();
             self.visit = Visit::default();
             self.axis = axis::Cursor::default();
+            if let Some(report) = self.engine.visit_report(&self.settings) {
+                io.progress(&report)
+            }
             self.engine = profiles::Engine::default();
             if let Some(roster) = self.settings.roster {
                 for (i, c) in roster.iter().enumerate() {
@@ -804,6 +808,9 @@ impl State {
             c => c,
         };
         if changed {
+            if let Some(report) = self.engine.visit_report(&self.settings) {
+                io.progress(&report)
+            }
             self.visit = Visit::new(slot, character, elapsed);
             self.engine.enter(slot, &self.settings.profiles, elapsed);
             io.progress(&format!("已识别 {slot} 号位，使用{}策略", character.name()));
@@ -852,6 +859,9 @@ impl State {
                     io.progress(&format!("{slot} 号位{reason}，尝试切至 {target} 号位"));
                     Ok(Some(self.party.switch_to(slot, target, elapsed)))
                 } else {
+                    if let Some(report) = self.engine.visit_report(&self.settings) {
+                        io.progress(&report)
+                    }
                     self.visit = Visit::new(slot, character, elapsed);
                     self.engine.enter(slot, &self.settings.profiles, elapsed);
                     Ok(Some(Attack.input(Duration::ZERO)))

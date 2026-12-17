@@ -116,7 +116,7 @@ function requestWorkspaceSave() {
   if (!groups.length) return void save()
   void ask({
     heading: '同步方案到定时任务？',
-    message: formatGroups(groups) + '已开启定时。请核对培养目标、波片上限和队伍。下次运行会使用更新后的方案，已入队的任务保持原配置。',
+    message: formatGroups(groups) + '已开启定时。将更新任务表「' + changes.map(([profile]) => profile.name).join('」「') + '」。请核对培养目标、波片上限和队伍。下次运行会使用更新后的方案，已入队的任务保持原配置。',
     label: '确认并保存', action: save,
   })
 }
@@ -526,7 +526,7 @@ watch(() => dirty.value || pathDirty.value || workspaceDirty.value, value => pro
       </nav>
 
       <section v-if="enhanced && tab !== 'tasks' && tab !== 'settings'" class="workspace">
-        <WutheringCombat v-if="tab === 'teams' || tab === 'combat'" :page="tab" v-model:library="workspace.library" :disabled="busy || disabled"/>
+        <WutheringCombat v-if="tab === 'teams' || tab === 'combat'" :page="tab" :dirty="workspaceDirty" v-model:library="workspace.library" :disabled="busy || disabled"/>
         <WutheringOptions v-else :page="tab" v-model:data="workspace" :disabled="busy || disabled" :running="!!running"
           :blocked="issue || blocked" @start="requestResident" @stop="api.stopResident()"/>
         <footer class="editor-actions">

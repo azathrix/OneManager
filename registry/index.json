@@ -11,10 +11,10 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.28",
-      "notes": "智能轮换根据解放冷却复核补偿动画时间。守岸人延奏后支持空中闪避。手写轴增加等待声骸、解放冷却和重击期间施放解放。",
-      "sha256": "91fc75ebcc9f969ddfe738bd671b0c9795cfb4c6b5921265d0331d7379360c3b",
-      "uiSha256": "80919e2040bb0cabd32717f90590ab1611ec283b4146ca20760327bae775af4d",
+      "version": "0.3.30",
+      "notes": "智能轮换记录离场时观察到的技能冷却。导入队伍可立即撤销，保存前显示关联的定时任务表。",
+      "sha256": "c2c8350b3bffd703ed749453d419863f6307fc6d85798131cbb4de7975fd42ca",
+      "uiSha256": "a88977c88956dc3db1125533de81f540fc1b146ecc5c414bcd030e79d0680c11",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

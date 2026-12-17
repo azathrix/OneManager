@@ -1188,6 +1188,11 @@ mod tests {
         assert!(tick(&cd, &next, 12800).is_none());
         tick(&next, &next, 13000);
         assert!(io.messages.borrow().iter().any(|s| s.contains("尤诺·6链")));
+        assert!(io
+            .messages
+            .borrow()
+            .iter()
+            .any(|s| s.contains("忌炎") && s.contains("技能冷却 1 次") && s.contains("解放 1 次")));
     }
 
     #[test]

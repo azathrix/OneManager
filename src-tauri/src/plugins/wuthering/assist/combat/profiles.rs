@@ -178,6 +178,7 @@ pub(super) struct Engine {
     shore_uses: u8,
     air_dodged: bool,
     freeze_start: Option<Duration>,
+    casts: [u16; 3],
     entered: u64,
     ready: u64,
     pending: [Option<u64>; 3],
@@ -243,6 +244,14 @@ impl Engine {
         self.air_dodged = true;
         self.shore_uses -= 1;
         true
+    }
+
+    pub(super) fn visit_report(&self, settings: &Settings) -> Option<String> {
+        let index = self.slot.checked_sub(1)?;
+        let name = settings.profiles[index]?.name;
+        let [skill, echo, ult] = self.casts;
+        let unresolved = self.pending.iter().flatten().count();
+        Some(format!("{} 号位 {name} · 观察到技能冷却 {skill} 次、声骸 {echo} 次、解放 {ult} 次，离场时待确认 {unresolved} 项",self.slot))
     }
 
     pub(super) fn can_enter(
@@ -355,6 +364,7 @@ impl Engine {
         self.ready = self.entered;
         self.freeze_start = None;
         self.air_dodged = false;
+        self.casts = [0; 3];
         self.pending = [None; 3];
         self.confirmed = None;
         let old = &mut self.slots[next];
@@ -394,6 +404,7 @@ impl Engine {
         {
             if let Some(at) = self.pending[i] {
                 if key.cooling_down(sight.previous) && key.cooling_down(sight.current) {
+                    self.casts[i] = self.casts[i].saturating_add(1);
                     self.confirmed = Some(action);
                     self.pending[i] = None;
                 } else if now.saturating_sub(at) >= if Some(action) == retry { 550 } else { 1500 } {

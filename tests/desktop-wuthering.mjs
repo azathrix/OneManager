@@ -130,7 +130,11 @@ export function registerWutheringDesktopTests({
     delete exported.formatVersion
     await id('combat-json-input').fill(JSON.stringify(exported))
     await expect(id('combat-preview')).toContainText('2 支队伍')
-    await id('combat-json-toggle').click()
+    await id('combat-json-apply').click()
+    await expect(id('team-select')).toHaveCount(4)
+    await id('undo-import').click()
+    await expect(id('team-select')).toHaveCount(2)
+    await expect(id('workspace-save')).toBeDisabled()
     await tab('options')
     await id('hotkey-0').selectOption('Q')
     await expect(id('workspace-save')).toBeDisabled()

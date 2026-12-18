@@ -11,13 +11,23 @@ mod vision;
 
 use chrono::Utc;
 use scheduler::game_settings::GameSettings;
-use scheduler::{Group, Profile, RunMode, Scheduler, Snapshot};
+use scheduler::{
+    ArchivedPluginData, Group, InstallImpact, Profile, RunMode, Scheduler, Snapshot,
+};
+use serde::Serialize;
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use tauri::{Emitter, Manager, State};
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunLiveEventPayload {
+    run_id: String,
+    event: om_engine::protocol::LiveEvent,
+}
 
 struct Engine(Arc<Mutex<Scheduler>>);
 
@@ -48,10 +58,27 @@ async fn diagnose_game(
     engine: State<'_, Engine>,
     game_id: String,
 ) -> Result<plugins::Diagnosis, String> {
-    let path = engine.lock()?.diagnostic_path(&game_id)?;
-    tauri::async_runtime::spawn_blocking(move || plugins::diagnose(&game_id, &path))
-        .await
-        .map_err(|_| "后台诊断异常结束。".to_string())?
+    let (path, capture_backend, input_backend, workspace) =
+        engine.lock()?.diagnostic_info(&game_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins::diagnose(&game_id, &path, capture_backend, input_backend, workspace)
+    })
+    .await
+    .map_err(|_| "后台诊断异常结束。".to_string())?
+}
+
+#[tauri::command]
+async fn inspect_install_impact(
+    engine: State<'_, Engine>,
+    game_id: String,
+    sha256: String,
+) -> Result<InstallImpact, String> {
+    let shared = engine.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        repository::inspect_install_impact(&game_id, &sha256, &Engine(shared))
+    })
+    .await
+    .map_err(|_| "检查安装影响时发生异常。".to_string())?
 }
 
 #[tauri::command]
@@ -61,6 +88,7 @@ async fn install_game(
     sha256: String,
     ui_sha256: Option<String>,
     automatic: Option<bool>,
+    confirm_archive: Option<bool>,
 ) -> Result<(), String> {
     let shared = engine.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -69,11 +97,20 @@ async fn install_game(
             automatic.unwrap_or(false),
             &sha256,
             ui_sha256.as_deref(),
+            confirm_archive.unwrap_or(false),
             &Engine(shared),
         )
     })
     .await
     .map_err(|_| "下载插件时发生异常。".to_string())?
+}
+
+#[tauri::command]
+fn archived_plugin_data(
+    engine: State<Engine>,
+    game_id: Option<String>,
+) -> Result<Vec<ArchivedPluginData>, String> {
+    engine.lock()?.archived_plugin_data(game_id.as_deref())
 }
 
 #[tauri::command]
@@ -91,10 +128,17 @@ fn save_game_path(
     game_path: String,
     confirmed_groups: Vec<String>,
     launch_on_demand: bool,
+    capture_backend: Option<String>,
+    input_backend: Option<String>,
 ) -> Result<(), String> {
-    engine
-        .lock()?
-        .save_game_path(&game_id, &game_path, &confirmed_groups, launch_on_demand)
+    engine.lock()?.save_game_path_with_backends(
+        &game_id,
+        &game_path,
+        &confirmed_groups,
+        launch_on_demand,
+        capture_backend.as_deref(),
+        input_backend.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -230,6 +274,16 @@ fn cancel_run(engine: State<Engine>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn pause_run(engine: State<Engine>, id: String, paused: bool) -> Result<(), String> {
+    engine.lock()?.pause_run(&id, paused)
+}
+
+#[tauri::command]
+fn set_live_preview(enabled: bool) -> Result<(), String> {
+    plugins::set_live_preview(enabled)
+}
+
+#[tauri::command]
 fn report_ids(engine: State<Engine>, filter: String) -> Result<Vec<String>, String> {
     engine.lock()?.report_ids(&filter)
 }
@@ -268,6 +322,9 @@ fn main() {
     if updater::dispatch() {
         return;
     }
+    if let Some(code) = om_engine::runner::dispatch_args(std::env::args()) {
+        std::process::exit(code);
+    }
     // 已停用的子会话启动参数也不能落入正常的桌面调度器。
     if matches!(
         std::env::args().nth(1).as_deref(),
@@ -305,7 +362,9 @@ fn main() {
             snapshot,
             game_settings,
             diagnose_game,
+            inspect_install_impact,
             install_game,
+            archived_plugin_data,
             disable_game,
             save_game_path,
             order_profiles,
@@ -330,7 +389,9 @@ fn main() {
             run_group,
             run_profile,
             set_paused,
-            cancel_run
+            cancel_run,
+            pause_run,
+            set_live_preview
         ])
         .setup(move |app| {
             if testing {
@@ -342,8 +403,12 @@ fn main() {
             let dir = test_dir.unwrap_or(app.path().app_local_data_dir()?);
             std::fs::create_dir_all(&dir)?;
             repository::initialize(&dir, testing)?;
-            let scheduler = Scheduler::open(&dir.join("groups.sqlite3"), now())
+            let mut scheduler = Scheduler::open(&dir.join("groups.sqlite3"), now())
                 .map_err(std::io::Error::other)?;
+            let live_handle = app.handle().clone();
+            scheduler.set_live_event_sink(Arc::new(move |run_id, event| {
+                let _ = live_handle.emit("run-live-event", RunLiveEventPayload { run_id, event });
+            }));
             let engine = Arc::new(Mutex::new(scheduler));
             app.manage(Engine(engine.clone()));
             let handle = app.handle().clone();

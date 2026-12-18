@@ -786,7 +786,7 @@ fn reopen_mock_scheduler(scheduler: Scheduler, path: &Path, now: i64) -> Schedul
     let validate_task = scheduler.validate_task;
     let execute_task = Arc::clone(&scheduler.execute_task);
     drop(scheduler);
-    Scheduler::open_with_plugins(path, now, validate_task, execute_task).unwrap()
+    Scheduler::open_with_context_plugins(path, now, validate_task, execute_task).unwrap()
 }
 
 fn save_profile(scheduler: &mut Scheduler, game_id: &str, name: &str, value: u32) -> Profile {
@@ -1625,7 +1625,7 @@ fn valid_live_group_queues_at_its_local_minute_once_per_day_across_restarts() {
     let execute_task = Arc::clone(&scheduler.execute_task);
     drop(scheduler);
     let reopened = started + 3;
-    let mut scheduler = Scheduler::open_with_plugins(
+    let mut scheduler = Scheduler::open_with_context_plugins(
         &directory.path().join("test.db"),
         reopened,
         validate_task,

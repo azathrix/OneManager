@@ -9,6 +9,9 @@ export interface GameSettings {
   paths: string[]
   profileOrder: string[]
   workspace?: unknown
+  // 空值表示使用插件推荐的方式。
+  captureBackend?: string | null
+  inputBackend?: string | null
 }
 export interface Rule { profileId: string; days: number }
 export interface Item {
@@ -59,16 +62,78 @@ export interface Profile {
   config: Record<string, unknown>
 }
 export interface Snapshot { paused?: boolean; groups: Group[]; runs: Run[]; profiles: Profile[] }
+// 插件 manifest 声明的通用表单字段，由 SchemaField.vue 渲染与校验。
+export interface SchemaCondition { field: string; eq?: unknown; ne?: unknown; in?: unknown[] }
+export interface SchemaOption { value: string | number | boolean; label: string; description?: string }
+interface SchemaFieldBase {
+  key: string
+  label: string
+  default?: unknown
+  help?: string
+  group?: string
+  advanced?: boolean
+  sensitive?: boolean
+  visibleWhen?: SchemaCondition
+}
+export type SchemaField = SchemaFieldBase & (
+  | { type: 'boolean' }
+  | { type: 'integer' | 'number'; min?: number; max?: number; step?: number; unit?: string }
+  | { type: 'string'; minLength?: number; maxLength?: number; pattern?: string; placeholder?: string; multiline?: boolean }
+  | { type: 'select' | 'multiselect'; options: SchemaOption[] }
+  | { type: 'stringList'; maxItems?: number; itemPattern?: string }
+  | { type: 'hotkey'; forbidden?: string[]; conflictGroup?: string }
+  | { type: 'object'; fields: SchemaField[] }
+  | { type: 'array'; itemSchema: SchemaField; minItems?: number; maxItems?: number }
+)
+export interface SettingsSchema { tabs?: { id: string; label: string; fields: SchemaField[] }[]; fields?: SchemaField[] }
+export interface PluginPreset {
+  id: string
+  name: string
+  tasks: string[]
+  options?: Record<string, Record<string, unknown>>
+  page: string
+  effects: string
+  limits: string
+  review?: string
+}
+export interface PluginCapabilities {
+  capture?: string[]
+  recommendedCapture?: string
+  input?: string[]
+  recommendedInput?: string
+  launchOnDemand?: boolean
+  resident?: boolean
+}
+export interface PluginDependency {
+  id: string
+  kind: string
+  version: string
+  sha256: string
+  sizeBytes: number
+  required: boolean
+  repoPath?: string
+  url?: string
+  extractTo?: string
+}
 export interface PluginTask {
   id: string
   name: string
   description: string
   defaults: Record<string, unknown>
   category?: string
+  paramsSchema?: SchemaField[]
+  retryable?: boolean
+  needsGame?: boolean
+  resident?: boolean
+  page?: string
+  effects?: string
+  limits?: string
 }
 export interface Plugin {
   uiSha256?: string
-  protocol: 1
+  protocol: 1 | 2
+  kind?: 'native' | 'lua-pack'
+  minEngineVersion?: string
   canLaunch: boolean
   gameId: string
   name: string
@@ -78,7 +143,29 @@ export interface Plugin {
   taskId: string
   defaultConfig: Record<string, unknown>
   tasks: PluginTask[]
+  capabilities?: PluginCapabilities
+  settingsSchema?: SettingsSchema
+  presets?: PluginPreset[]
+  dependencies?: PluginDependency[]
 }
+
+// 插件运行时经 run-live-event 推送的实时事件（已规范化）。
+export interface LiveOverlay { x: number; y: number; w: number; h: number; label?: string; color?: string }
+export type LiveEvent =
+  | { kind: 'log'; tsMs: number; level: string; target: string; message: string }
+  | { kind: 'var'; key: string; value: unknown; label?: string }
+  | { kind: 'framePreview'; tsMs: number; width: number; height: number; jpegBase64: string; overlays: LiveOverlay[] }
+  | { kind: 'paused'; paused: boolean }
+export interface LiveLog { seq: number; tsMs: number; level: string; target: string; message: string }
+export interface LiveState {
+  runId: string
+  logs: LiveLog[]
+  vars: { key: string; value: unknown; label?: string }[]
+  frame?: Extract<LiveEvent, { kind: 'framePreview' }>
+  paused: boolean
+  error: string
+}
+export interface InstallImpact { incompatibleProfiles: string[]; affectedGroups: string[] }
 
 export function profileItem(profile: Profile): Item {
   return {

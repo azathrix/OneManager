@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { ChevronLeft, LoaderCircle } from '@lucide/vue'
 import { coverFor, type GameSettings, type Item, type Run, type Group, type Plugin, type Profile } from './model'
 import type { FeedEntry } from './useScheduler'
-import type { DetailHandle, DetailProps, GameApi } from './game-plugins/sdk/types'
+import type { DetailHandle, DetailProps, GameApi, GameBackends } from './game-plugins/sdk/types'
 import { installedUI, uiError } from './pluginRuntime'
 import GameCatalog from './plugins/GameCatalog.vue'
 import GenericSettings, { validGenericConfig } from './plugins/GenericSettings.vue'
@@ -29,7 +29,7 @@ const props = defineProps<{
   saveWorkspace: (params: Record<string, unknown>) => Promise<boolean>
   installGame: (id: string) => Promise<boolean | undefined>
   disableGame: (id: string) => Promise<boolean>
-  savePath: (id: string, path: string, confirmedGroups: string[], launchOnDemand: boolean) => Promise<boolean>
+  savePath: (id: string, path: string, confirmedGroups: string[], launchOnDemand: boolean, backends?: GameBackends) => Promise<boolean>
   orderProfiles: (id: string, ids: string[]) => Promise<boolean>
   saveProfile: (profile: Profile, confirmedGroups: string[]) => Promise<Profile | undefined>
   deleteProfile: (id: string) => Promise<boolean>
@@ -126,7 +126,7 @@ const api = computed<GameApi>(() => {
     dirty(value) { if (generation === session.value && gameId.value === id) dirty.value = value },
     refresh() { current(); emit('refresh', true) },
     diagnose() { current(); return invoke('diagnose_game', {gameId: id}) },
-    savePath(path, groups, launch) { current(); return props.savePath(id, path, groups, launch) },
+    savePath(path, groups, launch, backends) { current(); return props.savePath(id, path, groups, launch, backends) },
     saveWorkspace(params) { current(); return props.saveWorkspace({...params, gameId:id}) },
     orderProfiles(ids) { current(); return props.orderProfiles(id, ids) },
     saveProfile(profile, groups) {

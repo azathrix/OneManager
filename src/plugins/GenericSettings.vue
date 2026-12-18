@@ -1,5 +1,6 @@
 <script lang="ts">
-import type { Plugin, Profile } from '../model'
+import type { Plugin, PluginTask, Profile } from '../model'
+import { schemaDefaults, schemaValid } from './SchemaField.vue'
 
 type TaskRow = { id: string; taskId: string; enabled?: boolean; params: Record<string, unknown> }
 
@@ -19,15 +20,28 @@ function matchesDefault(value: unknown, example: unknown): boolean {
   return typeof value === typeof example
 }
 
+// 声明 paramsSchema 的任务以 Schema 默认值打底，再叠加 manifest defaults。
+export function taskDefaults(task: PluginTask | undefined): Record<string, unknown> | undefined {
+  if (!task) return
+  if (task.paramsSchema?.length) return { ...schemaDefaults(task.paramsSchema), ...(isRecord(task.defaults) ? task.defaults : {}) }
+  return isRecord(task.defaults) ? task.defaults : undefined
+}
+
 export function validGenericConfig(config: Profile['config'], plugin: Plugin): boolean {
   if (!isRecord(config) || ('gamePath' in config && typeof config.gamePath !== 'string')) return false
   const rows = config.tasks
   if (!Array.isArray(rows)) return false
-  const tasks = new Map(plugin.tasks.map(task => [task.id, task.defaults]))
+  const tasks = new Map(plugin.tasks.map(task => [task.id, task]))
   const ids = new Set<string>()
   for (const row of rows) {
     if (!taskRow(row) || !row.id.trim() || ids.has(row.id) || ('enabled' in row && typeof row.enabled !== 'boolean')) return false
-    const defaults = tasks.get(row.taskId)
+    const task = tasks.get(row.taskId)
+    if (task?.paramsSchema?.length) {
+      if (task.resident || !schemaValid(task.paramsSchema, row.params)) return false
+      ids.add(row.id)
+      continue
+    }
+    const defaults = task?.defaults
     if (!isRecord(defaults) || Object.entries(defaults).some(([key, example]) =>
       !Object.hasOwn(row.params, key) || !matchesDefault(row.params[key], example))) return false
     ids.add(row.id)
@@ -40,13 +54,21 @@ export function validGenericConfig(config: Profile['config'], plugin: Plugin): b
 import { computed, reactive, ref, useId } from 'vue'
 import { GripVertical, Plus, Trash2 } from '@lucide/vue'
 import { moveTo, useSortable } from './sortable'
+import SchemaField from './SchemaField.vue'
+import TaskPicker from './TaskPicker.vue'
 
 const props = defineProps<{ plugin: Plugin }>()
 const config = defineModel<Profile['config']>('config', { required: true })
 const uid = useId()
 const tasks = computed(() => new Map(props.plugin.tasks.map(task => [task.id, task])))
+// 常驻任务不进入任务表，由游戏设置里的常驻入口启动。
+const addable = computed(() => props.plugin.tasks.filter(task => !task.resident))
+const notes = computed(() => Object.fromEntries(addable.value.map(task => [task.id, {
+  page: task.page || '见任务说明', effects: task.effects || '见任务参数',
+}])))
+const showPicker = computed(() => addable.value.some(task => task.page || task.effects))
 const selectedId = ref('')
-const typeToAdd = ref(props.plugin.tasks[0]?.id ?? '')
+const typeToAdd = ref(addable.value[0]?.id ?? '')
 const jsonDrafts = reactive(new Map<string, string>())
 const rawRows = computed<unknown[]>(() => Array.isArray(config.value.tasks) ? config.value.tasks : [])
 const rows = computed(() => rawRows.value.map((value, index) => ({
@@ -64,11 +86,12 @@ function updateRows(tasks: unknown[]) {
   config.value = { ...config.value, tasks }
 }
 
-function addTask() {
-  const task = tasks.value.get(typeToAdd.value)
-  if (!task || !isRecord(task.defaults)) return
+function addTask(taskId = typeToAdd.value) {
+  const task = tasks.value.get(taskId)
+  const defaults = taskDefaults(task)
+  if (!task || !defaults || task.resident) return
   const id = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('')
-  const row: TaskRow = { id, taskId: task.id, params: JSON.parse(JSON.stringify(task.defaults)) }
+  const row: TaskRow = { id, taskId: task.id, params: JSON.parse(JSON.stringify(defaults)) }
   updateRows([...rawRows.value, row])
   selectedId.value = id
 }
@@ -151,17 +174,26 @@ function setParameter(key: string, event: Event) {
       <p v-if="!activeCount" class="muted">{{ rows.length ? '至少启用一项任务。' : '请添加至少一项任务。' }}</p>
       <div class="task-add">
         <select v-model="typeToAdd" data-testid="task-type-to-add" aria-label="选择要添加的任务">
-          <option v-for="task in plugin.tasks" :key="task.id" :value="task.id" :disabled="!isRecord(task.defaults)">{{ task.name }}</option>
+          <option v-for="task in addable" :key="task.id" :value="task.id" :disabled="!taskDefaults(task)">{{ task.name }}</option>
         </select>
-        <button type="button" class="btn outline" data-testid="task-add" :disabled="!isRecord(tasks.get(typeToAdd)?.defaults)"
-          @click="addTask"><Plus :size="16"/>添加任务</button>
+        <button type="button" class="btn outline" data-testid="task-add" :disabled="!taskDefaults(tasks.get(typeToAdd))"
+          @click="addTask()"><Plus :size="16"/>添加任务</button>
+        <TaskPicker v-if="showPicker" :game-name="plugin.name" :tasks="addable" :notes="notes" :full="false" @add="addTask"/>
       </div>
       <slot name="actions"/>
     </section>
 
     <section v-if="selected" :key="selected.id" class="task-details" :aria-labelledby="uid + '-parameters'">
       <h3 :id="uid + '-parameters'">{{ selectedTask?.name ?? selected.taskId }}</h3>
-      <template v-if="selectedTask && isRecord(selectedTask.defaults)">
+      <template v-if="selectedTask?.paramsSchema?.length">
+        <p v-if="selectedTask.description">{{ selectedTask.description }}</p>
+        <p v-if="selectedTask.limits" class="muted">{{ selectedTask.limits }}</p>
+        <SchemaField class="schema-parameters" :fields="selectedTask.paramsSchema" :model-value="selected.params"
+          @update:model-value="replaceTask(selected, { ...selected, params: $event })"/>
+        <p v-if="selectedTask.resident" class="failed" role="status">常驻任务不能保存到任务表，请移除此任务。</p>
+        <p v-else-if="!schemaValid(selectedTask.paramsSchema, selected.params)" class="failed" role="status">请修正标记的参数后保存。</p>
+      </template>
+      <template v-else-if="selectedTask && isRecord(selectedTask.defaults)">
         <p v-if="selectedTask.description">{{ selectedTask.description }}</p>
         <label v-for="(example, key) in selectedTask.defaults" :key="key" class="parameter"
           :class="{ 'boolean-field': typeof example === 'boolean' }">
@@ -213,6 +245,7 @@ h3 { font-size: 14px; margin: 4px 0 9px; }
 }
 .parameter textarea { resize: vertical; }
 .parameter [aria-invalid=true] { border-color: #bb4e58; outline: 1px solid #bb4e58; }
+.schema-parameters { margin-top: 9px; }
 @container (max-width: 670px) {
   .generic-editor.with-parameters { grid-template-columns: minmax(0, 1fr); }
 }

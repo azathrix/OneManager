@@ -1,0 +1,28 @@
+[package]
+name = "om-engine"
+# 引擎版本独立于管理器版本号，供插件清单的 minEngineVersion 比较。
+version = "0.4.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+regex = "1"
+base64 = "0.23.1"
+mlua = { version = "0.11", features = ["lua54", "vendored", "serialize"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+jpeg-encoder = "0.6"
+windows = { version = "0.61.3", features = [
+  "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
+  "Win32_Foundation", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Storage_Xps",
+  "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
+  "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_Security",
+  "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse",
+] }
+
+[dev-dependencies]
+tempfile = "3"

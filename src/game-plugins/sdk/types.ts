@@ -13,9 +13,11 @@ export interface TablePreset {
 }
 
 type Check = {Ok:string} | {Err:string}
+export interface GameBackends { captureBackend: string | null; inputBackend: string | null }
 export interface GameApi {
   saveWorkspace: (params: { expected: unknown; workspace: unknown; changes: [Profile, Profile['config']][]; confirmedGroups: string[] }) => Promise<boolean>
-  savePath: (path: string, confirmedGroups: string[], launchOnDemand: boolean) => Promise<boolean>
+  // backends 仅在插件声明 capabilities 时传入，空值表示使用插件推荐方式。
+  savePath: (path: string, confirmedGroups: string[], launchOnDemand: boolean, backends?: GameBackends) => Promise<boolean>
   orderProfiles: (ids: string[]) => Promise<boolean>
   saveProfile: (profile: Profile, confirmedGroups: string[]) => Promise<Profile | undefined>
   deleteProfile: (id: string) => Promise<boolean>

@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { BookOpen, Check, Copy, GripVertical, LayoutTemplate, Monitor, Play, Plus, RotateCw, Trash2 } from '@lucide/vue'
-import type { Group, Plugin, PluginTask, Profile } from '../../model'
+import { BookOpen, Check, Copy, GripVertical, LayoutTemplate, Monitor, Play, Plus, RotateCw, SlidersHorizontal, Square, Trash2 } from '@lucide/vue'
+import type { Group, Item, Plugin, PluginTask, Profile } from '../../model'
 import WindowDiagnosis from '../../plugins/WindowDiagnosis.vue'
+import SchemaField, { isRecord, schemaDefaults, schemaValid } from '../../plugins/SchemaField.vue'
+import { taskDefaults } from '../../plugins/GenericSettings.vue'
 import { moveTo, useSortable } from '../../plugins/sortable'
 import Plan from './Plan.vue'
 import type { DetailProps, PluginUI, TablePreset } from './types'
@@ -28,7 +30,7 @@ const profiles = computed(() => {
   return props.profiles.filter(profile => profile.gameId === props.plugin.gameId)
     .sort((a, b) => (positions.get(a.id) ?? Infinity) - (positions.get(b.id) ?? Infinity))
 })
-type DetailTab = 'tasks' | 'settings'
+type DetailTab = 'tasks' | 'settings' | 'plugin'
 const tab = ref<DetailTab>('tasks')
 const draft = ref<Profile>()
 const original = ref<Profile>()
@@ -39,10 +41,59 @@ const savedPath = computed(() => props.settings.gamePath)
 const savedLaunch = computed(() => props.settings.launchOnDemand)
 const path = ref(savedPath.value)
 const launch = ref(savedLaunch.value)
-const pathDirty = computed(() => path.value !== savedPath.value || launch.value !== savedLaunch.value)
+
+// 采集与输入方式由插件 capabilities 声明可选项；空值表示跟随插件推荐。
+const captureLabels: Record<string, string> = {
+  wgc: 'Windows 图形捕获（WGC）', print_window: 'PrintWindow 窗口截图', dxgi: 'DXGI 桌面复制', virtual: '虚拟画面（测试）',
+}
+const inputLabels: Record<string, string> = {
+  window_message: '后台窗口消息', foreground_send_input: '前台模拟输入（SendInput）', virtual: '虚拟输入（测试）',
+}
+const captureOptions = computed(() => props.plugin.capabilities?.capture ?? [])
+const inputOptions = computed(() => props.plugin.capabilities?.input ?? [])
+const hasBackends = computed(() => captureOptions.value.length > 0 || inputOptions.value.length > 0)
+const savedCapture = computed(() => props.settings.captureBackend ?? '')
+const savedInput = computed(() => props.settings.inputBackend ?? '')
+const capture = ref(savedCapture.value)
+const input = ref(savedInput.value)
+const effectiveInput = computed(() => input.value || props.plugin.capabilities?.recommendedInput || inputOptions.value[0] || '')
+function recommended(value: string | undefined, labels: Record<string, string>) {
+  return value ? `插件推荐（${labels[value] ?? value}）` : '插件推荐'
+}
+const pathDirty = computed(() => path.value !== savedPath.value || launch.value !== savedLaunch.value ||
+  capture.value !== savedCapture.value || input.value !== savedInput.value)
+
+// 插件设置保存在 plugin_workspaces，与其他工作区字段合并。
+const settingsTabs = computed(() => {
+  const schema = props.plugin.settingsSchema
+  if (!schema) return []
+  const tabs = [...(schema.tabs ?? [])].filter(entry => entry.fields?.length)
+  if (schema.fields?.length) tabs.unshift({ id: '', label: '常规', fields: schema.fields })
+  return tabs
+})
+const pluginTab = ref(settingsTabs.value[0]?.id ?? '')
+const currentSettingsTab = computed(() => settingsTabs.value.find(entry => entry.id === pluginTab.value) ?? settingsTabs.value[0])
+const savedWorkspace = computed(() => isRecord(props.settings.workspace) ? props.settings.workspace : {})
+function workspaceValues() {
+  return JSON.parse(JSON.stringify({ ...schemaDefaults(settingsTabs.value.flatMap(entry => entry.fields)), ...savedWorkspace.value }))
+}
+const pluginValues = ref<Record<string, unknown>>(workspaceValues())
+const pluginBaseline = ref(JSON.stringify(pluginValues.value))
+const pluginDirty = computed(() => JSON.stringify(pluginValues.value) !== pluginBaseline.value)
+const pluginValid = computed(() => settingsTabs.value.every(entry => schemaValid(entry.fields, pluginValues.value)))
+function resetPluginSettings() {
+  pluginValues.value = workspaceValues()
+  pluginBaseline.value = JSON.stringify(pluginValues.value)
+}
+watch(() => JSON.stringify(props.settings.workspace ?? null), () => { if (!pluginDirty.value) resetPluginSettings() })
+const settingsDirty = computed(() => pathDirty.value || pluginDirty.value)
+
 function resetSettings() {
   path.value = savedPath.value
   launch.value = savedLaunch.value
+  capture.value = savedCapture.value
+  input.value = savedInput.value
+  resetPluginSettings()
 }
 const pathValid = computed(() => new TextEncoder().encode(path.value.trim()).length <= 1024 && !/\p{Cc}/u.test(path.value))
 const busy = ref(false)
@@ -55,7 +106,13 @@ watch(savedPath, (value, previous) => {
 watch(savedLaunch, (value, previous) => {
   if (launch.value === previous) launch.value = value
 })
-watch(() => dirty.value || pathDirty.value || !!props.extraDirty, changed => props.api.dirty(changed), { immediate: true })
+watch(savedCapture, (value, previous) => {
+  if (capture.value === previous) capture.value = value
+})
+watch(savedInput, (value, previous) => {
+  if (input.value === previous) input.value = value
+})
+watch(() => dirty.value || settingsDirty.value || !!props.extraDirty, changed => props.api.dirty(changed), { immediate: true })
 
 const nameError = computed(() => {
   const name = draft.value?.name.trim() ?? ''
@@ -92,7 +149,9 @@ const pending = ref<{
 const presetsOpen = ref(false)
 const presetId = ref('')
 const presetReviewed = ref(false)
-const preset = computed(() => props.presets.find(entry => entry.id === presetId.value) ?? props.presets[0])
+// 专属界面传入的预设优先，否则使用 manifest 声明的预设。
+const presetList = computed<TablePreset[]>(() => props.presets.length ? props.presets : props.plugin.presets ?? [])
+const preset = computed(() => presetList.value.find(entry => entry.id === presetId.value) ?? presetList.value[0])
 const presetTasks = computed(() => preset.value?.tasks.flatMap(id => props.plugin.tasks.find(task => task.id === id) ?? []) ?? [])
 
 function cloneProfile(profile: Profile): Profile {
@@ -121,7 +180,7 @@ function closeDialog() {
 }
 
 function leaveDraft(action: () => void, includePath = false) {
-  const changedPath = includePath && pathDirty.value
+  const changedPath = includePath && settingsDirty.value
   const changedExtra = includePath && props.extraDirty
   if (!dirty.value && !changedPath && !changedExtra) {
     action()
@@ -237,7 +296,7 @@ function copyPreset() {
   if (presetTasks.value.length !== source.tasks.length) return
   const name = availableName(source.name)
   const tasks = presetTasks.value.map((task, index) => ({
-    id: task.id + '-' + index, taskId: task.id, params: { ...task.defaults, ...props.defaults?.(task), ...source.options?.[task.id] },
+    id: task.id + '-' + index, taskId: task.id, params: { ...taskDefaults(task), ...props.defaults?.(task), ...source.options?.[task.id] },
   }))
   closeDialog()
   leaveDraft(() => makeDraft(name, tasks))
@@ -319,7 +378,8 @@ function requestDelete() {
 
 function persistPath(value: string, groups: string[]) {
   return perform('保存游戏设置失败，请重试。', async () => {
-    if (!await props.api.savePath(value, groups, launch.value)) return false
+    const backends = hasBackends.value ? { captureBackend: capture.value || null, inputBackend: input.value || null } : undefined
+    if (!await props.api.savePath(value, groups, launch.value, backends)) return false
     path.value = value
     if (draft.value) draft.value.config.gamePath = value
     if (original.value) original.value.config.gamePath = value
@@ -350,6 +410,47 @@ function requestPathSave() {
   })
 }
 
+function savePluginSettings() {
+  if (!pluginDirty.value || !pluginValid.value || busy.value || props.disabled) return
+  return perform('保存插件设置失败，请重试。', async () => {
+    const expected = props.settings.workspace ?? null
+    const workspace = { ...savedWorkspace.value, ...pluginValues.value }
+    if (!await props.api.saveWorkspace({ expected, workspace, changes: [], confirmedGroups: [] })) return false
+    pluginValues.value = JSON.parse(JSON.stringify(workspace))
+    pluginBaseline.value = JSON.stringify(pluginValues.value)
+    status.value = '插件设置已保存'
+    return true
+  })
+}
+
+// 常驻任务不入任务表，参数只用于本次启动。
+const residentTasks = computed(() => props.plugin.tasks.filter(task => task.resident))
+const residentParams = ref<Record<string, Record<string, unknown>>>({})
+function residentValues(task: PluginTask) {
+  return residentParams.value[task.id] ?? JSON.parse(JSON.stringify(taskDefaults(task) ?? {}))
+}
+const residentBlocked = computed(() => props.active ? '' : props.activeRun ? '请等待调度结束后再开启。'
+  : pathDirty.value || !savedPath.value ? '请先保存客户端路径。' : '')
+function requestResident(task: PluginTask) {
+  const params = residentValues(task)
+  if (residentBlocked.value || props.active || (task.paramsSchema && !schemaValid(task.paramsSchema, params))) return
+  const item: Item = {
+    gameId: props.plugin.gameId, taskId: props.plugin.taskId,
+    config: { gamePath: savedPath.value, resident: true, tasks: [{ id: 'resident', taskId: task.id, params }] },
+  }
+  void ask({
+    heading: `开启${task.name}？`,
+    message: [task.effects, '将作用于已打开的游戏。可在这里或控制台停止，调度开始时自动停止。'].filter(Boolean).join(' '),
+    label: '确认开启',
+    action: () => perform('启动常驻辅助失败。', async () => {
+      if (!await props.api.startResident(item)) return false
+      closeDialog()
+      status.value = '常驻辅助已开启'
+      return true
+    }),
+  })
+}
+
 function requestDisable() {
   if (scheduledGameGroups.value.length || props.activeRun) return
   void ask({
@@ -357,7 +458,7 @@ function requestDisable() {
     message: [
       gameGroups.value.length ? `${formatGroups(gameGroups.value)}包含此游戏，重新安装插件后才可继续使用。` : '',
       '已保存的任务表会保留。',
-      dirty.value || pathDirty.value || props.extraDirty ? '停用会放弃未保存的更改。' : '',
+      dirty.value || settingsDirty.value || props.extraDirty ? '停用会放弃未保存的更改。' : '',
     ].join(''),
     label: '确认停用',
     danger: true,
@@ -381,6 +482,8 @@ function requestDisable() {
         :disabled="busy" @click="switchTab('tasks')"><BookOpen :size="16"/>任务表</button>
       <button type="button" data-testid="game-settings-tab" :aria-current="tab === 'settings' ? 'page' : undefined"
         :disabled="busy" @click="switchTab('settings')"><Monitor :size="16"/>游戏设置</button>
+      <button v-if="settingsTabs.length" type="button" data-testid="game-plugin-settings-tab" :aria-current="tab === 'plugin' ? 'page' : undefined"
+        :disabled="busy" @click="switchTab('plugin')"><SlidersHorizontal :size="16"/>插件设置</button>
     </nav>
 
     <div v-show="tab === 'tasks'" data-testid="game-tasks">
@@ -403,7 +506,7 @@ function requestDisable() {
         <li key="tools" class="profile-tools">
           <button class="btn text-button" type="button" data-testid="profile-new"
             :disabled="busy || disabled" @click="newProfile"><Plus :size="16"/>新建</button>
-          <button v-if="presets.length" class="btn text-button" type="button" data-testid="profile-presets"
+          <button v-if="presetList.length" class="btn text-button" type="button" data-testid="profile-presets"
             :disabled="busy || disabled" @click="openPresets"><LayoutTemplate :size="16"/>预设</button>
         </li>
       </TransitionGroup>
@@ -447,7 +550,7 @@ function requestDisable() {
         </fieldset>
       </form>
       <p v-else class="task-placeholder muted">
-        {{ presets.length ? '新建空白任务表，或从预设复制一张，再编排任务和参数。' : '新建空白任务表后可编排任务和参数。' }}
+        {{ presetList.length ? '新建空白任务表，或从预设复制一张，再编排任务和参数。' : '新建空白任务表后可编排任务和参数。' }}
       </p>
     </div>
 
@@ -494,7 +597,23 @@ function requestDisable() {
             <p v-if="launch" class="launch-tip">{{ path.trim() ? '使用客户端已登录的账号。遇到系统授权、更新或验证时会等待或停止。' : '请先填写客户端路径。' }}</p>
           </fieldset>
           <dl v-else class="connection"><dt>启动方式</dt><dd>仅连接已打开的游戏</dd></dl>
-          <p class="window-hint muted">{{ settingsHint ?? '窗口可以被其他应用遮挡，请保持游戏窗口未最小化。' }}</p>
+          <div v-if="hasBackends" class="backend-line">
+            <label v-if="captureOptions.length" class="path-input">采集方式
+              <select v-model="capture" data-testid="field-captureBackend">
+                <option value="">{{ recommended(plugin.capabilities?.recommendedCapture, captureLabels) }}</option>
+                <option v-for="entry in captureOptions" :key="entry" :value="entry">{{ captureLabels[entry] ?? entry }}</option>
+              </select>
+            </label>
+            <label v-if="inputOptions.length" class="path-input">输入方式
+              <select v-model="input" data-testid="field-inputBackend">
+                <option value="">{{ recommended(plugin.capabilities?.recommendedInput, inputLabels) }}</option>
+                <option v-for="entry in inputOptions" :key="entry" :value="entry">{{ inputLabels[entry] ?? entry }}</option>
+              </select>
+            </label>
+          </div>
+          <p class="window-hint muted">{{ effectiveInput === 'foreground_send_input'
+            ? '前台模拟输入需要游戏窗口保持在最前，运行期间请勿操作鼠标和键盘。'
+            : settingsHint ?? '窗口可以被其他应用遮挡，请保持游戏窗口未最小化。' }}</p>
           <footer class="editor-actions">
             <span class="feedback" :class="pathDirty ? 'muted' : 'success'" role="status">
               {{ pathDirty ? '有未保存的更改' : status }}
@@ -506,6 +625,27 @@ function requestDisable() {
         </fieldset>
       </form>
       <slot name="game-settings"/>
+      <section v-if="residentTasks.length" class="settings-card resident-card" aria-labelledby="resident-heading" data-testid="resident-entry">
+        <h2 id="resident-heading">常驻辅助</h2>
+        <p class="muted">在已打开的游戏中持续运行，调度开始前自动停止。</p>
+        <article v-for="task in residentTasks" :key="task.id" class="resident-task">
+          <div class="resident-head">
+            <div>
+              <strong>{{ task.name }}</strong>
+              <small v-if="task.description" class="muted">{{ task.description }}</small>
+            </div>
+            <button v-if="active" class="btn stop" type="button" data-testid="resident-stop" @click="api.stopResident()">
+              <Square :size="12" fill="currentColor"/>停止辅助
+            </button>
+            <button v-else class="btn primary" type="button" :data-testid="'resident-start-' + task.id"
+              :disabled="busy || disabled || !!residentBlocked || (!!task.paramsSchema && !schemaValid(task.paramsSchema, residentValues(task)))"
+              :title="residentBlocked" @click="requestResident(task)"><Play :size="14"/>开启</button>
+          </div>
+          <SchemaField v-if="task.paramsSchema?.length && !active" :fields="task.paramsSchema" :prefix="'resident.' + task.id"
+            :model-value="residentValues(task)" @update:model-value="residentParams = { ...residentParams, [task.id]: $event }"/>
+        </article>
+        <p v-if="residentBlocked" class="muted">{{ residentBlocked }}</p>
+      </section>
       <WindowDiagnosis :key="path" class="settings-card"
         :diagnose="api.diagnose" :disabled="busy || disabled"
         :blocked="activeRun ? '请等待调度结束后再检查。' : pathDirty || !savedPath ? '请先保存客户端路径。' : ''"/>
@@ -527,6 +667,29 @@ function requestDisable() {
       </section>
     </section>
 
+    <section v-if="settingsTabs.length" v-show="tab === 'plugin'" class="game-settings" data-testid="plugin-settings">
+      <form class="settings-card" @submit.prevent="savePluginSettings">
+        <fieldset :disabled="busy || disabled">
+          <h2>插件设置</h2>
+          <div v-if="settingsTabs.length > 1" class="preset-options" role="tablist" aria-label="插件设置分组">
+            <button v-for="entry in settingsTabs" :key="entry.id" class="btn outline" type="button" role="tab"
+              :data-testid="'plugin-settings-tab-' + (entry.id || 'general')" :aria-selected="currentSettingsTab === entry"
+              :aria-pressed="currentSettingsTab === entry" @click="pluginTab = entry.id">{{ entry.label }}</button>
+          </div>
+          <SchemaField v-if="currentSettingsTab" :key="currentSettingsTab.id" class="plugin-fields" :fields="currentSettingsTab.fields"
+            v-model="pluginValues"/>
+          <p v-if="!pluginValid" class="failed" role="status">请修正标记的设置后保存。</p>
+          <footer class="editor-actions">
+            <span class="feedback" :class="pluginDirty ? 'muted' : 'success'" role="status">
+              {{ pluginDirty ? '有未保存的更改' : status }}
+            </span>
+            <button v-if="pluginDirty" class="btn outline" type="button" @click="resetPluginSettings">取消</button>
+            <button class="btn primary" type="submit" data-testid="plugin-settings-save" :disabled="!pluginDirty || !pluginValid">保存插件设置</button>
+          </footer>
+        </fieldset>
+      </form>
+    </section>
+
     <dialog ref="dialog" :class="{ 'wide-dialog': pending?.profile || presetsOpen }"
       aria-labelledby="plugin-confirm-heading" @cancel.prevent="!busy && closeDialog()">
       <template v-if="pending">
@@ -546,7 +709,7 @@ function requestDisable() {
       <template v-else-if="presetsOpen && preset">
         <h2 id="plugin-confirm-heading">{{ plugin.name }}任务表预设</h2>
         <div class="preset-options" role="group" aria-label="选择预设">
-          <button v-for="entry in presets" :key="entry.id" class="btn outline" type="button"
+          <button v-for="entry in presetList" :key="entry.id" class="btn outline" type="button"
             :data-testid="'preset-' + entry.id" :aria-pressed="preset.id === entry.id"
             @click="selectPreset(entry.id)">{{ entry.name }}</button>
         </div>
@@ -642,6 +805,13 @@ fieldset.launch-mode { margin: 18px 0 10px; font-size: 13px; }
 .launch-options small { display: block; color: var(--muted); margin-top: 4px; font-size: 12px; font-weight: 400; }
 .launch-tip { color: var(--muted); }
 .window-hint { margin: 6px 0; }
+.backend-line { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 8px; }
+.backend-line select { height: 36px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-weight: 400; }
+.resident-task { display: grid; gap: 10px; margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.resident-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.resident-head small { display: block; margin-top: 3px; }
+.resident-head .btn { flex: none; }
+.plugin-fields { margin-top: 12px; }
 .plugin-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .plugin-controls .btn { white-space: nowrap; }
 .plugin-controls p { margin: 5px 0 0; }

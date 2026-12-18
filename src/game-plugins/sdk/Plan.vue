@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Item, Plugin } from '../../model'
+import type { Item, Plugin, SchemaField } from '../../model'
+import { fieldText, fieldVisible } from '../../plugins/SchemaField.vue'
 import type { PluginUI } from './types'
 
 type Presentation = Pick<PluginUI, 'parameters' | 'canLaunch'>
@@ -23,8 +24,18 @@ function format(value: unknown) {
 const entries = computed(() => props.items.map(item => {
   const plugin = props.plugins.find(p => p.gameId === item.gameId)
   const ui = (plugin && props.uiFor?.(plugin)) ?? props.ui
-  function parameters(config: Record<string, unknown> = {}) {
+  function parameters(config: Record<string, unknown> = {}, schema?: SchemaField[]) {
     if (plugin && ui?.parameters) return ui.parameters(config, plugin)
+    // 无专属界面时按 paramsSchema 显示中文标签，跳过隐藏字段；未声明的键仍按原样显示。
+    if (schema?.length) {
+      const known = new Set(schema.map(field => field.key))
+      return [
+        ...schema.filter(field => fieldVisible(field, config) && Object.hasOwn(config, field.key))
+          .map(field => ({ key: field.key, label: field.label || field.key, value: fieldText(field, config[field.key]) })),
+        ...Object.entries(config).filter(([key]) => !known.has(key) && !privateField(key))
+          .map(([key, value]) => ({ key, label: key, value: format(value) })),
+      ]
+    }
     return Object.entries(config).filter(([key]) => !privateField(key))
       .map(([key, value]) => ({ key, label: key, value: format(value) }))
   }
@@ -38,7 +49,7 @@ const entries = computed(() => props.items.map(item => {
     settings: parameters(settings),
     steps: rows.map(row => {
       const task = plugin?.tasks.find(t => t.id === row.taskId)
-      return { name: task?.name ?? row.taskId, description: task?.description, params: parameters(row.params) }
+      return { name: task?.name ?? row.taskId, description: task?.description, params: parameters(row.params, task?.paramsSchema) }
     }),
   }
 }))

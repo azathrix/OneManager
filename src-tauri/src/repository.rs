@@ -1,6 +1,10 @@
 //! Static GitHub repositories. Automatic installs require an enabled plugin and a newer release from its installed source.
-use crate::plugins::{self, Manifest};
+use crate::plugins::{self, Manifest, PluginKind};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use om_engine::{
+    package::{read_manifest_from_ompkg, DependencySpec, LoadedPackage},
+    ENGINE_VERSION,
+};
 use reqwest::{blocking::Client, redirect::Policy, Proxy, Url};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -52,6 +56,44 @@ pub fn initialize(dir: &Path, testing: bool) -> io::Result<()> {
 
 fn root() -> &'static Path {
     ROOT.get().expect("repository initialized before scheduler")
+}
+
+pub fn data_dir() -> Option<PathBuf> {
+    ROOT.get().and_then(|r| r.parent().map(Path::to_path_buf))
+}
+
+#[derive(Clone, Debug)]
+pub enum InstalledPlugin {
+    Native(PathBuf),
+    LuaPack {
+        #[allow(dead_code)]
+        ompkg: PathBuf,
+        pack_dir: PathBuf,
+    },
+}
+
+impl InstalledPlugin {
+    pub fn pack_dir_or_empty(&self) -> &Path {
+        match self {
+            Self::Native(_) => Path::new(""),
+            Self::LuaPack { pack_dir, .. } => pack_dir.as_path(),
+        }
+    }
+}
+
+fn check_min_engine_version(required: Option<&str>, game_id: &str) -> Result<(), String> {
+    let Some(required_str) = required.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let current = Version::parse(ENGINE_VERSION).map_err(err)?;
+    let req = Version::parse(required_str)
+        .map_err(|_| format!("插件 '{game_id}' 的 minEngineVersion '{required_str}' 格式无效。"))?;
+    if current < req {
+        return Err(format!(
+            "插件 '{game_id}' 需要引擎版本 >= {req}，当前管理器引擎版本为 {current}，请先更新管理器。"
+        ));
+    }
+    Ok(())
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -195,6 +237,14 @@ struct Entry {
     version: String,
     notes: String,
     sha256: String,
+    #[serde(default, skip_serializing_if = "PluginKind::is_native")]
+    kind: PluginKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    min_engine_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dependencies: Option<Vec<DependencySpec>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cover_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -215,6 +265,10 @@ impl Entry {
             || self.name.len() > 150
             || self.version.len() > 40
             || Version::parse(&self.version).is_err()
+            || self
+                .min_engine_version
+                .as_deref()
+                .is_some_and(|v| Version::parse(v).is_err())
             || std::iter::once(&self.sha256)
                 .chain(self.cover_sha256.iter())
                 .chain(self.icon_sha256.iter())
@@ -225,29 +279,50 @@ impl Entry {
         }
         Ok(())
     }
+    fn check_engine_version(&self) -> Result<(), String> {
+        check_min_engine_version(self.min_engine_version.as_deref(), &self.id)
+    }
     fn stub(&self) -> Manifest {
         Manifest {
-            protocol: 1,
+            protocol: match self.kind {
+                PluginKind::Native => 1,
+                PluginKind::LuaPack => om_engine::protocol::PROTOCOL_VERSION,
+            },
+            kind: Some(self.kind),
+            min_engine_version: self.min_engine_version.clone(),
             game_id: self.id.clone(),
             name: self.name.clone(),
             version: self.version.clone(),
             can_launch: false,
             release_notes: self.notes.clone(),
             description: String::new(),
-            task_id: String::new(),
+            task_id: self.task_id.clone().unwrap_or_default(),
             tasks: Vec::new(),
             default_config: serde_json::json!({}),
+            capabilities: None,
+            settings_schema: None,
+            presets: None,
+            dependencies: self.dependencies.clone(),
         }
     }
     fn filename(&self) -> String {
-        format!("{}-{}.exe", self.id, self.version)
+        match self.kind {
+            PluginKind::Native => format!("{}-{}.exe", self.id, self.version),
+            PluginKind::LuaPack => format!("{}-{}.ompkg", self.id, self.version),
+        }
+    }
+    fn package_dir(&self) -> PathBuf {
+        root().join("packages").join(&self.id).join(&self.sha256)
     }
     fn local(&self) -> PathBuf {
-        root()
-            .join("packages")
-            .join(&self.id)
-            .join(&self.sha256)
-            .join("plugin.exe")
+        let name = match self.kind {
+            PluginKind::Native => "plugin.exe",
+            PluginKind::LuaPack => "plugin.ompkg",
+        };
+        self.package_dir().join(name)
+    }
+    fn pack_dir(&self) -> PathBuf {
+        self.package_dir().join("pack")
     }
 }
 #[derive(Deserialize)]
@@ -288,7 +363,7 @@ struct CatalogManifest {
 
 fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
     let mut index: Index = serde_json::from_slice(bytes).map_err(err)?;
-    if index.protocol != 1 || index.plugins.len() > 128 {
+    if !matches!(index.protocol, 1 | 2) || index.plugins.len() > 128 {
         return Err("索引协议或游戏列表无效。".into());
     }
     if repo != PRIMARY {
@@ -401,14 +476,70 @@ fn installed(id: &str) -> Result<Entry, String> {
     }
     Ok(entry)
 }
-pub fn executable(id: &str) -> Result<PathBuf, String> {
+fn stage_lua_pack(entry: &Entry, ompkg_path: &Path) -> Result<PathBuf, String> {
+    entry.check_engine_version()?;
+    let manifest = read_manifest_from_ompkg(ompkg_path).map_err(|e| e.message)?;
+    if manifest.game_id != entry.id
+        || manifest.version != entry.version
+        || manifest.name != entry.name
+    {
+        return Err("Lua 插件包清单与仓库标识、名称或版本不一致。".into());
+    }
+    manifest.check_current_engine().map_err(|e| e.message)?;
+
+    let pack_dir = entry.pack_dir();
+    if let Ok(loaded) = LoadedPackage::from_dir(&pack_dir) {
+        if loaded.manifest.game_id == entry.id
+            && loaded.manifest.version == entry.version
+            && loaded.manifest.name == entry.name
+            && loaded.manifest.check_current_engine().is_ok()
+        {
+            return Ok(pack_dir);
+        }
+    }
+    if pack_dir.exists() {
+        let _ = fs::remove_dir_all(&pack_dir);
+    }
+    let loaded = LoadedPackage::from_ompkg(ompkg_path, &pack_dir).map_err(|e| e.message)?;
+    if loaded.manifest.game_id != entry.id
+        || loaded.manifest.version != entry.version
+        || loaded.manifest.name != entry.name
+    {
+        let _ = fs::remove_dir_all(&pack_dir);
+        return Err("解包后的 Lua 插件清单与仓库不一致。".into());
+    }
+    loaded.manifest.check_current_engine().map_err(|e| {
+        let _ = fs::remove_dir_all(&pack_dir);
+        e.message
+    })?;
+    Ok(pack_dir)
+}
+
+pub fn resolve_installed(id: &str) -> Result<InstalledPlugin, String> {
     if ROOT.get().is_none() {
         return Err("插件仓库尚未初始化。".into());
     }
     let entry = installed(id)?;
     let path = entry.local();
     verify_file(&path, &entry)?;
-    Ok(path)
+    match entry.kind {
+        PluginKind::Native => Ok(InstalledPlugin::Native(path)),
+        PluginKind::LuaPack => {
+            let pack_dir = stage_lua_pack(&entry, &path)?;
+            Ok(InstalledPlugin::LuaPack {
+                ompkg: path,
+                pack_dir,
+            })
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn executable(id: &str) -> Result<PathBuf, String> {
+    match resolve_installed(id)? {
+        InstalledPlugin::Native(path) => Ok(path),
+        InstalledPlugin::LuaPack { pack_dir, .. } => Ok(pack_dir),
+    }
 }
 
 fn index_path(source: &str) -> PathBuf {
@@ -521,11 +652,18 @@ fn local_manifest(
     detect: bool,
     warnings: &mut Vec<String>,
 ) -> Result<Manifest, String> {
-    let executable = entry.local();
-    let path = executable.with_file_name("manifest.json");
+    let artifact = entry.local();
+    let cache_name = match entry.kind {
+        PluginKind::Native => "manifest.json",
+        PluginKind::LuaPack => "cached-manifest.json",
+    };
+    let path = artifact.with_file_name(cache_name);
     if !detect {
         if let Some(manifest) = cached_manifest(&path, entry) {
-            verify_file(&executable, entry)?;
+            verify_file(&artifact, entry)?;
+            if entry.kind == PluginKind::LuaPack {
+                stage_lua_pack(entry, &artifact)?;
+            }
             return Ok(manifest);
         }
     }
@@ -832,11 +970,50 @@ fn check_automatic(entry: &Entry, engine: &crate::Engine) -> Result<(), String> 
     Ok(())
 }
 
+pub fn inspect_install_impact(
+    game_id: &str,
+    sha256: &str,
+    engine: &crate::Engine,
+) -> Result<crate::scheduler::InstallImpact, String> {
+    if game_id == "onemanager" {
+        return Ok(crate::scheduler::InstallImpact::default());
+    }
+    let entry = selected(game_id, sha256)?;
+    entry.check_engine_version()?;
+    let new_task_id = if let Some(task_id) = entry
+        .task_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        task_id.to_owned()
+    } else {
+        let path = entry.local();
+        download(&entry, &path)?;
+        match entry.kind {
+            PluginKind::LuaPack => {
+                let manifest = read_manifest_from_ompkg(&path).map_err(|e| e.message)?;
+                if manifest.game_id != entry.id {
+                    return Err("Lua 插件包 gameId 与仓库条目不匹配。".into());
+                }
+                manifest.check_current_engine().map_err(|e| e.message)?;
+                manifest.task_id
+            }
+            PluginKind::Native => {
+                let manifest = plugins::describe_package(&path, PluginKind::Native, game_id, &[])?;
+                manifest.task_id
+            }
+        }
+    };
+    engine.lock()?.inspect_install_impact(game_id, &new_task_id)
+}
+
 pub fn install(
     id: &str,
     automatic: bool,
     hash: &str,
     ui_hash: Option<&str>,
+    confirm_archive: bool,
     engine: &crate::Engine,
 ) -> Result<(), String> {
     let _install = INSTALL.lock().map_err(err)?;
@@ -844,6 +1021,7 @@ pub fn install(
         return Err("不能把管理器作为插件安装。".into());
     }
     let mut entry = selected(id, hash)?;
+    entry.check_engine_version()?;
     if entry.ui_sha256.as_deref() != ui_hash {
         return Err("仓库插件界面版本发生变化，请重新确认。".into());
     }
@@ -864,6 +1042,10 @@ pub fn install(
     download(&entry, &path)?;
     // Stage both packages before the single receipt switch, including UI-only updates.
     download_ui(&entry, &path)?;
+    let package_target = match entry.kind {
+        PluginKind::Native => path.clone(),
+        PluginKind::LuaPack => stage_lua_pack(&entry, &path)?,
+    };
     let _guard = EDIT.lock().map_err(err)?;
     let latest = selected(id, hash)?;
     if latest.repo != entry.repo
@@ -876,7 +1058,33 @@ pub fn install(
         check_automatic(&entry, engine)?;
     }
     let requirements = engine.lock()?.plugin_requirements(id)?;
-    let manifest = plugins::describe_package(&path, id, &requirements.1)?;
+    let manifest = plugins::describe_package(&package_target, entry.kind, id, &[])?;
+    let impact = engine
+        .lock()?
+        .inspect_install_impact(id, &manifest.task_id)?;
+    let needs_archive =
+        !impact.incompatible_profiles.is_empty() || !impact.affected_groups.is_empty();
+    if needs_archive {
+        if automatic {
+            return Err("新版本任务表格式与现有数据不兼容，需用户手动确认归档升级。".into());
+        }
+        if !confirm_archive {
+            return Err("新版本与现有任务表不兼容，请确认归档旧任务表后再安装。".into());
+        }
+    }
+    let compatible_items: Vec<_> = if needs_archive {
+        requirements
+            .1
+            .iter()
+            .filter(|item| item.task_id.as_deref() == Some(manifest.task_id.as_str()))
+            .cloned()
+            .collect()
+    } else {
+        requirements.1.clone()
+    };
+    if !compatible_items.is_empty() {
+        let _ = plugins::describe_package(&package_target, entry.kind, id, &compatible_items)?;
+    }
     if requirements.0 && !manifest.can_launch {
         return Err("当前游戏已开启自动启动，新插件不支持该设置，未更换版本。".into());
     }
@@ -896,11 +1104,16 @@ pub fn install(
     };
     plugins::release_workers(id);
     atomic_save(&record, &serde_json::to_vec_pretty(&entry).map_err(err)?)?;
-    if let Err(e) = scheduler.install_game(
+    let archive_reason = format!("升级插件至 {} v{}", entry.id, entry.version);
+    if let Err(e) = scheduler.install_game_with_archive(
         id,
         manifest.default_config["gamePath"]
             .as_str()
             .unwrap_or_default(),
+        Some(&manifest.task_id),
+        confirm_archive,
+        &archive_reason,
+        chrono::Utc::now().timestamp_millis(),
     ) {
         plugins::release_workers(id);
         match old {
@@ -1235,5 +1448,148 @@ mod tests {
             assert!(decode(&item).is_err());
         }
         assert!(read_limited(&b"data"[..], 3).is_err());
+    }
+
+    fn build_stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in data {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for &(name, content) in files {
+            let offset = out.len() as u32;
+            let name_bytes = name.as_bytes();
+            let crc = crc32(content);
+            let size = content.len() as u32;
+            // Local file header
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(content);
+
+            // Central directory header
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&size.to_le_bytes());
+            central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        // End of central directory
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn lua_pack_index_parses_protocol_2_and_rejects_unsatisfied_min_engine_version() {
+        let make_manifest = |min_ver: &str| {
+            serde_json::json!({
+                "schemaVersion": 1,
+                "gameId": "lua-pack-test",
+                "name": "测试包",
+                "version": "0.1.0",
+                "minEngineVersion": min_ver,
+                "configVersion": 1,
+                "entry": "scripts/main.lua",
+                "taskId": "lua-flow",
+                "capabilities": {
+                    "capture": ["virtual"],
+                    "recommendedCapture": "virtual",
+                    "input": ["virtual"],
+                    "recommendedInput": "virtual"
+                },
+                "client": { "mode": "virtual" },
+                "tasks": [{
+                    "id": "ping",
+                    "name": "检查",
+                    "defaults": {}
+                }],
+                "defaultConfig": {}
+            })
+            .to_string()
+        };
+
+        let too_new_zip = build_stored_zip(&[
+            ("manifest.json", make_manifest("99.0.0").as_bytes()),
+            ("scripts/main.lua", b"function run() return { success = true } end"),
+        ]);
+        let ok_zip = build_stored_zip(&[
+            ("manifest.json", make_manifest(ENGINE_VERSION).as_bytes()),
+            ("scripts/main.lua", b"function run() return { success = true } end"),
+        ]);
+
+        let raw_index = serde_json::json!({
+            "protocol": 2,
+            "plugins": [{
+                "id": "lua-pack-test",
+                "name": "测试包",
+                "version": "0.1.0",
+                "notes": "lua",
+                "kind": "lua-pack",
+                "minEngineVersion": "99.0.0",
+                "taskId": "lua-flow",
+                "sha256": checksum(&too_new_zip)
+            }]
+        });
+        let index = parse_index(raw_index.to_string().as_bytes(), PRIMARY).unwrap();
+        let entry = &index.plugins[0];
+        assert_eq!(entry.kind, PluginKind::LuaPack);
+        assert_eq!(entry.filename(), "lua-pack-test-0.1.0.ompkg");
+        assert_eq!(entry.task_id.as_deref(), Some("lua-flow"));
+        assert!(entry.check_engine_version().unwrap_err().contains("需要引擎版本"));
+
+        // 即使索引未写 minEngineVersion，.ompkg 内部的 manifest.json 也会被严格拦截
+        let dir = tempfile::tempdir().unwrap();
+        let bad_ompkg = dir.path().join("bad.ompkg");
+        fs::write(&bad_ompkg, &too_new_zip).unwrap();
+        let manifest_bad = read_manifest_from_ompkg(&bad_ompkg).unwrap();
+        assert!(manifest_bad.check_current_engine().is_err());
+
+        let good_ompkg = dir.path().join("good.ompkg");
+        fs::write(&good_ompkg, &ok_zip).unwrap();
+        let extract_dir = dir.path().join("pack");
+        let loaded = LoadedPackage::from_ompkg(&good_ompkg, &extract_dir).unwrap();
+        assert!(loaded.manifest.check_current_engine().is_ok());
+        assert_eq!(loaded.manifest.task_id, "lua-flow");
     }
 }

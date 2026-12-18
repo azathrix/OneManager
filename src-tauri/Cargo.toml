@@ -4,10 +4,15 @@ version = "0.3.42"
 edition = "2021"
 publish = false
 
+# 通用 Lua 插件引擎与调试 Runner 作为同一 workspace 的成员，共享 Cargo.lock 与 target 目录。
+[workspace]
+members = ["crates/om-engine", "crates/om-runner"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+om-engine = { path = "crates/om-engine" }
 reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls", "system-proxy", "socks"] }
 sha2 = "0.11.3"
 semver = "1"

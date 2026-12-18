@@ -7,25 +7,86 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use om_engine::protocol::LiveEvent;
+use rusqlite::Connection;
+use serde_json::{Map, Value};
+
 use super::{
     Attempt, AttemptStatus, Item, Progress, Result, Run, RunStatus, StepProgress, StepStatus,
     TaskResult,
 };
 
+pub type LiveEventSink = Arc<dyn Fn(String, LiveEvent) + Send + Sync>;
+
+#[derive(Clone)]
+pub struct RunContext {
+    pub run_id: String,
+    pub last_for_game: bool,
+    pub workspace: Value,
+    pub capture_backend: Option<String>,
+    pub input_backend: Option<String>,
+    pub on_live_event: Option<LiveEventSink>,
+}
+
+impl Default for RunContext {
+    fn default() -> Self {
+        Self {
+            run_id: String::new(),
+            last_for_game: true,
+            workspace: Value::Object(Map::new()),
+            capture_backend: None,
+            input_backend: None,
+            on_live_event: None,
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub(super) type TaskExecutor =
     dyn Fn(Item, Arc<AtomicBool>, Sender<Progress>) -> TaskResult + Send + Sync;
+
+pub(super) type ContextTaskExecutor =
+    dyn Fn(Item, RunContext, Arc<AtomicBool>, Sender<Progress>) -> TaskResult + Send + Sync;
 
 pub(super) struct LiveLaunch {
     run_id: String,
     item_index: usize,
     number: u8,
     item: Item,
+    context: RunContext,
 }
 
 impl LiveLaunch {
+    #[cfg(test)]
     pub(super) fn for_run(run: &Run) -> Result<Self> {
+        Self::build(run, Value::Object(Map::new()), None, None, None)
+    }
+
+    pub(super) fn for_run_with_db(
+        db: &Connection,
+        run: &Run,
+        on_live_event: Option<LiveEventSink>,
+    ) -> Result<Self> {
+        let item_index = run.current_item_index()?;
+        let game_id = &run.group.items[item_index].game_id;
+        let workspace = super::profiles::workspace(db, game_id)?
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        let (capture_backend, input_backend) = super::game_settings::backend_prefs(db, game_id)?;
+        Self::build(run, workspace, capture_backend, input_backend, on_live_event)
+    }
+
+    fn build(
+        run: &Run,
+        workspace: Value,
+        capture_backend: Option<String>,
+        input_backend: Option<String>,
+        on_live_event: Option<LiveEventSink>,
+    ) -> Result<Self> {
         let item_index = run.current_item_index()?;
         let mut item = run.group.items[item_index].clone();
+        let last = !run.group.items[item_index + 1..]
+            .iter()
+            .any(|next| next.game_id == item.game_id);
         // Opt-in runtime metadata is written on the worker copy only.
         if item.config.is_object()
             && run
@@ -34,9 +95,6 @@ impl LiveLaunch {
                 .iter()
                 .any(|i| i.game_id == item.game_id && i.config.get("executionScope").is_some())
         {
-            let last = !run.group.items[item_index + 1..]
-                .iter()
-                .any(|next| next.game_id == item.game_id);
             item.config["executionScope"] = serde_json::json!({"runId":run.id,"last":last});
         }
         if run.attempts.last().unwrap().number > 1 {
@@ -47,6 +105,14 @@ impl LiveLaunch {
             item_index,
             number: run.attempts.last().unwrap().number,
             item,
+            context: RunContext {
+                run_id: run.id.clone(),
+                last_for_game: last,
+                workspace,
+                capture_backend,
+                input_backend,
+                on_live_event,
+            },
         })
     }
 }
@@ -101,13 +167,14 @@ pub(super) struct LiveWorker {
 }
 
 impl LiveWorker {
-    pub(super) fn spawn(launch: LiveLaunch, execute: Arc<TaskExecutor>) -> Self {
+    pub(super) fn spawn(launch: LiveLaunch, execute: Arc<ContextTaskExecutor>) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let (send, progress) = mpsc::channel();
+        let context = launch.context;
         let (thread, result) = match thread::Builder::new()
             .name("game-task".into())
-            .spawn(move || execute(launch.item, worker_cancel, send))
+            .spawn(move || execute(launch.item, context, worker_cancel, send))
         {
             Ok(thread) => (Some(thread), None),
             Err(error) => (

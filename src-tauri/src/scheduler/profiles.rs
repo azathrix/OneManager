@@ -46,6 +46,12 @@ impl Profile {
 }
 
 pub(super) fn workspace(db: &Connection, game_id: &str) -> Result<Option<Value>> {
+    if !db
+        .table_exists(None, "plugin_workspaces")
+        .map_err(error_message)?
+    {
+        return Ok(None);
+    }
     let raw: Option<String> = db
         .query_row(
             "SELECT data FROM plugin_workspaces WHERE game_id=?1",

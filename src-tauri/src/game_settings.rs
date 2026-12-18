@@ -1,4 +1,5 @@
 use super::{error_message, store, Group, Profile, Result, Scheduler};
+use om_engine::{capture::CAPTURE_IDS, input::INPUT_IDS};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 use serde_json::Value;
@@ -13,6 +14,42 @@ pub struct GameSettings {
     paths: Vec<String>,
     profile_order: Vec<String>,
     workspace: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_backend: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_backend: Option<String>,
+}
+
+fn normalize_backend(value: Option<&str>, allowed: &[&str], label: &str) -> Result<Option<String>> {
+    let Some(trimmed) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if !allowed.contains(&trimmed) {
+        return Err(format!("不支持的{label}：{trimmed}。"));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+pub(super) fn backend_prefs(
+    db: &Connection,
+    game_id: &str,
+) -> Result<(Option<String>, Option<String>)> {
+    #[cfg(test)]
+    if !db
+        .table_exists(None, "game_installations")
+        .map_err(error_message)?
+    {
+        return Ok((None, None));
+    }
+    Ok(db
+        .query_row(
+            "SELECT capture_backend, input_backend FROM game_installations WHERE game_id=?1",
+            [game_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(error_message)?
+        .unwrap_or((None, None)))
 }
 
 fn check_path(path: &str) -> Result<()> {
@@ -115,6 +152,16 @@ impl Scheduler {
             .ok_or_else(|| "请先在游戏设置中保存唯一的客户端路径。".into())
     }
 
+    pub fn diagnostic_info(
+        &self,
+        id: &str,
+    ) -> Result<(String, Option<String>, Option<String>, Option<Value>)> {
+        let path = self.diagnostic_path(id)?;
+        let (capture_backend, input_backend) = backend_prefs(&self.db, id)?;
+        let workspace = super::profiles::workspace(&self.db, id)?;
+        Ok((path, capture_backend, input_backend, workspace))
+    }
+
     pub(super) fn initialize_games(&mut self) -> Result<()> {
         let tx = self
             .db
@@ -127,16 +174,30 @@ impl Scheduler {
             CREATE TABLE IF NOT EXISTS game_installations (
                 game_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL,
                 path TEXT, profile_order TEXT NOT NULL DEFAULT '[]',
-                launch_on_demand INTEGER NOT NULL DEFAULT 0
+                launch_on_demand INTEGER NOT NULL DEFAULT 0,
+                capture_backend TEXT,
+                input_backend TEXT
             );",
         )
         .map_err(error_message)?;
-        let has_launch: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('game_installations') WHERE name='launch_on_demand')",
-            [], |row| row.get(0),
-        ).map_err(error_message)?;
-        if !has_launch {
-            tx.execute_batch("ALTER TABLE game_installations ADD COLUMN launch_on_demand INTEGER NOT NULL DEFAULT 0;").map_err(error_message)?;
+        for (column, definition) in [
+            ("launch_on_demand", "INTEGER NOT NULL DEFAULT 0"),
+            ("capture_backend", "TEXT"),
+            ("input_backend", "TEXT"),
+        ] {
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('game_installations') WHERE name=?1)",
+                    [column],
+                    |row| row.get(0),
+                )
+                .map_err(error_message)?;
+            if !exists {
+                tx.execute_batch(&format!(
+                    "ALTER TABLE game_installations ADD COLUMN {column} {definition};"
+                ))
+                .map_err(error_message)?;
+            }
         }
         // NULL 表示旧任务表路径冲突，保持原映射直到用户显式选择。停用的记录不能因重启而重新启用。
         let profiles = store::profiles(&tx)?;
@@ -162,7 +223,7 @@ impl Scheduler {
         let groups = store::groups(&self.db)?;
         let mut configured = configured_paths(&profiles, &groups);
         let mut query = self.db.prepare(
-            "SELECT game_id,path,profile_order,launch_on_demand FROM game_installations WHERE enabled=1 ORDER BY rowid",
+            "SELECT game_id,path,profile_order,launch_on_demand,capture_backend,input_backend FROM game_installations WHERE enabled=1 ORDER BY rowid",
         ).map_err(error_message)?;
         let rows = query
             .query_map([], |row| {
@@ -171,12 +232,15 @@ impl Scheduler {
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, bool>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             })
             .map_err(error_message)?;
         let mut settings = Vec::new();
         for row in rows {
-            let (game_id, path, order, launch_on_demand) = row.map_err(error_message)?;
+            let (game_id, path, order, launch_on_demand, capture_backend, input_backend) =
+                row.map_err(error_message)?;
             let mut profile_order: Vec<String> =
                 serde_json::from_str(&order).map_err(error_message)?;
             let game_profiles = profiles
@@ -206,9 +270,26 @@ impl Scheduler {
                 game_path: path.unwrap_or_default(),
                 paths,
                 profile_order,
+                capture_backend,
+                input_backend,
             });
         }
         Ok(settings)
+    }
+
+    pub fn inspect_install_impact(
+        &self,
+        game_id: &str,
+        new_task_id: &str,
+    ) -> Result<store::InstallImpact> {
+        store::inspect_install_impact(&self.db, game_id, new_task_id)
+    }
+
+    pub fn archived_plugin_data(
+        &self,
+        game_id: Option<&str>,
+    ) -> Result<Vec<store::ArchivedPluginData>> {
+        store::archived_plugin_data(&self.db, game_id)
     }
 
     pub(crate) fn plugin_requirements(&self, id: &str) -> Result<(bool, Vec<super::Item>)> {
@@ -240,6 +321,18 @@ impl Scheduler {
     }
 
     pub fn install_game(&self, id: &str, path: &str) -> Result<()> {
+        self.install_game_with_archive(id, path, None, false, "", chrono::Utc::now().timestamp_millis())
+    }
+
+    pub fn install_game_with_archive(
+        &self,
+        id: &str,
+        path: &str,
+        new_task_id: Option<&str>,
+        confirm_archive: bool,
+        reason: &str,
+        now: i64,
+    ) -> Result<()> {
         if !crate::plugins::is_available(id) {
             return Err("当前版本尚未提供该插件。".into());
         }
@@ -248,13 +341,22 @@ impl Scheduler {
             return Err("运行中或排队时不能安装或升级插件。".into());
         }
         let tx = self.db.unchecked_transaction().map_err(error_message)?;
+        if let Some(task_id) = new_task_id {
+            let impact = store::inspect_install_impact(&tx, id, task_id)?;
+            if !impact.incompatible_profiles.is_empty() || !impact.affected_groups.is_empty() {
+                if !confirm_archive {
+                    return Err("新版本与现有任务表不兼容，请确认归档旧任务表后再安装。".into());
+                }
+                store::archive_incompatible_plugin_data(&tx, id, task_id, reason, now)?;
+            }
+        }
         let auto = crate::plugins::can_launch(id);
         tx.execute(
-                "INSERT INTO game_installations(game_id,enabled,path,launch_on_demand) VALUES (?1,1,?2,?3)
+            "INSERT INTO game_installations(game_id,enabled,path,launch_on_demand) VALUES (?1,1,?2,?3)
              ON CONFLICT(game_id) DO UPDATE SET enabled=1",
-                params![id, path, auto],
-            )
-            .map_err(error_message)?;
+            params![id, path, auto],
+        )
+        .map_err(error_message)?;
         if launch_setting(&tx, id)? {
             store::require_launch_support(&tx)?;
         }
@@ -303,6 +405,7 @@ impl Scheduler {
         tx.commit().map_err(error_message)
     }
 
+    #[allow(dead_code)]
     pub fn save_game_path(
         &mut self,
         id: &str,
@@ -310,7 +413,21 @@ impl Scheduler {
         confirmed: &[String],
         launch_on_demand: bool,
     ) -> Result<()> {
+        self.save_game_path_with_backends(id, path, confirmed, launch_on_demand, None, None)
+    }
+
+    pub fn save_game_path_with_backends(
+        &mut self,
+        id: &str,
+        path: &str,
+        confirmed: &[String],
+        launch_on_demand: bool,
+        capture_backend: Option<&str>,
+        input_backend: Option<&str>,
+    ) -> Result<()> {
         check_path(path)?;
+        let capture_backend = normalize_backend(capture_backend, &CAPTURE_IDS, "采集方式")?;
+        let input_backend = normalize_backend(input_backend, &INPUT_IDS, "输入方式")?;
         if launch_on_demand && (!crate::plugins::can_launch(id) || path.trim().is_empty()) {
             return Err("请确认插件支持按需启动并指定客户端路径。".into());
         }
@@ -331,9 +448,14 @@ impl Scheduler {
         if launch_on_demand {
             store::require_launch_support(&tx)?;
         }
+        if capture_backend.is_some() || input_backend.is_some() {
+            store::require_lua_plugin_support(&tx)?;
+        }
         tx.execute(
-            "UPDATE game_installations SET path=?2, launch_on_demand=?3 WHERE game_id=?1",
-            params![id, path, launch_on_demand],
+            "UPDATE game_installations
+             SET path=?2, launch_on_demand=?3, capture_backend=?4, input_backend=?5
+             WHERE game_id=?1",
+            params![id, path, launch_on_demand, capture_backend, input_backend],
         )
         .map_err(error_message)?;
         // 保留现有插件的数据格式。只同步未来计划，已入队和历史运行有各自的不可变快照。
@@ -691,5 +813,240 @@ mod tests {
         assert_eq!(snapshot.groups, vec![group]);
         assert_eq!(path_of(&snapshot.profiles[0].config), NEW_PATH);
         assert_eq!(path_of(&snapshot.runs[0].group.items[0].config), FIRST_PATH);
+    }
+
+    #[test]
+    fn migrates_v5_to_v6_stores_backends_and_atomically_archives_incompatible_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("v5_upgrade.sqlite3");
+
+        // 构造 user_version = 5 的旧库（不含 capture_backend / input_backend 列）
+        let db = store::open(&file).unwrap();
+        db.execute_batch(
+            "CREATE TABLE game_installations(
+                game_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL,
+                path TEXT,
+                profile_order TEXT NOT NULL DEFAULT '[]',
+                launch_on_demand INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE plugin_workspaces(
+                game_id TEXT PRIMARY KEY,
+                data TEXT NOT NULL
+            );",
+        )
+        .unwrap();
+        db.pragma_update(None, "user_version", 5u32).unwrap();
+        drop(db);
+
+        let mut scheduler = Scheduler::open(&file, NOW).unwrap();
+        scheduler.install_game(GAME, FIRST_PATH).unwrap();
+        scheduler
+            .install_game("zenless-zone-zero", r"C:\Games\ZZZ.exe")
+            .unwrap();
+        scheduler
+            .save_game_path(GAME, FIRST_PATH, &[], true)
+            .unwrap();
+
+        // 保存采集/输入后端偏好 -> 升级到 user_version 6
+        assert!(scheduler
+            .save_game_path_with_backends(GAME, FIRST_PATH, &[], true, Some("invalid"), None)
+            .is_err());
+        scheduler
+            .save_game_path_with_backends(
+                GAME,
+                FIRST_PATH,
+                &[],
+                true,
+                Some("wgc"),
+                Some("window_message"),
+            )
+            .unwrap();
+        let schema_ver: u32 = scheduler
+            .db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(schema_ver, 6);
+        let gs = scheduler
+            .game_settings()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.game_id == GAME)
+            .unwrap();
+        assert_eq!(gs.capture_backend.as_deref(), Some("wgc"));
+        assert_eq!(gs.input_backend.as_deref(), Some("window_message"));
+
+        // 写入旧任务表、排序、工作区、调度组与一条历史运行
+        let p1 = scheduler
+            .save_profile(profile("", "旧日常", FIRST_PATH), &[])
+            .unwrap();
+        let p2 = scheduler
+            .save_profile(profile("", "旧周常", FIRST_PATH), &[])
+            .unwrap();
+        let zzz_profile = scheduler
+            .save_profile(
+                Profile {
+                    id: String::new(),
+                    game_id: "zenless-zone-zero".into(),
+                    name: "绝区零日常".into(),
+                    task_id: "handbook".into(),
+                    config: json!({
+                        "gamePath": r"C:\Games\ZZZ.exe",
+                        "tasks": [{
+                            "id": "s1",
+                            "taskId": "check-window",
+                            "params": { "sampleIntervalMs": 700, "requireHandbook": false }
+                        }]
+                    }),
+                },
+                &[],
+            )
+            .unwrap();
+        scheduler
+            .order_profiles(GAME, &[p2.id.clone(), p1.id.clone()])
+            .unwrap();
+        scheduler
+            .save_workspace(GAME, None, json!({"keymap": {"attack": "J"}}), vec![], &[])
+            .unwrap();
+
+        // 组 A：仅含旧游戏（开启定时）
+        let only_old_group = group(
+            "only-old",
+            true,
+            Item {
+                launch_on_demand: false,
+                game_id: GAME.into(),
+                task_id: None,
+                config: json!({}),
+                profile_id: None,
+                profile_name: None,
+                overrides: Default::default(),
+                rules: Some(vec![
+                    ProfileRule {
+                        profile_id: p1.id.clone(),
+                        days: 127,
+                    },
+                    ProfileRule {
+                        profile_id: p2.id.clone(),
+                        days: 32,
+                    },
+                ]),
+            },
+        );
+        let week_a = super::super::WEEKDAYS.map(|day| {
+            super::super::profiles::select_for_day(&scheduler.db, only_old_group.clone(), day)
+                .unwrap()
+        });
+        scheduler.save_scheduled(only_old_group.clone(), &week_a).unwrap();
+
+        // 组 B：同时含旧游戏和另一个游戏（开启定时）
+        let mut mixed_group = group(
+            "mixed",
+            true,
+            Item {
+                launch_on_demand: false,
+                game_id: GAME.into(),
+                task_id: None,
+                config: json!({}),
+                profile_id: None,
+                profile_name: None,
+                overrides: Default::default(),
+                rules: Some(vec![ProfileRule {
+                    profile_id: p1.id.clone(),
+                    days: 127,
+                }]),
+            },
+        );
+        mixed_group.items.push(Item {
+            launch_on_demand: false,
+            game_id: "zenless-zone-zero".into(),
+            task_id: None,
+            config: json!({}),
+            profile_id: None,
+            profile_name: None,
+            overrides: Default::default(),
+            rules: Some(vec![ProfileRule {
+                profile_id: zzz_profile.id.clone(),
+                days: 127,
+            }]),
+        });
+        let week_b = super::super::WEEKDAYS.map(|day| {
+            super::super::profiles::select_for_day(&scheduler.db, mixed_group.clone(), day).unwrap()
+        });
+        scheduler.save_scheduled(mixed_group.clone(), &week_b).unwrap();
+
+        // 记录一条已结束的历史运行，验证归档后保留 runs
+        scheduler.run_group(&only_old_group.id, NOW).unwrap();
+        let run_id = scheduler.snapshot().unwrap().runs[0].id.clone();
+        scheduler.cancel_run(&run_id, NOW + 1).unwrap();
+
+        // 1. inspect_install_impact 检查出 2 张不兼容表和 2 个受影响组
+        let impact = scheduler.inspect_install_impact(GAME, "lua-flow").unwrap();
+        assert_eq!(impact.incompatible_profiles, vec!["旧日常", "旧周常"]);
+        assert_eq!(impact.affected_groups, vec!["only-old", "mixed"]);
+
+        // 2. 未确认时拒绝安装且数据保持原样
+        assert!(scheduler
+            .install_game_with_archive(GAME, "", Some("lua-flow"), false, "升级", NOW + 10)
+            .unwrap_err()
+            .contains("确认归档"));
+        assert_eq!(
+            scheduler
+                .snapshot()
+                .unwrap()
+                .profiles
+                .iter()
+                .filter(|p| p.game_id == GAME)
+                .count(),
+            2
+        );
+
+        // 3. 确认后原子归档旧表、清理组引用、重置 profile_order，但保留 runs / path / launch_on_demand
+        scheduler
+            .install_game_with_archive(GAME, "", Some("lua-flow"), true, "升级至 0.4.0", NOW + 20)
+            .unwrap();
+
+        let snap = scheduler.snapshot().unwrap();
+        assert!(snap.profiles.iter().all(|p| p.game_id != GAME));
+        assert!(snap.profiles.iter().any(|p| p.id == zzz_profile.id));
+
+        let g_only = snap.groups.iter().find(|g| g.id == "only-old").unwrap();
+        assert!(g_only.items.is_empty());
+        assert!(!g_only.enabled);
+
+        let g_mixed = snap.groups.iter().find(|g| g.id == "mixed").unwrap();
+        assert_eq!(g_mixed.items.len(), 1);
+        assert_eq!(g_mixed.items[0].game_id, "zenless-zone-zero");
+        assert!(g_mixed.enabled);
+
+        // 保留 runs、path、launch_on_demand 与后端偏好，清空 workspace 与 profile_order
+        assert_eq!(snap.runs.len(), 1);
+        assert_eq!(snap.runs[0].id, run_id);
+        let gs_after = scheduler
+            .game_settings()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.game_id == GAME)
+            .unwrap();
+        assert_eq!(gs_after.game_path, FIRST_PATH);
+        assert!(gs_after.launch_on_demand);
+        assert!(gs_after.profile_order.is_empty());
+        assert!(gs_after.workspace.is_none());
+        assert_eq!(gs_after.capture_backend.as_deref(), Some("wgc"));
+        assert_eq!(gs_after.input_backend.as_deref(), Some("window_message"));
+
+        // 4. 查询 archived_plugin_data
+        let archived = scheduler.archived_plugin_data(Some(GAME)).unwrap();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].game_id, GAME);
+        assert_eq!(archived[0].old_task_id.as_deref(), Some("daily-checks"));
+        assert_eq!(archived[0].reason, "升级至 0.4.0");
+        let saved_profiles: Vec<Profile> =
+            serde_json::from_str(&archived[0].profiles_json).unwrap();
+        assert_eq!(saved_profiles.len(), 2);
+        let saved_refs: Value = serde_json::from_str(&archived[0].group_refs_json).unwrap();
+        assert_eq!(saved_refs.as_array().unwrap().len(), 2);
+        assert!(archived[0].workspace_json.as_deref().unwrap().contains("keymap"));
+        assert_eq!(scheduler.archived_plugin_data(None).unwrap().len(), 1);
     }
 }

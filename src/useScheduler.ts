@@ -3,7 +3,8 @@ import { ref, shallowRef, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { setGameDirectory } from './model'
-import type { GameSettings, Group, Item, Plugin, Profile, Snapshot } from './model'
+import type { GameSettings, Group, InstallImpact, Item, LiveEvent, LiveOverlay, LiveState, Plugin, Profile, Snapshot } from './model'
+import type { GameBackends } from './game-plugins/sdk/types'
 import { isNewer, type RepositoryPreferences } from './updatePolicy'
 
 export interface FeedEntry {
@@ -16,6 +17,67 @@ interface Catalog {
   manifests: Plugin[]
   refreshFailed: boolean
   status: { warnings: string[]; app: FeedEntry | null; plugins: FeedEntry[] }
+}
+
+const LOG_LIMIT = 200
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+function pick(source: Record<string, unknown>, ...keys: string[]) {
+  for (const key of keys) if (source[key] !== undefined) return source[key]
+}
+const num = (value: unknown, fallback = 0) => typeof value === 'number' && Number.isFinite(value) ? value : fallback
+const str = (value: unknown, fallback = '') => typeof value === 'string' ? value : fallback
+
+// 宽松解析 LiveEvent：兼容 serde 内部标记（kind/type）、外部标记（{ Log: {...} }）以及 snake/camel 字段名。
+export function normalizeLiveEvent(raw: unknown): LiveEvent | undefined {
+  let source = record(raw)
+  if (!source) return
+  let tag = pick(source, 'kind', 'type', 'event')
+  if (typeof tag !== 'string') {
+    const keys = Object.keys(source)
+    const inner = keys.length === 1 ? record(source[keys[0]]) : undefined
+    if (!inner) return
+    tag = keys[0]
+    source = inner
+  }
+  switch ((tag as string).replace(/[_-]/g, '').toLowerCase()) {
+    case 'log': return {
+      kind: 'log', tsMs: num(pick(source, 'tsMs', 'ts_ms'), Date.now()), level: str(source.level, 'info').toLowerCase(),
+      target: str(source.target), message: str(source.message),
+    }
+    case 'var': {
+      const key = str(source.key)
+      return key ? { kind: 'var', key, value: source.value, label: typeof source.label === 'string' ? source.label : undefined } : undefined
+    }
+    case 'framepreview': {
+      const jpeg = str(pick(source, 'jpegBase64', 'jpeg_base64'))
+      if (!jpeg) return
+      const overlays = Array.isArray(source.overlays) ? source.overlays.flatMap((entry): LiveOverlay[] => {
+        const box = record(entry)
+        if (!box) return []
+        const rect = record(box.rect) ?? box
+        return [{
+          x: num(rect.x), y: num(rect.y), w: num(pick(rect, 'w', 'width')), h: num(pick(rect, 'h', 'height')),
+          label: typeof box.label === 'string' ? box.label : undefined, color: typeof box.color === 'string' ? box.color : undefined,
+        }]
+      }) : []
+      return {
+        kind: 'framePreview', tsMs: num(pick(source, 'tsMs', 'ts_ms'), Date.now()),
+        width: num(source.width), height: num(source.height), jpegBase64: jpeg, overlays,
+      }
+    }
+    case 'paused': return { kind: 'paused', paused: source.paused === true }
+  }
+}
+
+function emptyLive(runId = ''): LiveState {
+  return { runId, logs: [], vars: [], paused: false, error: '' }
+}
+
+function missingCommand(error: unknown) {
+  return /not found|unknown command|未找到/i.test(String(error))
 }
 
 export function useScheduler() {
@@ -198,6 +260,63 @@ export function useScheduler() {
   }
 
   const handlers: UnlistenFn[] = []
+  // 实时监视只保留最近一次运行的数据；切换 runId 时清空。
+  const live = shallowRef<LiveState>(emptyLive())
+  let logSeq = 0
+  function receiveLive(payload: unknown) {
+    const body = record(payload)
+    const runId = body && str(pick(body, 'runId', 'run_id'))
+    const event = body && normalizeLiveEvent(body.event)
+    if (!runId || !event) return
+    const state = live.value.runId === runId ? live.value : emptyLive(runId)
+    if (event.kind === 'log') {
+      const logs = [...state.logs, { seq: ++logSeq, tsMs: event.tsMs, level: event.level, target: event.target, message: event.message }]
+      live.value = { ...state, logs: logs.length > LOG_LIMIT ? logs.slice(-LOG_LIMIT) : logs }
+    } else if (event.kind === 'var') {
+      const index = state.vars.findIndex(entry => entry.key === event.key)
+      const row = { key: event.key, value: event.value, label: event.label ?? state.vars[index]?.label }
+      const vars = index < 0 ? [...state.vars, row] : state.vars.map((entry, i) => i === index ? row : entry)
+      live.value = { ...state, vars }
+    } else if (event.kind === 'framePreview') {
+      live.value = { ...state, frame: event }
+    } else {
+      live.value = { ...state, paused: event.paused }
+    }
+  }
+  async function pauseRun(id: string, paused: boolean) {
+    try {
+      await invoke('pause_run', { id, paused })
+      live.value = { ...(live.value.runId === id ? live.value : emptyLive(id)), paused, error: '' }
+      return true
+    } catch (e) {
+      const message = missingCommand(e) ? '当前版本暂不支持暂停运行。' : (paused ? '暂停失败：' : '恢复失败：') + String(e)
+      live.value = { ...(live.value.runId === id ? live.value : emptyLive(id)), error: message }
+      return false
+    }
+  }
+  async function setLivePreview(enabled: boolean) {
+    try {
+      await invoke('set_live_preview', { enabled })
+      return true
+    } catch {
+      // 旧版本宿主没有预览命令时保持静默，监视面板会显示“暂无画面”。
+      return false
+    }
+  }
+
+  // 安装或升级前检查是否会归档不兼容的旧任务表。
+  // 宿主缺少该命令时视为无影响，其他失败则中止安装。
+  async function inspectImpact(entry: FeedEntry): Promise<InstallImpact | undefined> {
+    try {
+      const result = record(await invoke('inspect_install_impact', { gameId: entry.id, sha256: entry.sha256 }))
+      const list = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+      return { incompatibleProfiles: list(result?.incompatibleProfiles), affectedGroups: list(result?.affectedGroups) }
+    } catch (e) {
+      if (missingCommand(e)) return { incompatibleProfiles: [], affectedGroups: [] }
+      throw e
+    }
+  }
+
   onMounted(async () => {
     void startCatalog()
     try {
@@ -206,6 +325,7 @@ export function useScheduler() {
         void refresh()
       }))
       handlers.push(await listen<string>('scheduler-error', e => { clockError.value = e.payload }))
+      handlers.push(await listen('run-live-event', e => receiveLive(e.payload)))
       await refresh()
     } catch (e) { error.value = String(e) }
   })
@@ -213,8 +333,21 @@ export function useScheduler() {
   return {
     data, ready, busy, cancelling, error, clockError, settings, refresh,
     repository, reloadNeeded, checkingUpdates, checkedUpdates, loadingArtwork, startupUpdates, updatingPlugin, updatePlugin,
-    installPackage: async (entry: FeedEntry) => {
-      if (updatingPlugin.value === entry.id || !await change('install_game', packageArgs(entry))) return false
+    live, pauseRun, setLivePreview,
+    // confirmArchive 在安装会归档旧任务表时询问用户；返回 undefined 表示用户取消。
+    installPackage: async (entry: FeedEntry, confirmArchive?: (impact: InstallImpact, entry: FeedEntry) => Promise<boolean>) => {
+      if (updatingPlugin.value === entry.id || busy.value) return false
+      let impact: InstallImpact | undefined
+      try {
+        impact = await inspectImpact(entry)
+      } catch (e) {
+        error.value = '无法检查安装影响：' + String(e)
+        return false
+      }
+      const archive = !!impact && (impact.incompatibleProfiles.length > 0 || impact.affectedGroups.length > 0)
+      if (archive && !(await confirmArchive?.(impact!, entry))) return undefined
+      const args = archive ? { ...packageArgs(entry), confirmArchive: true } : packageArgs(entry)
+      if (!await change('install_game', args)) return false
       return !!await refreshPlugins(true, false)
     },
     disableGame: async (gameId: string) => {
@@ -224,8 +357,8 @@ export function useScheduler() {
     runManual: (confirmedItems: Item[]) => change('run_manual', { confirmedItems }),
     startResident: async (item: Item) => Boolean(await change('start_resident', { item })),
     saveWorkspace: async (params: Record<string, unknown>) => Boolean(await change('save_workspace', params)),
-    savePath: async (gameId: string, gamePath: string, confirmedGroups: string[], launchOnDemand: boolean) =>
-      Boolean(await change('save_game_path', { gameId, gamePath, confirmedGroups, launchOnDemand })),
+    savePath: async (gameId: string, gamePath: string, confirmedGroups: string[], launchOnDemand: boolean, backends?: GameBackends) =>
+      Boolean(await change('save_game_path', { gameId, gamePath, confirmedGroups, launchOnDemand, ...backends })),
     orderProfiles: async (gameId: string, ids: string[]) => Boolean(await change('order_profiles', { gameId, ids })),
     plugins, pluginsLoading, pluginsError, refreshPlugins,
     save: (group: Group, confirmedWeek?: Group[]) => change<Group>('save_group', { group, confirmedWeek }),

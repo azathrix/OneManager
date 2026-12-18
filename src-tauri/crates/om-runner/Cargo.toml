@@ -1,0 +1,13 @@
+[package]
+name = "om-runner"
+version = "0.4.0"
+edition = "2021"
+publish = false
+
+# 调试用独立 Runner；正式发布由主程序以 `--lua-worker` 参数复用同一实现。
+[[bin]]
+name = "om-lua-runner"
+path = "src/main.rs"
+
+[dependencies]
+om-engine = { path = "../om-engine" }

@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { CircleAlert, Settings, Clock3, LayoutGrid, SquareTerminal, X, LoaderCircle, Download } from '@lucide/vue'
-import { attemptIndex, game, isActive, profileItem, resolveGroup, stepRows, weekdays, type Group, type Item, type Profile } from './model'
+import { attemptIndex, game, isActive, profileItem, resolveGroup, stepRows, weekdays, type Group, type InstallImpact, type Item, type Profile } from './model'
 import { useScheduler, type FeedEntry } from './useScheduler'
 import ScheduleCenter from './ScheduleCenter.vue'
 import RepositorySettings from './RepositorySettings.vue'
@@ -10,13 +10,14 @@ import packageInfo from '../package.json'
 import Dashboard from './Dashboard.vue'
 import PluginView from './PluginView.vue'
 import RunPlan from './RunPlan.vue'
+import ArchiveConfirm from './plugins/ArchiveConfirm.vue'
 import brand from './assets/maid.png'
 import { isNewer, type UpdatePolicy } from './updatePolicy'
 
 const { data, busy, cancelling, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins, refresh,
   settings, repository, reloadNeeded, checkingUpdates, checkedUpdates, loadingArtwork, startupUpdates, updatingPlugin, updatePlugin,
   installPackage, runManual, startResident, saveWorkspace, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
-  remove, run, runProfile, cancel, setPaused } = useScheduler()
+  remove, run, runProfile, cancel, setPaused, live, pauseRun, setLivePreview } = useScheduler()
 const pages = [
   { id: 'dashboard', name: '控制台', icon: SquareTerminal },
   { id: 'plugins', name: '游戏中心', icon: LayoutGrid },
@@ -78,7 +79,21 @@ async function installGame(id: string) {
     trustDialog.value?.showModal()
     if (!await new Promise<boolean>(resolve => { decide = resolve })) return undefined
   }
-  return installPackage(entry)
+  return installPackage(entry, confirmArchive)
+}
+const archiveConfirm = ref<InstanceType<typeof ArchiveConfirm>>()
+// 后端可能返回 ID 或名称，能对应到本地数据时显示名称。
+async function confirmArchive(impact: InstallImpact, entry: FeedEntry) {
+  if (!archiveConfirm.value) return false
+  const profiles = impact.incompatibleProfiles.map(id => data.value.profiles.find(p => p.id === id)?.name ?? id)
+  const affected = impact.affectedGroups.map(id => groups.value.find(g => g.id === id)?.name ?? id)
+  return archiveConfirm.value.confirm(entry.name, entry.version, profiles, affected)
+}
+const pausing = ref(false)
+async function pauseActive(id: string, paused: boolean) {
+  if (pausing.value) return
+  pausing.value = true
+  try { await pauseRun(id, paused) } finally { pausing.value = false }
 }
 watch(groups, rows => {
   if (!rows.some(g => g.id === selected.value)) selected.value = rows[0]?.id ?? ''
@@ -297,7 +312,8 @@ async function confirmExecution() {
         <Dashboard v-show="page === 'dashboard'" :cancelling="cancelling" :plugins="plugins" :groups="groups" :profiles="data.profiles"
           :today="today" :current="current" :runs="data.runs" :ready="ready" :busy="busy" :active="active"
           :installed="installed" @manual="confirmManual" @create-table="createTable" @select="selected=$event" @games="locate('')" @schedule="navigate('groups')"
-          @cancel="cancel" @locate="locate" @run="showConfirmation('run', $event)" @reports-cleared="refresh"/>
+          @cancel="cancel" @locate="locate" @run="showConfirmation('run', $event)" @reports-cleared="refresh"
+          :live="live" :pausing="pausing" @pause="pauseActive" @preview="setLivePreview"/>
         <div v-show="page === 'plugins'">
           <PluginView ref="pluginView" :reload-needed="reloadNeeded" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
             :checking="checkingUpdates" :loading-artwork="loadingArtwork" :updating-plugin="updatingPlugin"
@@ -359,6 +375,7 @@ async function confirmExecution() {
       </footer>
     </template>
   </dialog>
+  <ArchiveConfirm ref="archiveConfirm"/>
 </template>
 
 

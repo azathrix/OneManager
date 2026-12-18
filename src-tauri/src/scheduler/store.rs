@@ -1,16 +1,38 @@
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
 use rusqlite::{
     params, types::Type, Connection, OptionalExtension, Params, Row, TransactionBehavior,
 };
-use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
+use uuid::Uuid;
 
 use super::{error_message, Group, Profile, Result, Run};
 
 const PROFILE_DATA_VERSION: u32 = 3;
 const MULTI_PROFILE_DATA_VERSION: u32 = 4;
 const LAUNCH_DATA_VERSION: u32 = 5;
+const LUA_PLUGIN_DATA_VERSION: u32 = 6;
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallImpact {
+    pub incompatible_profiles: Vec<String>,
+    pub affected_groups: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedPluginData {
+    pub id: String,
+    pub game_id: String,
+    pub archived_at: i64,
+    pub reason: String,
+    pub old_task_id: Option<String>,
+    pub profiles_json: String,
+    pub group_refs_json: String,
+    pub workspace_json: Option<String>,
+}
 
 pub(super) fn open(path: &Path) -> Result<Connection> {
     let mut db = Connection::open(path).map_err(error_message)?;
@@ -48,7 +70,8 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
             tx.pragma_update(None, "user_version", 1)
                 .map_err(error_message)?;
         }
-        1 | 2 | PROFILE_DATA_VERSION | MULTI_PROFILE_DATA_VERSION | LAUNCH_DATA_VERSION => {}
+        1 | 2 | PROFILE_DATA_VERSION | MULTI_PROFILE_DATA_VERSION | LAUNCH_DATA_VERSION
+        | LUA_PLUGIN_DATA_VERSION => {}
         _ => return Err(format!("数据版本 {version} 不受此应用版本支持。")),
     }
     if version < PROFILE_DATA_VERSION {
@@ -63,6 +86,19 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
         )
         .map_err(error_message)?;
     }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS archived_plugin_data (
+            id TEXT PRIMARY KEY,
+            game_id TEXT NOT NULL,
+            archived_at INTEGER NOT NULL,
+            reason TEXT NOT NULL,
+            old_task_id TEXT,
+            profiles_json TEXT NOT NULL,
+            group_refs_json TEXT NOT NULL,
+            workspace_json TEXT
+        );",
+    )
+    .map_err(error_message)?;
     tx.commit().map_err(error_message)?;
     Ok(db)
 }
@@ -76,6 +112,15 @@ fn data_version(db: &Connection) -> Result<u32> {
 pub(super) fn require_launch_support(db: &Connection) -> Result<()> {
     if data_version(db)? < LAUNCH_DATA_VERSION {
         db.pragma_update(None, "user_version", LAUNCH_DATA_VERSION)
+            .map_err(error_message)?;
+    }
+    Ok(())
+}
+
+// 写入后端偏好或旧表归档后升级至版本 6，防止旧版应用回写破坏新列与归档记录。
+pub(super) fn require_lua_plugin_support(db: &Connection) -> Result<()> {
+    if data_version(db)? < LUA_PLUGIN_DATA_VERSION {
+        db.pragma_update(None, "user_version", LUA_PLUGIN_DATA_VERSION)
             .map_err(error_message)?;
     }
     Ok(())
@@ -350,4 +395,243 @@ fn decode_record<T: DeserializeOwned>(row: &Row<'_>) -> rusqlite::Result<T> {
     let data: String = row.get(0)?;
     serde_json::from_str(&data)
         .map_err(|error| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(error)))
+}
+
+fn item_is_incompatible_inline(item: &super::Item, game_id: &str, new_task_id: &str) -> bool {
+    item.game_id == game_id
+        && item.profile_id.is_none()
+        && item.rules.is_none()
+        && item.task_id.as_deref() != Some(new_task_id)
+}
+
+fn group_references_incompatible(
+    group: &Group,
+    game_id: &str,
+    new_task_id: &str,
+    old_ids: &HashSet<&str>,
+) -> bool {
+    group.items.iter().any(|item| {
+        if item.game_id != game_id {
+            return false;
+        }
+        if let Some(rules) = &item.rules {
+            return rules
+                .iter()
+                .any(|rule| old_ids.contains(rule.profile_id.as_str()));
+        }
+        if let Some(pid) = item.profile_id.as_deref() {
+            return old_ids.contains(pid)
+                || item
+                    .overrides
+                    .values()
+                    .any(|oid| old_ids.contains(oid.as_str()));
+        }
+        item_is_incompatible_inline(item, game_id, new_task_id)
+    })
+}
+
+pub(super) fn inspect_install_impact(
+    db: &Connection,
+    game_id: &str,
+    new_task_id: &str,
+) -> Result<InstallImpact> {
+    let all_profiles = profiles(db)?;
+    let old_profiles: Vec<&Profile> = all_profiles
+        .iter()
+        .filter(|p| p.game_id == game_id && p.task_id != new_task_id)
+        .collect();
+    let old_ids: HashSet<&str> = old_profiles.iter().map(|p| p.id.as_str()).collect();
+    let affected_groups: Vec<String> = groups(db)?
+        .into_iter()
+        .filter(|g| group_references_incompatible(g, game_id, new_task_id, &old_ids))
+        .map(|g| g.name)
+        .collect();
+    Ok(InstallImpact {
+        incompatible_profiles: old_profiles.into_iter().map(|p| p.name.clone()).collect(),
+        affected_groups,
+    })
+}
+
+/// 游戏无关的旧表原子归档：备份并清理 `task_id != new_task_id` 的任务表、调度引用和工作区，
+/// 同时完整保留历史 `runs`、`game_installations.path` 与 `launch_on_demand`。
+pub(super) fn archive_incompatible_plugin_data(
+    tx: &Connection,
+    game_id: &str,
+    new_task_id: &str,
+    reason: &str,
+    now: i64,
+) -> Result<Option<ArchivedPluginData>> {
+    let all_profiles = profiles(tx)?;
+    let old_profiles: Vec<Profile> = all_profiles
+        .into_iter()
+        .filter(|p| p.game_id == game_id && p.task_id != new_task_id)
+        .collect();
+    let old_ids: HashSet<String> = old_profiles.iter().map(|p| p.id.clone()).collect();
+    let old_id_refs: HashSet<&str> = old_ids.iter().map(String::as_str).collect();
+
+    let mut group_refs = Vec::new();
+    let all_groups = groups(tx)?;
+    let mut updated_groups = Vec::new();
+    let mut inline_old_task_id: Option<String> = None;
+
+    for mut group in all_groups {
+        if !group_references_incompatible(&group, game_id, new_task_id, &old_id_refs) {
+            continue;
+        }
+        let original_enabled = group.enabled;
+        let affected_items: Vec<super::Item> = group
+            .items
+            .iter()
+            .filter(|item| item.game_id == game_id)
+            .cloned()
+            .collect();
+        for item in &affected_items {
+            if inline_old_task_id.is_none() && item_is_incompatible_inline(item, game_id, new_task_id) {
+                inline_old_task_id = item.task_id.clone();
+            }
+        }
+        group_refs.push(json!({
+            "groupId": group.id,
+            "groupName": group.name,
+            "wasEnabled": original_enabled,
+            "items": affected_items,
+        }));
+
+        group.items.retain_mut(|item| {
+            if item.game_id != game_id {
+                return true;
+            }
+            if let Some(rules) = &mut item.rules {
+                rules.retain(|rule| !old_ids.contains(&rule.profile_id));
+                return !rules.is_empty();
+            }
+            if let Some(pid) = item.profile_id.as_deref() {
+                item.overrides.retain(|_, oid| !old_ids.contains(oid));
+                return !old_ids.contains(pid);
+            }
+            !item_is_incompatible_inline(item, game_id, new_task_id)
+        });
+
+        let has_effective = group
+            .items
+            .iter()
+            .any(|item| !item.rules.as_ref().is_some_and(Vec::is_empty));
+        if original_enabled && !has_effective {
+            group.enabled = false;
+        }
+        updated_groups.push(group);
+    }
+
+    if old_profiles.is_empty() && group_refs.is_empty() {
+        return Ok(None);
+    }
+
+    let workspace_json = if tx
+        .table_exists(None, "plugin_workspaces")
+        .map_err(error_message)?
+    {
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT data FROM plugin_workspaces WHERE game_id = ?1",
+                [game_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error_message)?;
+        tx.execute("DELETE FROM plugin_workspaces WHERE game_id = ?1", [game_id])
+            .map_err(error_message)?;
+        existing
+    } else {
+        None
+    };
+
+    for group in &updated_groups {
+        save_group(tx, group)?;
+    }
+    for profile in &old_profiles {
+        delete_profile(tx, &profile.id)?;
+    }
+
+    if tx
+        .table_exists(None, "game_installations")
+        .map_err(error_message)?
+    {
+        tx.execute(
+            "UPDATE game_installations SET profile_order = '[]' WHERE game_id = ?1",
+            [game_id],
+        )
+        .map_err(error_message)?;
+    }
+
+    let old_task_id = old_profiles
+        .first()
+        .map(|p| p.task_id.clone())
+        .or(inline_old_task_id);
+    let record = ArchivedPluginData {
+        id: Uuid::new_v4().to_string(),
+        game_id: game_id.to_owned(),
+        archived_at: now,
+        reason: reason.to_owned(),
+        old_task_id,
+        profiles_json: serde_json::to_string(&old_profiles).map_err(error_message)?,
+        group_refs_json: serde_json::to_string(&group_refs).map_err(error_message)?,
+        workspace_json,
+    };
+
+    require_lua_plugin_support(tx)?;
+    tx.execute(
+        "INSERT INTO archived_plugin_data
+            (id, game_id, archived_at, reason, old_task_id, profiles_json, group_refs_json, workspace_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            record.id,
+            record.game_id,
+            record.archived_at,
+            record.reason,
+            record.old_task_id,
+            record.profiles_json,
+            record.group_refs_json,
+            record.workspace_json,
+        ],
+    )
+    .map_err(error_message)?;
+
+    Ok(Some(record))
+}
+
+pub(super) fn archived_plugin_data(
+    db: &Connection,
+    game_id: Option<&str>,
+) -> Result<Vec<ArchivedPluginData>> {
+    let map_row = |row: &Row<'_>| -> rusqlite::Result<ArchivedPluginData> {
+        Ok(ArchivedPluginData {
+            id: row.get(0)?,
+            game_id: row.get(1)?,
+            archived_at: row.get(2)?,
+            reason: row.get(3)?,
+            old_task_id: row.get(4)?,
+            profiles_json: row.get(5)?,
+            group_refs_json: row.get(6)?,
+            workspace_json: row.get(7)?,
+        })
+    };
+    if let Some(id) = game_id {
+        let mut stmt = db
+            .prepare_cached(
+                "SELECT id, game_id, archived_at, reason, old_task_id, profiles_json, group_refs_json, workspace_json
+                 FROM archived_plugin_data WHERE game_id = ?1 ORDER BY archived_at DESC, rowid DESC",
+            )
+            .map_err(error_message)?;
+        let rows = stmt.query_map([id], map_row).map_err(error_message)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(error_message)
+    } else {
+        let mut stmt = db
+            .prepare_cached(
+                "SELECT id, game_id, archived_at, reason, old_task_id, profiles_json, group_refs_json, workspace_json
+                 FROM archived_plugin_data ORDER BY archived_at DESC, rowid DESC",
+            )
+            .map_err(error_message)?;
+        let rows = stmt.query_map([], map_row).map_err(error_message)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(error_message)
+    }
 }

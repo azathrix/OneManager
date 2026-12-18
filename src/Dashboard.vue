@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { CalendarClock, ChevronDown, ChevronRight, Play, Square } from '@lucide/vue'
-import { attemptIndex, coverFor, game, resolveGroup, statusLabel, stepRows, weekdays, type Group, type Item, type Plugin, type Profile, type Run } from './model'
+import { attemptIndex, coverFor, game, resolveGroup, statusLabel, stepRows, weekdays, type Group, type Item, type LiveState, type Plugin, type Profile, type Run } from './model'
 import GameIcon from './GameIcon.vue'
 import HistoryView from './HistoryView.vue'
 import ManualQueue from './ManualQueue.vue'
+import LiveMonitor from './plugins/LiveMonitor.vue'
 
 const props = defineProps<{
   groups: Group[]; profiles: Profile[]; plugins: Plugin[]; runs: Run[]; active?: Run
   current?: Group; ready: boolean; busy: boolean; cancelling: boolean; today: number; installed: Plugin[]
+  live: LiveState; pausing?: boolean
 }>()
 const emit = defineEmits<{
   reportsCleared: []; select: [id: string]; games: []; schedule: []; cancel: [id: string]; run: [group: Group]
   manual: [profiles: Profile[]]; createTable: [gameId: string]; locate: [gameId: string, profileId?: string]
+  pause: [id: string, paused: boolean]; preview: [enabled: boolean]
 }>()
 const resident = computed(() => props.active?.group.id.startsWith('resident:'))
 const items = computed(() => props.active?.group.items ?? [])
@@ -51,7 +54,7 @@ const completed = computed(() => {
     <section v-if="active" class="hero">
       <img v-if="artwork" :src="artwork" alt="">
       <div class="content">
-        <div class="meta on"><i/>{{ statusLabel(active.status) }} · {{ active.trigger === 'manual' ? '手动调度' : '定时调度' }}</div>
+        <div class="meta on"><i/>{{ statusLabel(active.status) }}{{ live.runId === active.id && live.paused ? '（已暂停）' : '' }} · {{ active.trigger === 'manual' ? '手动调度' : '定时调度' }}</div>
         <h2 class="truncate">{{ active.group.name }}</h2>
         <div v-if="focus" class="flex stage">
           <GameIcon :id="focus.gameId" :title="gameTitle(focus.gameId)"/><b>{{ gameTitle(focus.gameId) }}</b>
@@ -73,6 +76,8 @@ const completed = computed(() => {
         </div>
       </div>
     </section>
+    <LiveMonitor v-if="active && active.status === 'running'" :run-id="active.id" :live="live" :pausing="pausing"
+      @pause="emit('pause', active.id, $event)" @preview="emit('preview', $event)"/>
     <ManualQueue v-if="ready" :profiles="profiles" :installed="installed" :busy="busy"
       @run="emit('manual', $event)" @games="emit('games')" @create-table="emit('createTable', $event)"/>
     <p v-else class="loading" role="status">正在读取任务表…</p>

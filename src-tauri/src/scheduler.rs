@@ -20,8 +20,10 @@ use serde_json::Value;
 use uuid::Uuid;
 
 pub use events::{Progress, StepStatus, TaskResult};
-use live::{LiveLaunch, LiveWorker, TaskExecutor};
+pub use live::{LiveEventSink, RunContext};
+use live::{ContextTaskExecutor, LiveLaunch, LiveWorker, TaskExecutor};
 pub use profiles::Profile;
+pub use store::{ArchivedPluginData, InstallImpact};
 
 const MAX_RETRIES: u8 = 5;
 const WEEKDAYS: [Weekday; 7] = [
@@ -468,28 +470,56 @@ pub struct Scheduler {
     db: Connection,
     live_worker: Option<LiveWorker>,
     validate_task: fn(&Item) -> Result<()>,
-    execute_task: Arc<TaskExecutor>,
+    execute_task: Arc<ContextTaskExecutor>,
+    live_event_sink: Option<LiveEventSink>,
     paused: bool,
     shutting_down: Cell<bool>,
 }
 
 impl Scheduler {
     pub fn open(path: &Path, now: i64) -> Result<Self> {
-        let mut scheduler = Self::open_with_plugins(
+        let mut scheduler = Self::open_with_context_plugins(
             path,
             now,
             crate::plugins::validate,
-            Arc::new(crate::plugins::execute),
+            Arc::new(crate::plugins::execute_with_context),
         )?;
         scheduler.initialize_games()?;
         Ok(scheduler)
     }
 
+    pub fn set_live_event_sink(&mut self, sink: LiveEventSink) {
+        self.live_event_sink = Some(sink);
+    }
+
+    pub fn pause_run(&self, id: &str, paused: bool) -> Result<()> {
+        if !self
+            .live_worker
+            .as_ref()
+            .is_some_and(|worker| worker.run_id == id && worker.result.is_none())
+        {
+            return Err("当前没有正在执行的对应任务。".into());
+        }
+        crate::plugins::pause_run(id, paused)
+    }
+
+    #[allow(dead_code)]
     fn open_with_plugins(
         path: &Path,
         now: i64,
         validate_task: fn(&Item) -> Result<()>,
         execute_task: Arc<TaskExecutor>,
+    ) -> Result<Self> {
+        let wrapped: Arc<ContextTaskExecutor> =
+            Arc::new(move |item, _ctx, cancel, progress| execute_task(item, cancel, progress));
+        Self::open_with_context_plugins(path, now, validate_task, wrapped)
+    }
+
+    fn open_with_context_plugins(
+        path: &Path,
+        now: i64,
+        validate_task: fn(&Item) -> Result<()>,
+        execute_task: Arc<ContextTaskExecutor>,
     ) -> Result<Self> {
         let mut db = store::open(path)?;
         let tx = db
@@ -515,6 +545,7 @@ impl Scheduler {
             live_worker: None,
             validate_task,
             execute_task,
+            live_event_sink: None,
             paused,
             shutting_down: Cell::new(false),
         })
@@ -565,7 +596,11 @@ impl Scheduler {
                 if let Some(result) = &worker.result {
                     run.advance_after_result(result, now)?;
                     if run.status == RunStatus::Running {
-                        launch = Some(LiveLaunch::for_run(run)?);
+                        launch = Some(LiveLaunch::for_run_with_db(
+                            &tx,
+                            run,
+                            self.live_event_sink.clone(),
+                        )?);
                     }
                     event_time = run.finished_at.unwrap_or(event_time);
                     store::update_run(&tx, run)?;
@@ -606,7 +641,11 @@ impl Scheduler {
                 store::update_run(&tx, &run)?;
                 changed = true;
                 if run.status == RunStatus::Running {
-                    launch = Some(LiveLaunch::for_run(&run)?);
+                    launch = Some(LiveLaunch::for_run_with_db(
+                        &tx,
+                        &run,
+                        self.live_event_sink.clone(),
+                    )?);
                     break;
                 }
                 event_time = run.finished_at.unwrap_or(event_time);

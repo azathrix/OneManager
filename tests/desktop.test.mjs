@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { expect as playwrightExpect } from 'playwright/test';
+import { registerLuaPackTests } from './desktop-lua-pack.mjs';
 import { registerWutheringDesktopTests } from './desktop-wuthering.mjs';
 import { registerZenlessTests } from './desktop-zenless.mjs';
 
@@ -2012,6 +2013,7 @@ if (process.env.ONEMANAGER_ACCEPT_DAILY === 'claim-daily') {
   });
 }
 
+registerLuaPackTests({ root, expect, desktopData, launchDesktop, addTask, saveTable });
 registerZenlessTests({ expect, desktopData, launchDesktop, saveGamePath, addTask, saveTable });
 registerWutheringDesktopTests({
   root, expect, desktopData, launchDesktop, launchLegacyDesktop, openUpgradedTable, installWuthering, openGame, saveGamePath,

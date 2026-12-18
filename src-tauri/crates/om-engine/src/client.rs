@@ -112,29 +112,111 @@ pub fn discover_client_path(client: &ClientManifest) -> Option<PathBuf> {
 
 fn candidate_rel_paths(client: &ClientManifest) -> Vec<&str> {
     let mut rels = Vec::new();
-    if let Some(rel) = client
-        .relative_executable
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        rels.push(rel);
-    }
-    let exe = client.executable.trim();
-    if !exe.is_empty() && !rels.iter().any(|r| r.eq_ignore_ascii_case(exe)) {
-        rels.push(exe);
-    }
+    // 若清单声明了独立启动器（如游戏根目录的 launcher），优先探测并返回该启动器路径。
     if let Some(launcher) = client
         .launcher_executable
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if !rels.iter().any(|r| r.eq_ignore_ascii_case(launcher)) {
-            rels.push(launcher);
+        rels.push(launcher);
+    }
+    if let Some(rel) = client
+        .relative_executable
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !rels.iter().any(|r| r.eq_ignore_ascii_case(rel)) {
+            rels.push(rel);
         }
     }
+    let exe = client.executable.trim();
+    if !exe.is_empty() && !rels.iter().any(|r| r.eq_ignore_ascii_case(exe)) {
+        rels.push(exe);
+    }
     rels
+}
+
+/// 根据清单的 `launcherExecutable` 与 `relativeExecutable` 解析真正要拉起的启动可执行文件。
+///
+/// - 若 `client.launcher_executable` 非空：
+///   - `configured_path` 本身已是该启动程序且存在，直接返回；
+///   - 否则尝试剥离 `relative_executable` 后在安装根目录查找，或从 `configured_path` 向上最多 5 层祖先目录查找；
+///   - 找不到时返回明确校验错误。
+/// - 若 `client.launcher_executable` 为空，直接返回 `configured_path`。
+pub fn resolve_launch_executable(
+    client: &ClientManifest,
+    configured_path: &Path,
+) -> EngineResult<PathBuf> {
+    let Some(launcher) = client
+        .launcher_executable
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(configured_path.to_path_buf());
+    };
+
+    if configured_path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name.eq_ignore_ascii_case(launcher))
+        && configured_path.is_file()
+    {
+        return Ok(configured_path.to_path_buf());
+    }
+
+    if let Some(rel) = client
+        .relative_executable
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(root) = strip_relative_suffix(configured_path, rel) {
+            let candidate = root.join(launcher);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    if configured_path.is_dir() {
+        let candidate = configured_path.join(launcher);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
+    for ancestor in configured_path.ancestors().skip(1).take(5) {
+        let candidate = ancestor.join(launcher);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
+    Err(EngineError::validation(format!(
+        "未在安装目录找到启动程序 {launcher}"
+    )))
+}
+
+fn strip_relative_suffix(path: &Path, rel: &str) -> Option<PathBuf> {
+    let rel_parts: Vec<&str> = rel
+        .split(['\\', '/'])
+        .filter(|seg| !seg.is_empty())
+        .collect();
+    if rel_parts.is_empty() {
+        return None;
+    }
+    let mut cur = path;
+    for expected in rel_parts.iter().rev() {
+        let name = cur.file_name()?.to_str()?;
+        if !name.eq_ignore_ascii_case(expected) {
+            return None;
+        }
+        cur = cur.parent()?;
+    }
+    Some(cur.to_path_buf())
 }
 
 fn resolve_executable_in_dir(
@@ -692,14 +774,33 @@ fn matches_configured_tree(image_path: &Path, canonical_configured: &Path) -> bo
         return true;
     }
     if canonical_configured.is_dir() {
-        return canonical_image.starts_with(canonical_configured);
+        return path_starts_with_ignore_ascii_case(&canonical_image, canonical_configured);
     }
+    // 当 configured_path 为游戏根目录下的启动器（如 launcherExecutable）时，
+    // 实际游戏进程位于其子目录树内，因此按 configured_path.parent() 校验同安装树。
     if let Some(cfg_dir) = canonical_configured.parent() {
-        if canonical_image.starts_with(cfg_dir) {
+        if path_starts_with_ignore_ascii_case(&canonical_image, cfg_dir) {
             return true;
         }
     }
     false
+}
+
+fn path_starts_with_ignore_ascii_case(path: &Path, base: &Path) -> bool {
+    let mut path_comps = path.components();
+    for base_comp in base.components() {
+        let Some(path_comp) = path_comps.next() else {
+            return false;
+        };
+        if !path_comp
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&base_comp.as_os_str().to_string_lossy())
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_top_level(hwnd: HWND) -> bool {
@@ -790,16 +891,17 @@ pub fn launch_client_if_needed_with_options(
         return Ok(existing);
     }
 
-    if !configured_path.is_file() {
+    let launch_exe = resolve_launch_executable(client, configured_path)?;
+    if !launch_exe.is_file() {
         return Err(EngineError::validation(format!(
             "配置的客户端路径不存在或不是可执行文件：{}",
-            configured_path.display()
+            launch_exe.display()
         )));
     }
-    verify_client_signature(configured_path, client)?;
+    verify_client_signature(&launch_exe, client)?;
 
-    let mut cmd = Command::new(configured_path);
-    if let Some(dir) = configured_path.parent() {
+    let mut cmd = Command::new(&launch_exe);
+    if let Some(dir) = launch_exe.parent() {
         cmd.current_dir(dir);
     }
     cmd.args(&client.launch.args);
@@ -815,7 +917,7 @@ pub fn launch_client_if_needed_with_options(
     loop {
         control.check()?;
         let last_reason =
-            match find_client_window_with_options(client, Some(configured_path), allow_self_pid) {
+            match find_client_window_with_options(client, Some(&launch_exe), allow_self_pid) {
                 Ok(target) => return Ok(target),
                 Err(err) => err.message,
             };

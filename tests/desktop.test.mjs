@@ -222,8 +222,17 @@ async function createTable(page, name, path) {
 }
 
 async function addTask(page, type) {
-  await page.getByTestId('task-type-to-add').selectOption(type);
-  await page.getByTestId('task-add').click();
+  const select = page.getByTestId('task-type-to-add');
+  if (await select.count()) {
+    await select.selectOption(type);
+    await page.getByTestId('task-add').click();
+    return;
+  }
+  await page.getByTestId('task-picker-open').click();
+  const picker = page.getByTestId('task-picker');
+  await expect(picker).toBeVisible();
+  await picker.locator(`[data-task-type="${type}"] [data-testid="task-picker-add"]`).click();
+  await expect(picker).toBeHidden();
 }
 
 async function saveTable(page, name) {

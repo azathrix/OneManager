@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use om_engine::{
     capture::VirtualCapture,
     control::ExecutionControl,
@@ -5,7 +6,7 @@ use om_engine::{
     frame::Frame,
     geometry::NormRect,
     input::{InputEvent, KeyMap, MouseButton, VirtualInput},
-    lua::{run_package_task, EventSink, LuaRunRequest},
+    lua::{run_package_task, run_resolve_launch_args, EventSink, LuaRunRequest},
     package::{ClientMode, FeatureCatalog, LoadedPackage},
     protocol::{LiveEvent, Progress, StepStatus},
     storage::PluginStorage,
@@ -15,9 +16,11 @@ use om_engine::{
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    fs,
     path::PathBuf,
     sync::{atomic::AtomicBool, Arc, Mutex},
 };
+use tempfile::TempDir;
 
 fn wuthering_pack_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -538,4 +541,75 @@ fn wuthering_claim_daily_marks_unknown_when_receipt_missing() {
         )),
         "步骤状态必须包含 Unknown，实际：{progress:?}"
     );
+}
+
+#[test]
+fn wuthering_resolve_launch_args_reads_ui_state_and_fallback_manifest() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    assert!(pkg.manifest.client.launch.allow_lua_args_hook);
+    assert_eq!(pkg.manifest.client.launch.timeout_ms, Some(120_000));
+
+    let tmp = TempDir::new().unwrap();
+    let install_dir = tmp.path().join("Wuthering Waves Game");
+    let cache_dir = tmp.path().join("kr_game_cache");
+    fs::create_dir_all(&install_dir).unwrap();
+    fs::create_dir_all(&cache_dir).unwrap();
+
+    let install_dir_str = install_dir.to_string_lossy().into_owned();
+    let manifest_path = install_dir.join("launcherDownloadConfig.json");
+    let state_path = cache_dir.join("platform_ui_state.bin");
+
+    // 1. 两个配置均不存在时返回空参数列表
+    assert_eq!(
+        run_resolve_launch_args(&pkg, &install_dir_str, ExecutionControl::new()).unwrap(),
+        Vec::<String>::new()
+    );
+
+    // 2. platform_ui_state.bin 损坏时回退读取带 BOM 的 launcherDownloadConfig.json（仅单一白名单清晰度）
+    fs::write(&state_path, "invalid-base64").unwrap();
+    fs::write(&manifest_path, "\u{feff}{\"bundles\":{\"SD\":{},\"other\":{}}}").unwrap();
+    assert_eq!(
+        run_resolve_launch_args(&pkg, &install_dir_str, ExecutionControl::new()).unwrap(),
+        vec!["-krqlv=sd".to_string()]
+    );
+
+    // 3. launcherDownloadConfig.json 含多个已知清晰度时无法唯一确定，返回空
+    fs::write(&manifest_path, br#"{"bundles":{"sd":{},"hd":{}}}"#).unwrap();
+    assert_eq!(
+        run_resolve_launch_args(&pkg, &install_dir_str, ExecutionControl::new()).unwrap(),
+        Vec::<String>::new()
+    );
+
+    // 4. platform_ui_state.bin 优先（XOR 0x63 + Base64），校验 activeGameScope / recentGames.Aki 及非法值过滤
+    let encode_state = |value: Value| -> String {
+        let bytes: Vec<u8> = value.to_string().bytes().map(|b| b ^ 0x63).collect();
+        BASE64_STANDARD.encode(bytes)
+    };
+
+    for (game, active_bundle, recent_bundle, expected) in [
+        ("Aki", "UHD", "hd", vec!["-krqlv=uhd"]),
+        ("Other", "sd", "hd", vec!["-krqlv=hd"]),
+        ("Aki", "hd -extra", "hd", vec!["-krqlv=hd"]),
+        ("Aki", "sd", "uhd", vec!["-krqlv=sd"]),
+        ("Aki", "invalid --flag", "bad", Vec::<&str>::new()),
+    ] {
+        let payload = json!({
+            "activeGameScope": {
+                "gameIdentity": game,
+                "bundleName": active_bundle
+            },
+            "recentGames": {
+                "Aki": {
+                    "bundleName": recent_bundle
+                }
+            }
+        });
+        fs::write(&state_path, encode_state(payload)).unwrap();
+        let got = run_resolve_launch_args(&pkg, &install_dir_str, ExecutionControl::new()).unwrap();
+        let expected_vec: Vec<String> = expected.into_iter().map(str::to_string).collect();
+        assert_eq!(
+            got, expected_vec,
+            "case game={game}, active={active_bundle}, recent={recent_bundle}"
+        );
+    }
 }

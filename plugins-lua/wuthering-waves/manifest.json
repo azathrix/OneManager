@@ -32,6 +32,11 @@
     },
     "discover": {
       "fixedDirs": [
+        "C:\\Wuthering Waves\\Wuthering Waves Game",
+        "D:\\Wuthering Waves\\Wuthering Waves Game",
+        "E:\\Wuthering Waves\\Wuthering Waves Game",
+        "F:\\Wuthering Waves\\Wuthering Waves Game",
+        "C:\\Program Files\\Wuthering Waves\\Wuthering Waves Game",
         "C:\\Wuthering Waves Game",
         "D:\\Wuthering Waves Game",
         "E:\\Wuthering Waves Game",
@@ -45,6 +50,11 @@
         "Wuthering Waves",
         "鸣潮"
       ]
+    },
+    "launch": {
+      "args": [],
+      "timeoutMs": 120000,
+      "allowLuaArgsHook": true
     },
     "ready": {
       "requireVisible": true,

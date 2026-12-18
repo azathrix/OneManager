@@ -9,7 +9,7 @@ use crate::{
     capture::CaptureBackend,
     client::{
         find_client_window_with_options, launch_client_if_needed_with_options,
-        request_close_window,
+        request_close_window, resolve_launch_executable,
     },
     control::{ExecutionControl, POLL_INTERVAL},
     error::{EngineError, EngineResult, ErrorKind},
@@ -135,9 +135,10 @@ impl RuntimeState {
                     let extra_args = if cfg.client.launch.allow_lua_args_hook {
                         if let Some(pack_root) = cfg.pack_root.as_deref() {
                             let pkg = LoadedPackage::from_dir(pack_root)?;
-                            let install_dir = configured
+                            let launch_exe = resolve_launch_executable(&cfg.client, configured)?;
+                            let install_dir = launch_exe
                                 .parent()
-                                .unwrap_or(configured)
+                                .unwrap_or(&launch_exe)
                                 .to_string_lossy()
                                 .into_owned();
                             run_resolve_launch_args(&pkg, &install_dir, self.control.clone())?

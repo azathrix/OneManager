@@ -2,7 +2,7 @@ use om_engine::{
     capture::{CaptureBackend, PrintWindowCapture, VirtualCapture, VirtualFrames},
     client::{
         check_aspect_ratio, discover_client_path, find_client_window,
-        find_client_window_with_options, ClientManifest,
+        find_client_window_with_options, resolve_launch_executable, ClientManifest,
     },
     control::ExecutionControl,
     error::{EngineResult, ErrorKind},
@@ -1718,6 +1718,103 @@ fn discover_client_path_uses_fixed_dirs_and_relative_executable() {
     let mut virtual_client = client.clone();
     virtual_client.mode = ClientMode::Virtual;
     assert_eq!(discover_client_path(&virtual_client), None);
+}
+
+#[test]
+fn discover_client_path_prefers_launcher_executable_over_relative_executable() {
+    let tmp = TempDir::new().unwrap();
+    let install_dir = tmp.path().join("Wuthering Waves Game");
+    let launcher_path = install_dir.join("Wuthering Waves.exe");
+    let shipping_path = install_dir
+        .join("Client")
+        .join("Binaries")
+        .join("Win64")
+        .join("Client-Win64-Shipping.exe");
+    fs::create_dir_all(shipping_path.parent().unwrap()).unwrap();
+    fs::write(&launcher_path, b"launcher").unwrap();
+    fs::write(&shipping_path, b"shipping").unwrap();
+
+    let client = ClientManifest {
+        mode: ClientMode::Win32,
+        executable: "Client-Win64-Shipping.exe".into(),
+        relative_executable: Some(r"Client\Binaries\Win64\Client-Win64-Shipping.exe".into()),
+        launcher_executable: Some("Wuthering Waves.exe".into()),
+        window_class: None,
+        title_pattern: None,
+        publisher: None,
+        require_signature: false,
+        aspect_ratio: None,
+        discover: DiscoverSpec {
+            fixed_dirs: vec![install_dir.to_string_lossy().into_owned()],
+            registry_app_paths: Vec::new(),
+            uninstall_names: Vec::new(),
+        },
+        launch: LaunchSpec::default(),
+        ready: ReadySpec::default(),
+    };
+
+    let found = discover_client_path(&client).expect("should prefer launcher_executable");
+    assert_eq!(found, launcher_path);
+
+    fs::remove_file(&launcher_path).unwrap();
+    let fallback = discover_client_path(&client).expect("should fallback to relative_executable");
+    assert_eq!(fallback, shipping_path);
+}
+
+#[test]
+fn resolve_launch_executable_walks_up_from_shipping_binary_to_launcher() {
+    let tmp = TempDir::new().unwrap();
+    let install_dir = tmp.path().join("Wuthering Waves Game");
+    let launcher_path = install_dir.join("Wuthering Waves.exe");
+    let shipping_path = install_dir
+        .join("Client")
+        .join("Binaries")
+        .join("Win64")
+        .join("Client-Win64-Shipping.exe");
+    fs::create_dir_all(shipping_path.parent().unwrap()).unwrap();
+    fs::write(&launcher_path, b"launcher").unwrap();
+    fs::write(&shipping_path, b"shipping").unwrap();
+
+    let client = ClientManifest {
+        mode: ClientMode::Win32,
+        executable: "Client-Win64-Shipping.exe".into(),
+        relative_executable: Some(r"Client\Binaries\Win64\Client-Win64-Shipping.exe".into()),
+        launcher_executable: Some("Wuthering Waves.exe".into()),
+        window_class: None,
+        title_pattern: None,
+        publisher: None,
+        require_signature: false,
+        aspect_ratio: None,
+        discover: DiscoverSpec::default(),
+        launch: LaunchSpec::default(),
+        ready: ReadySpec::default(),
+    };
+
+    // 从深层子目录主程序路径向上解析到根目录启动器
+    let resolved_from_shipping = resolve_launch_executable(&client, &shipping_path).unwrap();
+    assert_eq!(resolved_from_shipping, launcher_path);
+
+    // 已配置启动器路径时直接返回自身
+    let resolved_from_launcher = resolve_launch_executable(&client, &launcher_path).unwrap();
+    assert_eq!(resolved_from_launcher, launcher_path);
+
+    // 缺少启动器时返回明确报错
+    fs::remove_file(&launcher_path).unwrap();
+    let err = resolve_launch_executable(&client, &shipping_path).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Validation);
+    assert!(
+        err.message.contains("未在安装目录找到启动程序 Wuthering Waves.exe"),
+        "unexpected error message: {}",
+        err.message
+    );
+
+    // 未声明 launcher_executable 时直接返回原配置路径
+    let mut no_launcher = client.clone();
+    no_launcher.launcher_executable = None;
+    assert_eq!(
+        resolve_launch_executable(&no_launcher, &shipping_path).unwrap(),
+        shipping_path
+    );
 }
 
 #[test]

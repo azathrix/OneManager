@@ -570,18 +570,20 @@ function requestDisable() {
         <fieldset :disabled="busy || disabled">
           <component :is="editor" :key="editorKey" :plugin="plugin" :defaults="defaults" v-model:config="draft.config">
             <template #heading>
-              <div class="profile-name-line">
+              <div class="profile-name-bar">
                 <label class="profile-name">
-                  <span class="visually-hidden">任务表名称</span>
-                  <input v-model="draft.name" type="text" data-testid="profile-name" placeholder="任务表名称"
+                  <span class="profile-name-label">任务表名称</span>
+                  <input v-model="draft.name" type="text" data-testid="profile-name" placeholder="输入任务表名称，例如：日常任务"
                     :aria-invalid="!!nameError" :aria-describedby="nameError ? 'profile-name-error' : undefined" required>
                 </label>
-                <button v-if="storedProfile" class="btn text-button" type="button" data-testid="profile-copy"
-                  :disabled="dirty" @click="copyProfile"><Copy :size="15"/>复制</button>
-                <button v-if="storedProfile" class="btn text-button delete-profile" type="button" data-testid="profile-delete"
-                  :disabled="Boolean(references.length)" @click="requestDelete"><Trash2 :size="15"/>删除</button>
+                <div v-if="storedProfile" class="profile-name-ops">
+                  <button class="btn text-button" type="button" data-testid="profile-copy"
+                    :disabled="dirty" @click="copyProfile"><Copy :size="15"/>复制</button>
+                  <button class="btn text-button delete-profile" type="button" data-testid="profile-delete"
+                    :disabled="Boolean(references.length)" @click="requestDelete"><Trash2 :size="15"/>删除</button>
+                </div>
               </div>
-              <small v-if="nameError" id="profile-name-error" class="failed">{{ nameError }}</small>
+              <small v-if="nameError" id="profile-name-error" class="failed name-error">{{ nameError }}</small>
             </template>
 
             <template #actions>
@@ -840,7 +842,7 @@ function requestDisable() {
   color: #4e5e7a; font-size: 14px; font-weight: 600;
 }
 .detail-tabs button[aria-current] { color: var(--plugin-accent); border-bottom-color: var(--plugin-accent); }
-.profile-list { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; padding: 0; margin: 0 0 10px; list-style: none; }
+.profile-list { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; padding: 0; margin: 0 0 14px; list-style: none; }
 .profile-tab {
   display: flex; align-items: center; gap: 1px; max-width: 100%; border: 1px solid transparent;
   background: #f0f2f7; border-radius: 8px; color: #384867; font-size: 13px;
@@ -856,21 +858,35 @@ function requestDisable() {
 .profile-grip:disabled { cursor: default; }
 .profile-tools { display: flex; gap: 2px; }
 .new-label { padding: 6px 8px; }
-.text-button { height: 32px; padding-inline: 7px; color: var(--plugin-accent); }
+.text-button { height: 32px; padding-inline: 8px; color: var(--plugin-accent); border-radius: 7px; }
 .text-button:hover:not(:disabled) { background: #edf0ff; }
+.profile-form {
+  padding: 18px 20px; border: 1px solid var(--line); border-radius: 14px;
+  background: #fff; box-shadow: var(--shadow);
+}
 fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
-.profile-name-line { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
-.profile-name { width: min(100%, 270px); }
+.profile-name-bar {
+  display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+  padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--line);
+}
+.profile-name { display: grid; gap: 5px; flex: 1 1 220px; max-width: 320px; min-width: 0; }
+.profile-name-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+.profile-name-ops { display: flex; align-items: center; gap: 4px; flex: none; }
+.name-error { display: block; margin: -8px 0 12px; }
 .profile-name input, .path-input input {
-  display: block; width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line);
-  border-radius: 8px; background: #fff; color: var(--white);
+  display: block; width: 100%; height: 36px; padding: 0 11px; border: 1px solid #d7deec;
+  border-radius: 8px; background: #fafbfe; color: var(--white);
+  transition: border-color .15s, background-color .15s, box-shadow .15s;
+}
+.profile-name input:focus, .path-input input:focus {
+  border-color: var(--plugin-accent); background: #fff; outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--plugin-accent) 18%, transparent);
 }
 .profile-name input[aria-invalid=true], .path-input input[aria-invalid=true] { border-color: #d45c63; }
-.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.task-placeholder { margin: 0; padding: 18px 15px; border: 1px dashed var(--line); border-radius: 10px; line-height: 1.6; }
+.task-placeholder { margin: 0; padding: 22px 18px; border: 1.5px dashed #d7deec; border-radius: 12px; background: #fafbfe; line-height: 1.6; }
 .editor-actions {
   display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
-  border-top: 1px solid var(--line); margin-top: 12px; padding: 12px 0 0;
+  border-top: 1px solid var(--line); margin-top: 16px; padding: 14px 0 0;
 }
 .editor-actions .btn { white-space: nowrap; }
 .feedback { margin-right: auto; font-size: 12px; }
@@ -940,6 +956,7 @@ dialog p { overflow-wrap: anywhere; line-height: 1.65; }
 .preset-review input { accent-color: var(--plugin-accent); }
 @container (max-width: 450px) {
   .detail-tabs { gap: 15px; }
-  .profile-name { flex: 1 1 160px; }
+  .profile-form { padding: 14px; }
+  .profile-name { flex: 1 1 160px; max-width: none; }
 }
 </style>

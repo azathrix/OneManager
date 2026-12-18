@@ -21,18 +21,23 @@ use crate::{
     },
 };
 use api::{install_om_api, RuntimeState};
-use mlua::{Function, Lua, LuaSerdeExt, Value};
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
 use sandbox::{create_sandbox, extract_engine_error};
 use serde_json::Value as JsonValue;
 use std::{
     collections::HashMap,
-    fs,
-    path::PathBuf,
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
 };
+
+/// 启动参数钩子允许读取的单文件最大字节数（4 MiB）。
+const LAUNCH_HOOK_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Win32 客户端绑定配置，供 `om.window.ensure_ready()` 在运行期解析或按需启动窗口。
 #[derive(Clone, Debug)]
@@ -151,7 +156,10 @@ pub fn run_migrate_config(
         .map_err(|e| EngineError::validation(format!("迁移结果不是合法 JSON：{e}")))
 }
 
-/// 调用插件包导出的 `resolve_launch_args(install_dir)` 获取启动参数。
+/// 调用插件包导出的 `resolve_launch_args(install_dir, fs)` 获取启动参数。
+///
+/// 传入极简只读 `fs` 表（`read_text` / `read_base64_xor`），仅允许读取 `install_dir`
+/// 或其直接父目录内的普通文件，单文件上限 4 MiB。
 pub fn run_resolve_launch_args(
     pkg: &LoadedPackage,
     install_dir: &str,
@@ -172,10 +180,114 @@ pub fn run_resolve_launch_args(
     let Some(func) = find_exported_fn(&lua, &module, "resolve_launch_args") else {
         return Ok(Vec::new());
     };
+    let fs_table = build_launch_hook_fs(&lua, Path::new(install_dir))?;
     let args: Vec<String> = func
-        .call(install_dir)
+        .call((install_dir, fs_table))
         .map_err(|e| extract_engine_error(&e))?;
     Ok(args)
+}
+
+fn build_launch_hook_fs(lua: &Lua, install_dir: &Path) -> EngineResult<Table> {
+    let tbl = lua
+        .create_table()
+        .map_err(|e| EngineError::failed(format!("创建启动钩子只读 fs 表失败：{e}")))?;
+
+    let base_dir = Arc::new(install_dir.to_path_buf());
+
+    {
+        let dir = Arc::clone(&base_dir);
+        let read_text = lua
+            .create_function(move |_, rel_path: String| {
+                let Some(data) = read_hook_file_bytes(&dir, &rel_path) else {
+                    return Ok(None::<String>);
+                };
+                let stripped = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&data);
+                Ok(std::str::from_utf8(stripped).ok().map(str::to_string))
+            })
+            .map_err(|e| EngineError::failed(format!("绑定 fs.read_text 失败：{e}")))?;
+        tbl.set("read_text", read_text)
+            .map_err(|e| EngineError::failed(format!("注册 fs.read_text 失败：{e}")))?;
+    }
+
+    {
+        let dir = Arc::clone(&base_dir);
+        let read_base64_xor = lua
+            .create_function(move |_, (rel_path, xor_byte): (String, u8)| {
+                let Some(data) = read_hook_file_bytes(&dir, &rel_path) else {
+                    return Ok(None::<String>);
+                };
+                let compact: Vec<u8> = data
+                    .into_iter()
+                    .filter(|b| !b.is_ascii_whitespace())
+                    .collect();
+                let Ok(mut decoded) = BASE64_STANDARD.decode(&compact) else {
+                    return Ok(None::<String>);
+                };
+                for byte in &mut decoded {
+                    *byte ^= xor_byte;
+                }
+                let stripped = decoded.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&decoded);
+                Ok(std::str::from_utf8(stripped).ok().map(str::to_string))
+            })
+            .map_err(|e| EngineError::failed(format!("绑定 fs.read_base64_xor 失败：{e}")))?;
+        tbl.set("read_base64_xor", read_base64_xor)
+            .map_err(|e| EngineError::failed(format!("注册 fs.read_base64_xor 失败：{e}")))?;
+    }
+
+    Ok(tbl)
+}
+
+fn read_hook_file_bytes(install_dir: &Path, rel_path: &str) -> Option<Vec<u8>> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    let rel = Path::new(trimmed);
+    if rel.is_absolute() {
+        return None;
+    }
+
+    let canonical_install = fs::canonicalize(install_dir).ok()?;
+    let allowed_root = canonical_install
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| canonical_install.clone());
+
+    let canonical_target = fs::canonicalize(canonical_install.join(rel)).ok()?;
+    if !hook_path_within_root(&canonical_target, &allowed_root) {
+        return None;
+    }
+
+    let file = File::open(&canonical_target).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+
+    let mut data = Vec::new();
+    file.take(LAUNCH_HOOK_MAX_FILE_BYTES + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    if data.len() as u64 > LAUNCH_HOOK_MAX_FILE_BYTES {
+        return None;
+    }
+    Some(data)
+}
+
+fn hook_path_within_root(path: &Path, root: &Path) -> bool {
+    let mut path_comps = path.components();
+    for root_comp in root.components() {
+        let Some(path_comp) = path_comps.next() else {
+            return false;
+        };
+        if !path_comp
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&root_comp.as_os_str().to_string_lossy())
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn setup_vm(req: LuaRunRequest) -> EngineResult<(Lua, Arc<RuntimeState>)> {

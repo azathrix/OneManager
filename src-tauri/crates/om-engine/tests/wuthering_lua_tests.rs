@@ -221,10 +221,32 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.7");
+    assert_eq!(pkg.manifest.version, "0.4.8");
     assert_eq!(pkg.manifest.task_id, "lua-flow");
     assert!(pkg.manifest.capabilities.resident);
-    assert_eq!(pkg.manifest.tasks.len(), 18);
+    assert_eq!(pkg.manifest.tasks.len(), 13);
+    let task_ids: Vec<&str> = pkg.manifest.tasks.iter().map(|t| t.id.as_str()).collect();
+    for removed in ["check-window", "auto-login", "return-world", "skip-dialog", "combat"] {
+        assert!(
+            !task_ids.contains(&removed),
+            "manifest.tasks 不应再暴露底层/伪任务 {removed}：{task_ids:?}"
+        );
+    }
+    let resident_count = pkg.manifest.tasks.iter().filter(|t| t.resident).count();
+    assert_eq!(resident_count, 1, "应仅保留 1 个常驻入口");
+
+    let settings_schema = pkg
+        .manifest
+        .settings_schema
+        .as_ref()
+        .expect("settingsSchema 不应为空");
+    let tab_ids: Vec<&str> = settings_schema
+        .tabs
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(tab_ids, vec!["general", "teams", "combat_scripts", "resident"]);
+
     assert_eq!(pkg.manifest.client.mode, ClientMode::Win32);
     assert_eq!(pkg.manifest.client.executable, "Client-Win64-Shipping.exe");
     assert_eq!(
@@ -247,17 +269,14 @@ fn wuthering_manifest_and_schema_valid() {
 
     // 校验预设与默认参数规范化
     assert_eq!(pkg.manifest.presets.len(), 7);
-    let check_params = pkg
-        .manifest
-        .validate_task_params("check-window", &json!({}))
-        .unwrap();
-    assert_eq!(check_params, json!({}));
-
-    let login_params = pkg
-        .manifest
-        .validate_task_params("auto-login", &json!({}))
-        .unwrap();
-    assert_eq!(login_params, json!({}));
+    assert!(
+        !pkg.manifest.presets.iter().any(|p| p.id == "readonly-check"),
+        "presets 不应再包含 readonly-check"
+    );
+    assert!(
+        pkg.manifest.presets.iter().any(|p| p.id == "cultivation-auto"),
+        "presets 应包含 cultivation-auto"
+    );
 
     let claim_params = pkg
         .manifest
@@ -272,11 +291,25 @@ fn wuthering_manifest_and_schema_valid() {
         })
     );
 
-    let return_params = pkg
+    let cult_params = pkg
         .manifest
-        .validate_task_params("return-world", &json!({}))
+        .validate_task_params("cultivation", &json!({}))
         .unwrap();
-    assert_eq!(return_params, json!({ "maxAttempts": 5 }));
+    assert_eq!(cult_params["previewOnly"], json!(false));
+    assert_eq!(cult_params["overflowMode"], json!("none"));
+    assert_eq!(cult_params["farmAscension"], json!(true));
+    assert_eq!(cult_params["farmSkill"], json!(true));
+    assert_eq!(cult_params["farmWeeklyBoss"], json!(true));
+    assert_eq!(cult_params["farmEchoSet"], json!(false));
+    assert_eq!(cult_params["claimFreeNestsFirst"], json!(true));
+    assert_eq!(cult_params["teamPreset"], json!("team1"));
+
+    let wastes_params = pkg
+        .manifest
+        .validate_task_params("weekly-wastes", &json!({}))
+        .unwrap();
+    assert_eq!(wastes_params["upperTeamPreset"], json!("team1"));
+    assert_eq!(wastes_params["lowerTeamPreset"], json!("team3"));
 
     // 校验 assets/features.json
     let features_path = pkg.resolve_asset("features.json").unwrap();
@@ -3048,5 +3081,385 @@ fn wuthering_real_screenshot_daily_activity_matches_claim_button_and_score() {
     assert!(
         claimable >= 1,
         "活跃度页脱敏截图应由 btn_claim_daily.png 命中至少 1 个可领按钮，实际 vars={vars:?}"
+    );
+}
+
+/// 模拟未知地图/背包页面（含非空 OCR 文本）在收到 ESC 后退回大世界。
+struct UnknownMenuEscapeOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl OcrRecognizer for UnknownMenuEscapeOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let pressed_esc = self
+            .input_log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, InputEvent::Key { vk: 0x1B, down: false }));
+        if pressed_esc {
+            Ok(vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ])
+        } else {
+            Ok(vec![
+                ocr_line("今州城地图", 0.10, 0.08, 0.16, 0.04),
+                ocr_line("中枢信标", 0.42, 0.48, 0.12, 0.04),
+            ])
+        }
+    }
+}
+
+#[test]
+fn wuthering_ensure_main_escapes_unknown_menu_to_world() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(UnknownMenuEscapeOcr {
+        input_log: Arc::clone(&input_log),
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-escape-unknown",
+                "taskId": "return-world",
+                "enabled": true,
+                "params": { "maxAttempts": 5 }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(
+        res.success,
+        "ensure_main 应在未知地图/背包页面自动按 ESC 返回大世界，实际：{}",
+        res.message
+    );
+
+    let events = input_log.lock().unwrap();
+    let pressed_esc = events
+        .iter()
+        .any(|e| matches!(e, InputEvent::Key { vk: 0x1B, down: false }));
+    assert!(pressed_esc, "未知界面持续停留且有 OCR 文本时应按 ESC 退出：{events:?}");
+}
+
+/// 模拟培养目标页仅有周本 0/3 项，随后按 overflowMode: "tacet" 自动切到无音清剿并完成 1 轮刷取。
+struct CultivationOverflowTacetOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl CultivationOverflowTacetOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize;
+        // 0: world
+        // 1: guide_menu (F2)
+        // 2: cultivation page (only weekly 0/3)
+        // 3: tacet page (clicked 无音清剿)
+        // 4: tacet enter challenge (clicked 前往)
+        // 5: arena ready (clicked 单人挑战)
+        // 6: in combat (F)
+        // 7: settled (combat skill)
+        // 8: reward popup (clicked 单倍领取)
+        // 9: post claim exit (dismissed popup)
+        // 10: world done (clicked 退出副本)
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x71, down: false }) => stage = 1,
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.16..=0.32).contains(x) && (0.17..=0.25).contains(y) => stage = 2,
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.16..=0.32).contains(x) && (0.70..=0.78).contains(y) => stage = 3,
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.80..=0.96).contains(x) && (0.34..=0.44).contains(y) => stage = 4,
+                (
+                    4,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.74..=0.92).contains(x) && (0.85..=0.95).contains(y) => stage = 5,
+                (5, InputEvent::Key { vk: 0x46, down: false }) => stage = 6,
+                (6, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 7,
+                (
+                    7,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.36..=0.52).contains(x) && (0.74..=0.84).contains(y) => stage = 8,
+                (
+                    8,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        ..
+                    },
+                )
+                | (8, InputEvent::Key { vk: 0x1B, down: false }) => stage = 9,
+                (
+                    9,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.28..=0.44).contains(x) && (0.82..=0.92).contains(y) => stage = 10,
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for CultivationOverflowTacetOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 10 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.08, 0.05, 0.10, 0.04),
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("培养目标", 0.18, 0.19, 0.12, 0.04),
+                ocr_line("无音清剿", 0.18, 0.72, 0.12, 0.04),
+            ],
+            2 => vec![
+                ocr_line("索拉指南", 0.08, 0.05, 0.10, 0.04),
+                ocr_line("培养目标", 0.18, 0.19, 0.12, 0.04),
+                ocr_line("无音清剿", 0.18, 0.72, 0.12, 0.04),
+                ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("战歌重奏技能材料", 0.40, 0.28, 0.16, 0.04),
+                ocr_line("本周剩余可收取次数：0/3", 0.56, 0.28, 0.15, 0.04),
+                ocr_line("直接挑战", 0.84, 0.28, 0.10, 0.04),
+            ],
+            3 => vec![
+                ocr_line("索拉指南", 0.08, 0.05, 0.10, 0.04),
+                ocr_line("无音清剿", 0.18, 0.72, 0.12, 0.04),
+                ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("浮星祛暗无音区", 0.40, 0.37, 0.18, 0.04),
+                ocr_line("前往", 0.84, 0.37, 0.10, 0.04),
+            ],
+            4 => vec![
+                ocr_line("浮星祛暗", 0.10, 0.08, 0.12, 0.04),
+                ocr_line("单人挑战", 0.78, 0.88, 0.12, 0.05),
+            ],
+            5 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
+            ],
+            6 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            7 => vec![
+                ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
+                ocr_line("单倍领取", 0.38, 0.76, 0.12, 0.05),
+            ],
+            8 => vec![
+                ocr_line("获得物品", 0.44, 0.22, 0.12, 0.05),
+                ocr_line("点击空白处关闭", 0.42, 0.82, 0.16, 0.04),
+            ],
+            _ => vec![
+                ocr_line("120/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("退出副本", 0.30, 0.84, 0.12, 0.05),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+#[test]
+fn wuthering_cultivation_overflows_to_tacet_when_goals_exhausted() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(CultivationOverflowTacetOcr {
+        input_log: Arc::clone(&input_log),
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-cult-overflow",
+                "taskId": "cultivation",
+                "enabled": true,
+                "params": {
+                    "previewOnly": false,
+                    "overflowMode": "tacet",
+                    "overflowTarget": "浮星祛暗",
+                    "maxRuns": 1,
+                    "staminaLimit": 60,
+                    "reserveStamina": 0,
+                    "doubleClaim": false,
+                    "teamPreset": "team1"
+                }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(
+        res.success,
+        "培养目标周本 0/3 用尽后应自动转刷无音区并成功，实际：{}",
+        res.message
+    );
+    assert!(
+        res.message.contains("转刷无音区(浮星祛暗) 1 轮"),
+        "摘要应包含转刷无音区记录，实际：{}",
+        res.message
+    );
+    assert!(
+        res.message.contains("消耗波片约 60"),
+        "应记录消耗 60 波片，实际：{}",
+        res.message
+    );
+}
+
+/// 模拟战斗在收到自定义角色脚本的 R -> Q -> E 最后一个 E 键释放后进入结算画面。
+struct TeamPresetOverrideCombatOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl OcrRecognizer for TeamPresetOverrideCombatOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let events = self.input_log.lock().unwrap();
+        let saw_e = events
+            .iter()
+            .any(|e| matches!(e, InputEvent::Key { vk: 0x45, down: false }));
+        if saw_e {
+            Ok(vec![
+                ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
+                ocr_line("退出副本", 0.30, 0.84, 0.12, 0.05),
+            ])
+        } else {
+            Ok(vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)])
+        }
+    }
+}
+
+#[test]
+fn wuthering_combat_uses_team_preset_and_char_script_override() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(TeamPresetOverrideCombatOcr {
+        input_log: Arc::clone(&input_log),
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-combat-preset",
+                "taskId": "combat",
+                "enabled": true,
+                "params": {
+                    "teamPreset": "team2",
+                    "maxDurationSec": 10
+                }
+            }]
+        }),
+        json!({
+            "sampleIntervalMs": 10,
+            "stepTimeoutMs": 500,
+            "team2Slot1": "encore",
+            "team2Slot2": "sanhua",
+            "team2Slot3": "verina",
+            "team2Mode": "smart",
+            "team2AutoLock": false,
+            "charScriptOverrides": "encore=R,Q,E"
+        }),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(
+        res.success,
+        "teamPreset=team2 与 charScriptOverrides 战斗应正常完成，实际：{}",
+        res.message
+    );
+
+    let events = input_log.lock().unwrap();
+    let middle_click = events.iter().any(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Middle,
+                ..
+            }
+        )
+    });
+    assert!(
+        !middle_click,
+        "team2AutoLock=false 时不应发送鼠标中键锁敌：{events:?}"
+    );
+
+    let key_1 = events
+        .iter()
+        .position(|e| matches!(e, InputEvent::Key { vk: 0x31, down: false }));
+    let key_r = events
+        .iter()
+        .position(|e| matches!(e, InputEvent::Key { vk: 0x52, down: false }));
+    let key_q = events
+        .iter()
+        .position(|e| matches!(e, InputEvent::Key { vk: 0x51, down: false }));
+    let key_e = events
+        .iter()
+        .position(|e| matches!(e, InputEvent::Key { vk: 0x45, down: false }));
+
+    assert!(key_1.is_some(), "应切换至 1 号位（encore）：{events:?}");
+    assert!(key_r.is_some(), "应按自定义角色脚本施放 R：{events:?}");
+    assert!(key_q.is_some(), "应按自定义角色脚本施放 Q：{events:?}");
+    assert!(key_e.is_some(), "应按自定义角色脚本施放 E：{events:?}");
+    assert!(
+        key_1.unwrap() < key_r.unwrap()
+            && key_r.unwrap() < key_q.unwrap()
+            && key_q.unwrap() < key_e.unwrap(),
+        "应严格按覆盖脚本 encore=R,Q,E 的顺序执行：{events:?}"
     );
 }

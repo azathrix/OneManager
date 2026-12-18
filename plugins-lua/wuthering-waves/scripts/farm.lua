@@ -610,7 +610,7 @@ function M.run_domain_loop(opts, cfg)
     om.task.progress(string.format("%s 第 %d/%d 轮：战斗中", label, round, max_runs))
     local fight_res = combat.run_fight({
       max_duration_ms = 180000,
-      auto_lock = true,
+      team_preset = opts.teamPreset,
       stop_when = function(_frame, lines)
         if type(lines) == "table" then
           return M.is_domain_settled({ scene = ui.classify_scene(lines), lines = lines })
@@ -765,6 +765,7 @@ function M.run_farm_simulation(step_id, params)
       costPerRun = 40,
       doubleClaim = params.doubleClaim == true,
       returnToWorld = params.returnToWorld ~= false,
+      teamPreset = params.teamPreset,
       domainLabel = "模拟领域(" .. mapped .. ")",
     }, cfg)
   end)
@@ -790,6 +791,7 @@ function M.run_farm_forgery(step_id, params)
       costPerRun = 40,
       doubleClaim = params.doubleClaim == true,
       returnToWorld = params.returnToWorld ~= false,
+      teamPreset = params.teamPreset,
       domainLabel = target_name ~= "" and ("凝素领域(" .. target_name .. ")") or "凝素领域",
     }, cfg)
   end)
@@ -815,6 +817,7 @@ function M.run_farm_tacet(step_id, params)
       costPerRun = 60,
       doubleClaim = params.doubleClaim == true,
       returnToWorld = params.returnToWorld ~= false,
+      teamPreset = params.teamPreset,
       domainLabel = target_name ~= "" and ("无音区(" .. target_name .. ")") or "无音区",
     }, cfg)
   end)
@@ -883,15 +886,165 @@ local function parse_cultivation_entries(lines)
   return entries
 end
 
---- 导出任务：培养模式（读取「培养目标」缺口；previewOnly 仅上报缺口，否则依次刷取并跳过周本 0 次项）。
+--- 识别培养目标条目的材料类别：weekly_boss / echo_set / skill / ascension / other。
+local function classify_cultivation_entry(entry)
+  local title = ui.compact(entry and entry.title or "")
+  if entry and entry.weekly_exhausted then
+    return "weekly_boss"
+  end
+  if title:find("战歌重奏", 1, true)
+    or title:find("戰歌重奏", 1, true)
+    or title:find("周本", 1, true)
+    or title:find("每周", 1, true)
+    or title:find("剩余收取次数", 1, true)
+    or title:find("本周剩余", 1, true)
+    or title:match("[0-3]/3") ~= nil
+  then
+    return "weekly_boss"
+  end
+  if title:find("无音区", 1, true)
+    or title:find("無音區", 1, true)
+    or title:find("无音清剿", 1, true)
+    or title:find("無音清剿", 1, true)
+    or title:find("声骸", 1, true)
+    or title:find("聲骸", 1, true)
+    or title:find("残象聚落", 1, true)
+    or title:find("殘象聚落", 1, true)
+    or title:find("梦魇", 1, true)
+    or title:find("夢魘", 1, true)
+    or title:find("合鸣", 1, true)
+    or title:find("套装", 1, true)
+  then
+    return "echo_set"
+  end
+  if title:find("凝素领域", 1, true)
+    or title:find("凝素領域", 1, true)
+    or title:find("武器", 1, true)
+    or title:find("技能", 1, true)
+    or title:find("天赋", 1, true)
+  then
+    return "skill"
+  end
+  if title:find("讨伐强敌", 1, true)
+    or title:find("討伐強敵", 1, true)
+    or title:find("角色突破", 1, true)
+    or title:find("突破材料", 1, true)
+    or title:find("强敌", 1, true)
+    or title:find("首领", 1, true)
+  then
+    return "ascension"
+  end
+  return "other"
+end
+
+local function is_free_nest_entry(entry)
+  local title = ui.compact(entry and entry.title or "")
+  return title:find("残象聚落", 1, true) ~= nil
+    or title:find("殘象聚落", 1, true) ~= nil
+    or title:find("梦魇", 1, true) ~= nil
+    or title:find("夢魘", 1, true) ~= nil
+end
+
+local function entry_allowed_by_filters(entry, filters)
+  if entry.weekly_exhausted then
+    return false, "weekly_exhausted"
+  end
+  local kind = entry.kind or classify_cultivation_entry(entry)
+  if kind == "weekly_boss" and not filters.farm_weekly_boss then
+    return false, "filtered"
+  end
+  if kind == "ascension" and not filters.farm_ascension then
+    return false, "filtered"
+  end
+  if kind == "skill" and not filters.farm_skill then
+    return false, "filtered"
+  end
+  if kind == "echo_set" and not filters.farm_echo_set and not (filters.claim_free_nests_first and is_free_nest_entry(entry)) then
+    return false, "filtered"
+  end
+  return true, nil
+end
+
+--- 培养目标刷完或周本用尽后，按 overflowMode 自动转刷无音区 / 凝素领域 / 模拟领域。
+local function run_cultivation_overflow(opts, cfg)
+  local mode = opts.overflow_mode
+  if mode ~= "tacet" and mode ~= "forgery" and mode ~= "simulation" then
+    return nil
+  end
+
+  local remain_runs = base.clamp_int(opts.remain_runs, 0, 0, 50)
+  if remain_runs <= 0 then
+    return nil
+  end
+
+  local cost_per_run = mode == "tacet" and 60 or 40
+  local single_cost = opts.double_claim and (cost_per_run * 2) or cost_per_run
+  local remain_stamina_limit = base.clamp_int(opts.remain_stamina_limit, 0, 0, 2400)
+  if opts.has_stamina_limit and remain_stamina_limit < single_cost then
+    om.task.log("info", string.format("剩余波片预算 %d 不足转刷单次消耗 %d，跳过溢出转刷", remain_stamina_limit, single_cost))
+    return nil
+  end
+
+  local target = type(opts.overflow_target) == "string" and opts.overflow_target or ""
+  local domain_label = "无音区"
+
+  if mode == "tacet" then
+    om.task.progress("培养目标已尽，转刷无音清剿（无音区）")
+    om.task.log("info", "培养目标无可继续刷取项，按溢出策略转刷无音区（目标=" .. (target ~= "" and target or "首项") .. "）")
+    M.open_material_category({ "无音清剿", "無音清剿" }, CATEGORY_FALLBACK_Y.wuyin, cfg)
+    M.find_and_enter_target(target, 10, cfg)
+    domain_label = target ~= "" and ("无音区(" .. target .. ")") or "无音区"
+  elseif mode == "forgery" then
+    om.task.progress("培养目标已尽，转刷凝素领域")
+    om.task.log("info", "培养目标无可继续刷取项，按溢出策略转刷凝素领域（目标=" .. (target ~= "" and target or "首项") .. "）")
+    M.open_material_category({ "凝素领域", "凝素領域" }, CATEGORY_FALLBACK_Y.ningsu, cfg)
+    M.find_and_enter_target(target, 8, cfg)
+    domain_label = target ~= "" and ("凝素领域(" .. target .. ")") or "凝素领域"
+  elseif mode == "simulation" then
+    local raw_target = target ~= "" and target or "贝币"
+    local mapped = SIMULATION_TARGET_MAP[raw_target] or SIMULATION_TARGET_MAP[string.lower(raw_target)] or raw_target
+    om.task.progress("培养目标已尽，转刷模拟领域")
+    om.task.log("info", "培养目标无可继续刷取项，按溢出策略转刷模拟领域（目标=" .. mapped .. "）")
+    M.open_material_category({ "模拟领域", "模擬領域" }, CATEGORY_FALLBACK_Y.moni, cfg)
+    M.find_and_enter_target(mapped, 4, cfg)
+    domain_label = "模拟领域(" .. mapped .. ")"
+  end
+
+  local res = M.run_domain_loop({
+    maxRuns = remain_runs,
+    staminaLimit = opts.has_stamina_limit and remain_stamina_limit or 0,
+    reserveStamina = opts.reserve_stamina,
+    costPerRun = cost_per_run,
+    doubleClaim = opts.double_claim,
+    returnToWorld = true,
+    teamPreset = opts.team_preset,
+    domainLabel = domain_label,
+  }, cfg)
+  res.domain_label = domain_label
+  return res
+end
+
+--- 导出任务：培养模式（读取「培养目标」缺口；支持分类筛选、免费聚落优先、只读预览与剩余波片溢出转刷）。
 function M.run_cultivation(step_id, params)
   params = type(params) == "table" and params or {}
   local cfg = base.read_settings()
+  local target_character = type(params.targetCharacter) == "string" and params.targetCharacter or ""
   local preview_only = params.previewOnly == true
   local max_runs = base.clamp_int(params.maxRuns, 3, 1, 30)
   local stamina_limit = base.clamp_int(params.staminaLimit, 0, 0, 2400)
   local reserve_stamina = base.clamp_int(params.reserveStamina, 0, 0, 240)
   local double_claim = params.doubleClaim == true
+  local team_preset = type(params.teamPreset) == "string" and params.teamPreset or "team1"
+  local overflow_mode = type(params.overflowMode) == "string" and params.overflowMode or "none"
+  local overflow_target = type(params.overflowTarget) == "string" and params.overflowTarget or ""
+
+  local filters = {
+    farm_ascension = params.farmAscension ~= false,
+    farm_skill = params.farmSkill ~= false,
+    farm_weekly_boss = params.farmWeeklyBoss ~= false,
+    farm_echo_set = params.farmEchoSet == true,
+    claim_free_nests_first = params.claimFreeNestsFirst ~= false,
+  }
 
   return run_step_wrapper(step_id, preview_only and "只读检查培养目标缺口" or "执行培养目标刷取", function()
     local ready = om.window.ensure_ready()
@@ -910,6 +1063,20 @@ function M.run_cultivation(step_id, params)
       base.require_input_ready(ready)
       snap = M.open_material_category({ "培养目标", "培養目標", "养成指南" }, CATEGORY_FALLBACK_Y.cultivation, cfg)
     end
+
+    if target_character ~= "" then
+      om.task.log("info", "培养模式指定目标角色：「" .. target_character .. "」")
+      if not preview_only then
+        local char_btn = ui.find_text(snap.lines, { target_character }, false)
+        if char_btn ~= nil then
+          om.input.click_box(char_btn)
+          wait_short(cfg, 600)
+          snap = ui.capture_and_inspect()
+          check_danger(snap.lines)
+        end
+      end
+    end
+
     local entries = parse_cultivation_entries(snap.lines)
     local cur_stamina = M.read_stamina(snap.lines)
     if cur_stamina ~= nil then
@@ -919,14 +1086,39 @@ function M.run_cultivation(step_id, params)
     local gap_names = {}
     local available = {}
     local skipped_weekly = 0
+    local skipped_filtered = 0
     for _, e in ipairs(entries) do
-      if e.weekly_exhausted then
-        skipped_weekly = skipped_weekly + 1
-        gap_names[#gap_names + 1] = e.title .. "(周本次数已尽)"
+      e.kind = classify_cultivation_entry(e)
+      local allowed, reason = entry_allowed_by_filters(e, filters)
+      if not allowed then
+        if reason == "weekly_exhausted" then
+          skipped_weekly = skipped_weekly + 1
+          gap_names[#gap_names + 1] = e.title .. "(周本次数已尽)"
+        else
+          skipped_filtered = skipped_filtered + 1
+          gap_names[#gap_names + 1] = e.title .. "(已按设置过滤)"
+        end
       else
         available[#available + 1] = e
         gap_names[#gap_names + 1] = e.title
       end
+    end
+
+    -- 开启「优先清理免费梦魇/残象聚落」时，将残象聚落条目排到最前。
+    if filters.claim_free_nests_first and #available > 1 then
+      local prioritized = {}
+      local others = {}
+      for _, e in ipairs(available) do
+        if is_free_nest_entry(e) then
+          prioritized[#prioritized + 1] = e
+        else
+          others[#others + 1] = e
+        end
+      end
+      for _, e in ipairs(others) do
+        prioritized[#prioritized + 1] = e
+      end
+      available = prioritized
     end
 
     om.task.watch("cultivation_gaps", #entries, "培养缺口项数")
@@ -939,13 +1131,6 @@ function M.run_cultivation(step_id, params)
       return {
         status = "success",
         message = summary,
-      }
-    end
-
-    if #available == 0 then
-      return {
-        status = "skipped",
-        message = string.format("培养目标无可刷取项（检测到 %d 项，其中周本次数已尽 %d 项），已跳过", #entries, skipped_weekly),
       }
     end
 
@@ -972,7 +1157,9 @@ function M.run_cultivation(step_id, params)
         local fresh = parse_cultivation_entries(re_snap.lines)
         target_btn = nil
         for _, f in ipairs(fresh) do
-          if not f.weekly_exhausted then
+          f.kind = classify_cultivation_entry(f)
+          local ok_entry = entry_allowed_by_filters(f, filters)
+          if ok_entry then
             target_btn = f.button
             break
           end
@@ -988,13 +1175,15 @@ function M.run_cultivation(step_id, params)
       wait_short(cfg, 800)
       M.handle_travel_and_enter(cfg)
 
+      local item_cost = item.kind == "echo_set" and 60 or 40
       local loop_res = M.run_domain_loop({
         maxRuns = remain_runs,
         staminaLimit = remain_stamina_limit,
         reserveStamina = reserve_stamina,
-        costPerRun = 40,
+        costPerRun = item_cost,
         doubleClaim = double_claim,
         returnToWorld = true,
+        teamPreset = team_preset,
         domainLabel = "培养(" .. item.title .. ")",
       }, cfg)
 
@@ -1005,13 +1194,53 @@ function M.run_cultivation(step_id, params)
       total_stamina = total_stamina + (loop_res.stamina_used or 0)
     end
 
+    -- 培养目标全部刷完或仅有周本 0/3 项时，按 overflowMode 自动转刷剩余波片。
+    local overflow_note = ""
+    local remain_runs = max_runs - total_runs
+    local remain_stamina_limit = stamina_limit > 0 and math.max(0, stamina_limit - total_stamina) or 0
+    if overflow_mode ~= "none" and remain_runs > 0 then
+      local overflow_res = run_cultivation_overflow({
+        overflow_mode = overflow_mode,
+        overflow_target = overflow_target,
+        remain_runs = remain_runs,
+        has_stamina_limit = stamina_limit > 0,
+        remain_stamina_limit = remain_stamina_limit,
+        reserve_stamina = reserve_stamina,
+        double_claim = double_claim,
+        team_preset = team_preset,
+      }, cfg)
+      if type(overflow_res) == "table" then
+        if overflow_res.status == "unknown" then
+          return overflow_res
+        end
+        local ov_runs = overflow_res.runs_done or 0
+        local ov_stamina = overflow_res.stamina_used or 0
+        total_runs = total_runs + ov_runs
+        total_stamina = total_stamina + ov_stamina
+        overflow_note = string.format("；已转刷%s %d 轮", tostring(overflow_res.domain_label or overflow_mode), ov_runs)
+      end
+    end
+
+    if #available == 0 and total_runs == 0 then
+      return {
+        status = "skipped",
+        message = string.format(
+          "培养目标无可刷取项（检测到 %d 项，跳过周本 0 次 %d 项，过滤 %d 项），已跳过",
+          #entries,
+          skipped_weekly,
+          skipped_filtered
+        ),
+      }
+    end
+
     return {
       status = "success",
       message = string.format(
-        "培养目标刷取完成：共 %d 轮，消耗波片约 %d（跳过周本 0 次 %d 项）",
+        "培养目标刷取完成：共 %d 轮，消耗波片约 %d（跳过周本 0 次 %d 项%s）",
         total_runs,
         total_stamina,
-        skipped_weekly
+        skipped_weekly,
+        overflow_note
       ),
     }
   end)

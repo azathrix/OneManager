@@ -232,8 +232,10 @@ function M.ensure_main(opts, cfg)
   local login_state = { last_click_at = -1, last_scene = nil }
   local last_action_at = -1
   local last_esc_at = -1
+  local unknown_since = nil
   local esc_count = 0
   local last_snap = nil
+  local unknown_esc_wait_sec = (is_fast_mode(cfg) and (cfg.sample_interval_ms * 2) or 3000) / 1000
 
   local ok, stable_snap = om.task.wait_until(function()
     local cur = ui.capture_and_inspect()
@@ -245,7 +247,12 @@ function M.ensure_main(opts, cfg)
     end
 
     if matches_allowed_scenes(cur, allow_scenes) then
+      unknown_since = nil
       return cur
+    end
+
+    if cur.scene ~= "unknown" then
+      unknown_since = nil
     end
 
     if cur.scene == "monthly_card" then
@@ -300,7 +307,31 @@ function M.ensure_main(opts, cfg)
 
     -- 某些加载后过渡登录页可能未命中主关键词，兜底交给 handle_login_screen 检查中心区登录按钮。
     if M.handle_login_screen(cur, cfg, login_state) then
+      unknown_since = nil
       return false
+    end
+
+    -- 未知界面（如地图、背包、角色详情、活动页等）：有 OCR 文本且连续停留超过阈值时自动尝试按 ESC 退出。
+    local has_ocr_text = type(cur.lines) == "table" and #cur.lines > 0
+    if allow_esc and cur.scene == "unknown" and has_ocr_text then
+      if unknown_since == nil then
+        unknown_since = now
+      elseif (now - unknown_since) >= unknown_esc_wait_sec
+        and (last_esc_at < 0 or (now - last_esc_at) >= action_cooldown)
+      then
+        if max_esc_attempts ~= nil and esc_count >= max_esc_attempts then
+          error(string.format("尝试 %d 次返回键后仍未确认回到大世界（当前画面：%s）", max_esc_attempts, tostring(cur.scene)))
+        end
+        esc_count = esc_count + 1
+        om.task.progress("未知界面尝试按返回键退出")
+        om.task.log("info", string.format("未知界面持续停留且含文本，第 %d 次按 %s 尝试退出返回大世界", esc_count, cfg.back_key))
+        om.input.key_press(cfg.back_key)
+        last_esc_at = os.clock()
+        unknown_since = nil
+        return false
+      end
+    else
+      unknown_since = nil
     end
 
     om.task.progress("等待游戏加载进入大世界…")

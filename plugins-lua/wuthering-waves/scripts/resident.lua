@@ -163,12 +163,30 @@ function M.run_resident(step_id, params)
   local cfg = base.read_settings()
   local combat = load_combat()
 
-  local auto_combat = params.autoCombat ~= false
-  local auto_pickup = params.autoPickup ~= false
-  local blacklist = parse_blacklist(params.pickupBlacklist)
-  local auto_skip_dialog = params.autoSkipDialog ~= false
-  local auto_monthly_card = params.autoMonthlyCard ~= false
-  local auto_confirm_travel = params.autoConfirmTravel == true
+  local settings = om.task.settings()
+  if type(settings) ~= "table" then
+    settings = {}
+  end
+
+  local function resolve_bool(param_val, setting_val, default_val)
+    if type(param_val) == "boolean" then
+      return param_val
+    end
+    if type(setting_val) == "boolean" then
+      return setting_val
+    end
+    return default_val
+  end
+
+  local auto_combat = resolve_bool(params.autoCombat, settings.residentAutoCombat, true)
+  local auto_pickup = resolve_bool(params.autoPickup, settings.residentAutoPickup, true)
+  local raw_blacklist = (type(params.pickupBlacklist) == "string" and params.pickupBlacklist ~= "")
+    and params.pickupBlacklist
+    or settings.residentPickupBlacklist
+  local blacklist = parse_blacklist(raw_blacklist)
+  local auto_skip_dialog = resolve_bool(params.autoSkipDialog, settings.residentAutoSkipDialog, true)
+  local auto_monthly_card = resolve_bool(params.autoMonthlyCard, settings.residentAutoMonthlyCard, true)
+  local auto_confirm_travel = resolve_bool(params.autoConfirmTravel, settings.residentAutoConfirmTravel, false)
   local poll_interval_ms = base.clamp_int(params.pollIntervalMs, 350, 80, 5000)
 
   local counts = {

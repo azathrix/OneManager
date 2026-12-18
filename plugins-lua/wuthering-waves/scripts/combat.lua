@@ -8,6 +8,30 @@ local M = {}
 
 local DEFAULT_TEAM = { "generic", "sanhua", "verina" }
 
+local TEAM_PRESET_DEFAULTS = {
+  team1 = {
+    name = "主力队",
+    slots = { "generic", "sanhua", "verina" },
+    mode = "smart",
+    axis = "3:E,Q,R; 2:E,R,H700,Q; 1:R,E,A4,H700,Q",
+    auto_lock = true,
+  },
+  team2 = {
+    name = "副队",
+    slots = { "generic", "generic", "verina" },
+    mode = "smart",
+    axis = "",
+    auto_lock = true,
+  },
+  team3 = {
+    name = "海墟下半队",
+    slots = { "generic", "generic", "verina" },
+    mode = "smart",
+    axis = "",
+    auto_lock = true,
+  },
+}
+
 -- 副本结算、领奖弹窗与非战斗交互界面关键词。
 local SETTLE_KEYWORDS = {
   "挑战成功",
@@ -71,21 +95,92 @@ local function resolve_keys(cfg)
   }
 end
 
---- 规范化 3 人编队槽位（优先 opts.team，其次设置，缺省 { "generic", "sanhua", "verina" }）。
-local function resolve_team(opt_team)
-  local raw = opt_team
-  if type(raw) ~= "table" then
-    local settings = om.task.settings()
-    if type(settings) == "table" then
+local function normalize_char_key(name_or_id)
+  if type(name_or_id) ~= "string" then
+    return ""
+  end
+  return name_or_id:gsub("[%s_%-]+", ""):lower()
+end
+
+local function read_non_empty_string(tbl, key)
+  if type(tbl) == "table" and type(tbl[key]) == "string" and tbl[key] ~= "" then
+    return tbl[key]
+  end
+  return nil
+end
+
+--- 按配队编号（"team1" / "team2" / "team3"）从插件设置解析 3 槽角色、战斗模式、自定义轴与锁敌开关。
+-- 当新配置键未设置时，team1 自动向后兼容旧版 slot1~slot3 / combatMode / customAxis 字段。
+function M.resolve_team_preset(preset_id)
+  local id = "team1"
+  if preset_id == "team1" or preset_id == "team2" or preset_id == "team3" then
+    id = preset_id
+  end
+  local defaults = TEAM_PRESET_DEFAULTS[id] or TEAM_PRESET_DEFAULTS.team1
+
+  local settings = om.task.settings()
+  if type(settings) ~= "table" then
+    settings = {}
+  end
+
+  local slots = {}
+  for slot = 1, 3 do
+    local new_key = id .. "Slot" .. tostring(slot)
+    local val = read_non_empty_string(settings, new_key)
+    if val == nil and id == "team1" then
       if type(settings.combatTeam) == "table" then
-        raw = settings.combatTeam
+        val = read_non_empty_string(settings.combatTeam, slot)
+          or read_non_empty_string(settings.combatTeam, "slot" .. tostring(slot))
       elseif type(settings.team) == "table" then
-        raw = settings.team
-      elseif type(settings.slot1) == "string" or type(settings.slot2) == "string" or type(settings.slot3) == "string" then
-        raw = { settings.slot1, settings.slot2, settings.slot3 }
+        val = read_non_empty_string(settings.team, slot)
+          or read_non_empty_string(settings.team, "slot" .. tostring(slot))
+      end
+      if val == nil then
+        val = read_non_empty_string(settings, "slot" .. tostring(slot))
       end
     end
+    slots[slot] = val or defaults.slots[slot] or DEFAULT_TEAM[slot]
   end
+
+  local raw_mode = settings[id .. "Mode"]
+  if raw_mode ~= "custom" and raw_mode ~= "smart" then
+    if id == "team1" and (settings.combatMode == "custom" or settings.combatMode == "smart") then
+      raw_mode = settings.combatMode
+    else
+      raw_mode = defaults.mode
+    end
+  end
+
+  local axis = read_non_empty_string(settings, id .. "Axis")
+  if axis == nil and id == "team1" then
+    axis = read_non_empty_string(settings, "customAxis")
+  end
+  if axis == nil then
+    axis = defaults.axis
+  end
+
+  local raw_lock = settings[id .. "AutoLock"]
+  local auto_lock = defaults.auto_lock
+  if type(raw_lock) == "boolean" then
+    auto_lock = raw_lock
+  end
+
+  local name = read_non_empty_string(settings, id .. "Name") or defaults.name
+
+  return {
+    id = id,
+    name = name,
+    team = slots,
+    mode = raw_mode == "custom" and "custom" or "smart",
+    custom_axis = axis,
+    auto_lock = auto_lock,
+  }
+end
+
+--- 规范化 3 人编队槽位（优先 opts.team，其次配队预设）。
+local function resolve_team(opt_team, preset)
+  local base_slots = (type(preset) == "table" and type(preset.team) == "table") and preset.team or DEFAULT_TEAM
+  local raw = type(opt_team) == "table" and opt_team or base_slots
 
   local team = {}
   for slot = 1, 3 do
@@ -96,7 +191,7 @@ local function resolve_team(opt_team)
     if type(candidate) == "string" and candidate ~= "" then
       team[slot] = candidate
     else
-      team[slot] = DEFAULT_TEAM[slot]
+      team[slot] = base_slots[slot] or DEFAULT_TEAM[slot]
     end
   end
   return team
@@ -277,6 +372,47 @@ function M.in_combat(frame, lines)
   return true, "in_combat"
 end
 
+--- 解析单段动作指令序列（支持 E / EH<ms> / R / Q / A[n] / H[ms] / D / J / W<ms>）。
+local function parse_action_tokens(body)
+  local actions = {}
+  for raw_tok in body:gmatch("[^,%s]+") do
+    local tok = raw_tok:upper()
+    if tok == "E" then
+      actions[#actions + 1] = { op = "skill" }
+    elseif tok:match("^EH(%d+)$") then
+      local ms = tonumber(tok:match("^EH(%d+)$"))
+      actions[#actions + 1] = { op = "hold_skill", ms = base.clamp_int(ms, 650, 80, 5000) }
+    elseif tok == "R" then
+      actions[#actions + 1] = { op = "liberation" }
+    elseif tok == "Q" then
+      actions[#actions + 1] = { op = "echo" }
+    elseif tok == "A" then
+      actions[#actions + 1] = { op = "attack", times = 1 }
+    elseif tok:match("^A(%d+)$") then
+      local n = tonumber(tok:match("^A(%d+)$"))
+      actions[#actions + 1] = { op = "attack", times = base.clamp_int(n, 1, 1, 12) }
+    elseif tok == "H" then
+      actions[#actions + 1] = { op = "heavy", ms = 700 }
+    elseif tok:match("^H(%d+)$") then
+      local ms = tonumber(tok:match("^H(%d+)$"))
+      actions[#actions + 1] = { op = "heavy", ms = base.clamp_int(ms, 700, 80, 5000) }
+    elseif tok == "D" then
+      actions[#actions + 1] = { op = "dodge" }
+    elseif tok == "J" then
+      actions[#actions + 1] = { op = "jump" }
+    elseif tok:match("^W(%d+)$") then
+      local ms = tonumber(tok:match("^W(%d+)$"))
+      actions[#actions + 1] = { op = "sleep", ms = base.clamp_int(ms, 200, 20, 5000) }
+    else
+      return nil, "无法识别的战斗轴指令：" .. raw_tok
+    end
+  end
+  if #actions == 0 then
+    return nil, "缺少动作指令"
+  end
+  return actions, nil
+end
+
 --- 解析轻量自定义战斗轴文本。
 -- 示例: "1:E,Q,R,A4; 2:E,R,H600; 3:E,A3,Q"
 -- 支持指令: E / EH<ms> / R / Q / A[n] / H[ms] / D / J / W<ms>
@@ -303,42 +439,9 @@ function M.parse_custom_axis(axis_text)
         return nil, "无效的槽位段（需为 1/2/3）：" .. seg
       end
 
-      local actions = {}
-      for raw_tok in body:gmatch("[^,%s]+") do
-        local tok = raw_tok:upper()
-        if tok == "E" then
-          actions[#actions + 1] = { op = "skill" }
-        elseif tok:match("^EH(%d+)$") then
-          local ms = tonumber(tok:match("^EH(%d+)$"))
-          actions[#actions + 1] = { op = "hold_skill", ms = base.clamp_int(ms, 650, 80, 5000) }
-        elseif tok == "R" then
-          actions[#actions + 1] = { op = "liberation" }
-        elseif tok == "Q" then
-          actions[#actions + 1] = { op = "echo" }
-        elseif tok == "A" then
-          actions[#actions + 1] = { op = "attack", times = 1 }
-        elseif tok:match("^A(%d+)$") then
-          local n = tonumber(tok:match("^A(%d+)$"))
-          actions[#actions + 1] = { op = "attack", times = base.clamp_int(n, 1, 1, 12) }
-        elseif tok == "H" then
-          actions[#actions + 1] = { op = "heavy", ms = 700 }
-        elseif tok:match("^H(%d+)$") then
-          local ms = tonumber(tok:match("^H(%d+)$"))
-          actions[#actions + 1] = { op = "heavy", ms = base.clamp_int(ms, 700, 80, 5000) }
-        elseif tok == "D" then
-          actions[#actions + 1] = { op = "dodge" }
-        elseif tok == "J" then
-          actions[#actions + 1] = { op = "jump" }
-        elseif tok:match("^W(%d+)$") then
-          local ms = tonumber(tok:match("^W(%d+)$"))
-          actions[#actions + 1] = { op = "sleep", ms = base.clamp_int(ms, 200, 20, 5000) }
-        else
-          return nil, "无法识别的战斗轴指令：" .. raw_tok
-        end
-      end
-
-      if #actions == 0 then
-        return nil, "槽位 " .. tostring(slot) .. " 缺少动作指令"
+      local actions, err = parse_action_tokens(body)
+      if actions == nil then
+        return nil, "槽位 " .. tostring(slot) .. " " .. tostring(err)
       end
 
       segments[#segments + 1] = {
@@ -353,6 +456,47 @@ function M.parse_custom_axis(axis_text)
   end
 
   return segments, nil
+end
+
+--- 解析按角色定制的战斗脚本覆盖表。
+-- 每行或分号分隔一条，格式如：encore=R,E,A4,H700 或 散华=E,R,H650,Q。
+-- 返回按规范化角色 ID / 名称索引的动作序列映射表。
+function M.parse_char_overrides(text)
+  local overrides = {}
+  if type(text) ~= "string" or text == "" then
+    return overrides
+  end
+
+  local normalized = text
+    :gsub("；", ";")
+    :gsub("，", ",")
+    :gsub("＝", "=")
+    :gsub("：", ":")
+    :gsub("[\r\n]+", ";")
+
+  for raw_line in normalized:gmatch("[^;]+") do
+    local line = raw_line:match("^%s*(.-)%s*$")
+    if line ~= "" and not line:match("^#") and not line:match("^%-%-") then
+      local char_key, body = line:match("^([^=:]+)%s*[=:]%s*(.+)$")
+      if char_key ~= nil and body ~= nil then
+        local norm_key = normalize_char_key(char_key)
+        if norm_key ~= "" then
+          local actions, err = parse_action_tokens(body)
+          if actions ~= nil then
+            overrides[norm_key] = actions
+            local profile = chars.get(char_key)
+            if profile ~= nil and type(profile.id) == "string" and profile.id ~= "" then
+              overrides[normalize_char_key(profile.id)] = actions
+            end
+          elseif om and om.task and om.task.log then
+            om.task.log("warn", string.format("忽略无效的角色自定义脚本「%s」：%s", line, tostring(err)))
+          end
+        end
+      end
+    end
+  end
+
+  return overrides
 end
 
 local function execute_axis_actions(ctx, actions)
@@ -427,17 +571,25 @@ function M.run_fight(opts)
   local default_check_ms = math.min(cfg.sample_interval_ms, 400)
   local check_interval_sec = base.clamp_int(opts.check_interval_ms, default_check_ms, 10, 3000) / 1000
   local idle_frames_limit = base.clamp_int(opts.idle_frames_limit, 0, 0, 100)
-  local team = resolve_team(opts.team)
+  local preset_id = opts.team_preset or opts.teamPreset or "team1"
+  local preset = M.resolve_team_preset(preset_id)
+  local team = resolve_team(opts.team, preset)
   local raw_mode = opts.mode
   if raw_mode ~= "custom" and raw_mode ~= "smart" then
-    raw_mode = settings.combatMode
+    raw_mode = preset.mode
   end
   local mode = raw_mode == "custom" and "custom" or "smart"
   local custom_axis = (type(opts.custom_axis) == "string" and opts.custom_axis ~= "")
     and opts.custom_axis
-    or settings.customAxis
-  local auto_lock = opts.auto_lock ~= false
+    or preset.custom_axis
+  local auto_lock = preset.auto_lock
+  if opts.auto_lock ~= nil then
+    auto_lock = opts.auto_lock ~= false
+  end
   local stop_when = type(opts.stop_when) == "function" and opts.stop_when or nil
+  local char_overrides = M.parse_char_overrides(
+    type(opts.char_overrides) == "string" and opts.char_overrides or settings.charScriptOverrides
+  )
 
   local compiled_axis = nil
   if mode == "custom" then
@@ -561,9 +713,16 @@ function M.run_fight(opts)
         local char_id = team[slot]
         local profile = chars.get(char_id)
         local label = profile and profile.name or char_id
+        local override_actions = (profile and char_overrides[normalize_char_key(profile.id)])
+          or char_overrides[normalize_char_key(char_id)]
         om.task.progress(string.format("轮换输出：%d 号位 %s（第 %d 轮）", slot, label, round))
         ctx.press(switch_keys[slot], 240)
-        if not chars.execute_turn(char_id, ctx) then
+        if override_actions ~= nil then
+          om.task.log("debug", string.format("执行角色自定义脚本：%s（%d 步）", label, #override_actions))
+          if not execute_axis_actions(ctx, override_actions) then
+            break
+          end
+        elseif not chars.execute_turn(char_id, ctx) then
           break
         end
       end
@@ -595,7 +754,8 @@ function M.run_combat_task(step_id, params)
   params = type(params) == "table" and params or {}
   local max_duration_sec = base.clamp_int(params.maxDurationSec, 120, 5, 1800)
   local mode = (params.mode == "custom" or params.mode == "smart") and params.mode or nil
-  local auto_lock = params.autoLock ~= false
+  local auto_lock = params.autoLock
+  local team_preset = type(params.teamPreset) == "string" and params.teamPreset or nil
   local team = params.team
   if type(team) ~= "table" and (params.slot1 ~= nil or params.slot2 ~= nil or params.slot3 ~= nil) then
     team = { params.slot1, params.slot2, params.slot3 }
@@ -611,6 +771,7 @@ function M.run_combat_task(step_id, params)
 
     local fight_res = M.run_fight({
       max_duration_ms = max_duration_sec * 1000,
+      team_preset = team_preset,
       team = team,
       mode = mode,
       custom_axis = params.customAxis,

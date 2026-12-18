@@ -470,7 +470,7 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     await id('game-tasks-tab').click();
     await id('profile-new').click();
     await id('profile-name').fill('旧鸣潮日常');
-    await addTask(page, 'check-window');
+    await addTask(page, 'claim-daily');
     await saveTable(page, '旧鸣潮日常');
 
     await id('groups-nav').click();
@@ -506,18 +506,18 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
 
     await expect(id('profile-option')).toHaveCount(0, { timeout: 15_000 });
 
-    // 4. 验证详情页预设展示：「只读检查」「日常领奖」
+    // 4. 验证详情页预设展示：「日常领奖」「培养刷取日常」
     await id('profile-presets').click();
-    await expect(id('preset-readonly-check')).toBeVisible();
     await expect(id('preset-daily-claim')).toBeVisible();
+    await expect(id('preset-cultivation-auto')).toBeVisible();
     await id('preset-daily-claim').click();
     await id('preset-copy').click();
     await expect(id('profile-name')).toHaveValue('日常领奖');
     await expect(id('task-row')).toHaveCount(1);
 
-    // 5. 验证游戏设置页：版本 0.4.7、路径保留及采集/输入方式可选
+    // 5. 验证游戏设置页：版本 0.4.8、路径保留及采集/输入方式可选
     await id('game-settings-tab').click();
-    await expect(id('plugin-version')).toHaveText('v0.4.7');
+    await expect(id('plugin-version')).toHaveText('v0.4.8');
     await expect(id('field-gamePath')).toHaveValue(savedPath);
     await expect(id('field-captureBackend')).toHaveValue('');
     await expect(id('field-captureBackend')).toContainText('WGC');

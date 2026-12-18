@@ -263,7 +263,7 @@ function M.run_farm_nightmare(step_id, params)
       om.task.progress("清理残象聚落战斗中：" .. picked.title)
       combat.run_fight({
         max_duration_ms = 120000,
-        auto_lock = true,
+        team_preset = params.teamPreset,
         stop_when = function(_frame, lines)
           local cur_lines = type(lines) == "table" and lines or ui.capture_and_inspect().lines
           return ui.has_any_text(cur_lines, ABSORB_KEYWORDS, false)
@@ -345,7 +345,7 @@ function M.run_farm_4c(step_id, params)
 
       combat.run_fight({
         max_duration_ms = 180000,
-        auto_lock = true,
+        team_preset = params.teamPreset,
         stop_when = function(_frame, lines)
           local cur_lines = type(lines) == "table" and lines or ui.capture_and_inspect().lines
           if ui.has_any_text(cur_lines, ABSORB_KEYWORDS, false) then

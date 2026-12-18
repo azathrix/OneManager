@@ -345,7 +345,7 @@ function M.run_weekly_garden(step_id, params)
         om.task.progress(string.format("周常乐园第 %d 关战斗中", stage))
         combat.run_fight({
           max_duration_ms = 120000,
-          auto_lock = true,
+          team_preset = params.teamPreset,
           stop_when = function(_frame, lines)
             local cur_lines = type(lines) == "table" and lines or ui.capture_and_inspect().lines
             return ui.has_any_text(cur_lines, GARDEN_BLESSING_KEYWORDS, false)
@@ -412,6 +412,8 @@ function M.run_weekly_wastes(step_id, params)
   local cfg = base.read_settings()
   local upper_team = type(params.upperTeam) == "string" and params.upperTeam or ""
   local lower_team = type(params.lowerTeam) == "string" and params.lowerTeam or ""
+  local upper_preset = type(params.upperTeamPreset) == "string" and params.upperTeamPreset or "team1"
+  local lower_preset = type(params.lowerTeamPreset) == "string" and params.lowerTeamPreset or "team3"
   local max_duration_ms = base.clamp_int(params.maxDurationMs, 180000, 30000, 600000)
 
   return run_step_wrapper(step_id, "执行冥歌海墟上下半场战斗", function()
@@ -443,8 +445,8 @@ function M.run_weekly_wastes(step_id, params)
     end
 
     local halves = {
-      { key = "upper", label = "上半场", keywords = WASTES_UPPER_KEYWORDS, team = upper_team },
-      { key = "lower", label = "下半场", keywords = WASTES_LOWER_KEYWORDS, team = lower_team },
+      { key = "upper", label = "上半场", keywords = WASTES_UPPER_KEYWORDS, team = upper_team, team_preset = upper_preset },
+      { key = "lower", label = "下半场", keywords = WASTES_LOWER_KEYWORDS, team = lower_team, team_preset = lower_preset },
     }
 
     for _, half in ipairs(halves) do
@@ -488,7 +490,7 @@ function M.run_weekly_wastes(step_id, params)
 
         combat.run_fight({
           max_duration_ms = max_duration_ms,
-          auto_lock = true,
+          team_preset = half.team_preset,
           stop_when = function(_frame, lines)
             local cur_lines = type(lines) == "table" and lines or ui.capture_and_inspect().lines
             return ui.has_any_text(cur_lines, WASTES_SETTLE_KEYWORDS, false)

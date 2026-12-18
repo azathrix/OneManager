@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "minEngineVersion": "0.4.0",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
   "description": "鸣潮单账号 Lua 自动化插件（0.4.8：精简业务任务表、未知界面自愈、深化培养模式与剩余波片溢出转刷、4 标签页设置与多配队/角色自定义战斗脚本）。",
-  "releaseNotes": "0.4.10 修复副本编队界面因角色卡片显示 Lv 90 被误判为大世界而直接开始输出的问题：新增 team_select 场景判定，优先点击右下角「开启挑战」进本后再开战。",
+  "releaseNotes": "0.4.11 收紧大世界 HUD 判定（严格限定底部中央等级/血条、左侧距离与队标模板），彻底杜绝角色页/编队页/菜单页上的 Lv 90 或特征码误判为大世界。",
   "capabilities": {
     "capture": [
       "wgc",

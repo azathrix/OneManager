@@ -111,14 +111,8 @@ local GUIDE_MENU_KEYWORDS = {
 }
 
 local WORLD_HUD_KEYWORDS = {
-  "UID",
-  "特征码",
-  "Lv.",
-  "Lv",
-  "探索",
-  "追踪",
+  "探索度",
   "大世界",
-  "主线",
   "潮汐任务",
 }
 
@@ -252,7 +246,8 @@ local function has_milestone_ticks(lines)
   return hits >= 2
 end
 
---- 判断是否存在大世界 HUD 文本特征（如距离 "4550米" / "120m"、延迟 "45ms"、血条、等级、特征码等）。
+--- 判断是否存在大世界 HUD 文本特征（严格限定区域：底部中央血条/等级、左侧任务距离、右上角延迟），
+-- 避免把角色页/编队页/菜单页上的 "Lv 90"、"特征码"、"55/240" 误判为大世界。
 local function has_world_hud(lines)
   if M.has_any_text(lines, WORLD_HUD_KEYWORDS, false) then
     return true
@@ -260,14 +255,18 @@ local function has_world_hud(lines)
   for _, line in ipairs(lines) do
     if type(line) == "table" then
       local c = M.compact(line.text)
-      if c:match("^%d+m$")
-        or c:match("%d+米")
-        or c:match("%d+ms$")
-        or c:match("^%d+/%d+$")
-        or c:match("[Ll][Vv]%.?%d+")
-        or c:match("特征码")
-        or (line.y >= 0.90 and line.x >= 0.78 and c:match("%d%d%d%d%d%d%d+"))
-      then
+      local lx = tonumber(line.x) or 0
+      local ly = tonumber(line.y) or 0
+      -- 左侧任务追踪距离（如 "4550米" / "120m"）
+      if lx <= 0.35 and (c:match("^%d+m$") or c:match("%d+米")) then
+        return true
+      end
+      -- 底部中央血条/等级栏（y >= 0.88, 0.35 <= x <= 0.68）
+      if ly >= 0.88 and lx >= 0.35 and lx <= 0.68 and (c:match("^%d+/%d+$") or c:match("[Ll][Vv]%.?%d+")) then
+        return true
+      end
+      -- 右上角网络延迟（如 "58ms"）
+      if lx >= 0.85 and ly <= 0.15 and c:match("%d+ms$") then
         return true
       end
     end

@@ -2,10 +2,11 @@
 
 use crate::{
     capture::create_capture,
+    client::{discover_client_path, find_client_window_with_options, verify_client_signature},
     control::ExecutionControl,
     error::{EngineError, EngineResult},
     input::{create_input, KeyMap},
-    lua::{run_migrate_config, run_package_task, EventSink, LuaRunRequest},
+    lua::{run_migrate_config, run_package_task, EventSink, LuaRunRequest, Win32ClientConfig},
     package::{ClientMode, LoadedPackage},
     protocol::{
         read_frame, write_frame, Action, Diagnosis, Input, LiveEvent, LuaContext, Output, Progress,
@@ -69,8 +70,23 @@ impl<W: Write + Send + 'static> EventSink for IoSink<W> {
     }
 }
 
+/// Worker 运行选项（默认禁用本进程自检，仅在无头单元测试中按需开启）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RunnerOptions {
+    pub allow_self_pid: bool,
+}
+
 /// 在任意 `BufRead` / `Write` 管道上运行 protocol 2 Worker（便于内存管道无头测试）。
-pub fn serve_io<R, W>(mut reader: R, writer: W) -> i32
+pub fn serve_io<R, W>(reader: R, writer: W) -> i32
+where
+    R: BufRead,
+    W: Write + Send + 'static,
+{
+    serve_io_with_options(reader, writer, RunnerOptions::default())
+}
+
+/// 带自定义选项的 protocol 2 Worker 服务循环。
+pub fn serve_io_with_options<R, W>(mut reader: R, writer: W, options: RunnerOptions) -> i32
 where
     R: BufRead,
     W: Write + Send + 'static,
@@ -164,6 +180,7 @@ where
                         control,
                         preview_clone,
                         sink,
+                        options,
                     )
                     .map_err(|e| e.message);
 
@@ -211,6 +228,7 @@ fn handle_request(
     control: ExecutionControl,
     preview_enabled: Arc<AtomicBool>,
     sink: Arc<dyn EventSink>,
+    options: RunnerOptions,
 ) -> EngineResult<Reply> {
     let pkg = load_and_verify_pack(game_id, context)?;
 
@@ -221,22 +239,10 @@ fn handle_request(
             if pkg.manifest.client.mode == ClientMode::Virtual {
                 return Ok(Reply::Path("virtual".to_string()));
             }
-            for dir in &pkg.manifest.client.discover.fixed_dirs {
-                let root = Path::new(dir);
-                if !root.is_dir() {
-                    continue;
-                }
-                let rel = pkg
-                    .manifest
-                    .client
-                    .relative_executable
-                    .as_deref()
-                    .unwrap_or(&pkg.manifest.client.executable);
-                if root.join(rel).is_file() {
-                    return Ok(Reply::Path(dir.clone()));
-                }
-            }
-            Err(EngineError::failed("未检测到已安装的游戏客户端目录"))
+            let found = discover_client_path(&pkg.manifest.client)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Ok(Reply::Path(found))
         }
 
         Action::Diagnose { path } => {
@@ -269,13 +275,59 @@ fn handle_request(
                 }));
             }
 
+            let configured_path = {
+                let trimmed = path.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(PathBuf::from(trimmed))
+                }
+            };
+
+            if let Some(cfg_path) = configured_path.as_deref() {
+                if !cfg_path.exists() {
+                    let msg = format!("配置的客户端路径不存在：{}", cfg_path.display());
+                    return Ok(Reply::Diagnosis(Diagnosis {
+                        capture: Err(msg.clone()),
+                        input_access: Err(msg),
+                    }));
+                }
+                let sig_target = resolve_signature_target(cfg_path, &pkg.manifest.client);
+                if let Err(err) = verify_client_signature(&sig_target, &pkg.manifest.client) {
+                    return Ok(Reply::Diagnosis(Diagnosis {
+                        capture: Err(err.message.clone()),
+                        input_access: Err(err.message),
+                    }));
+                }
+            }
+
+            let target = match find_client_window_with_options(
+                &pkg.manifest.client,
+                configured_path.as_deref(),
+                options.allow_self_pid,
+            ) {
+                Ok(t) => t,
+                Err(err) => {
+                    return Ok(Reply::Diagnosis(Diagnosis {
+                        capture: Err(err.message.clone()),
+                        input_access: Err(err.message),
+                    }));
+                }
+            };
+
+            let mut cap = create_capture(&capture_id)?;
+            let capture = cap.diagnose(&target).map_err(|e| e.message);
+            cap.close();
+
+            let input = create_input(&input_id)?;
+            let input_access = input
+                .preflight(&target)
+                .map(|()| format!("输入后端 {input_id} 可用"))
+                .map_err(|e| e.message);
+
             Ok(Reply::Diagnosis(Diagnosis {
-                capture: Err(format!(
-                    "未绑定运行中的 Win32 游戏窗口（当前配置采集后端：{capture_id}）"
-                )),
-                input_access: Err(format!(
-                    "未绑定运行中的 Win32 游戏窗口（当前配置输入后端：{input_id}）"
-                )),
+                capture,
+                input_access,
             }))
         }
 
@@ -287,7 +339,7 @@ fn handle_request(
         Action::Run {
             task_id,
             config,
-            launch_on_demand: _,
+            launch_on_demand,
             preview_enabled: _,
         } => {
             let normalized_config = pkg.manifest.validate_task_params(&task_id, &config)?;
@@ -304,12 +356,20 @@ fn handle_request(
                 "输入方式",
             )?;
 
-            let target = match pkg.manifest.client.mode {
-                ClientMode::Virtual => WindowTarget::virtual_client(1280, 720),
+            let (target, win32_client) = match pkg.manifest.client.mode {
+                ClientMode::Virtual => (Some(WindowTarget::virtual_client(1280, 720)), None),
                 ClientMode::Win32 => {
-                    return Err(EngineError::window_lost(
-                        "Win32 游戏窗口未就绪或未绑定目标句柄",
-                    ));
+                    let configured_path = extract_configured_path(&normalized_config, &context.workspace);
+                    (
+                        None,
+                        Some(Win32ClientConfig {
+                            client: pkg.manifest.client.clone(),
+                            configured_path,
+                            launch_on_demand,
+                            pack_root: Some(pkg.root_dir.clone()),
+                            allow_self_pid: options.allow_self_pid,
+                        }),
+                    )
                 }
             };
 
@@ -352,6 +412,7 @@ fn handle_request(
                 model_runtime: None,
                 storage,
                 target,
+                win32_client,
                 capture,
                 input,
                 keymap,
@@ -412,4 +473,46 @@ fn compute_declared_retryable(
         }
     }
     false
+}
+
+fn resolve_signature_target(path: &Path, client: &crate::package::ClientSpec) -> PathBuf {
+    if path.is_file() {
+        return path.to_path_buf();
+    }
+    if let Some(rel) = client
+        .relative_executable
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let candidate = path.join(rel);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    let exe = client.executable.trim();
+    if !exe.is_empty() {
+        let candidate = path.join(exe);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    path.to_path_buf()
+}
+
+fn extract_configured_path(
+    config: &serde_json::Value,
+    workspace: &serde_json::Value,
+) -> Option<PathBuf> {
+    let from_cfg = config
+        .get("gamePath")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let from_ws = workspace
+        .get("gamePath")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    from_cfg.or(from_ws).map(PathBuf::from)
 }

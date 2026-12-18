@@ -1,0 +1,434 @@
+-- 鸣潮画面识别、场景判定与活跃度解析辅助模块。
+
+local M = {}
+
+-- 危险/消费/无关弹窗关键词，命中时阻止领奖点击以防误触。
+local DANGER_KEYWORDS = {
+  "购买",
+  "消耗星声",
+  "是否消耗",
+  "将消耗",
+  "需消耗",
+  "需要消耗",
+  "消耗道具",
+  "支付",
+  "充值",
+  "补充结晶",
+  "前往商城",
+  "解锁高级",
+  "领取附件",
+  "兑换码",
+}
+
+local REWARD_POPUP_KEYWORDS = {
+  "获得物品",
+  "获得奖励",
+  "获得道具",
+  "领取成功",
+  "点击空白处关闭",
+  "点击任意位置继续",
+  "点击任意位置关闭",
+  "点击空白处返回",
+  "点击任意位置返回",
+}
+
+local EXIT_DIALOG_KEYWORDS = {
+  "退出游戏",
+  "确定退出",
+  "是否退出游戏",
+  "退出登录",
+}
+
+local DAILY_DETAIL_KEYWORDS = {
+  "每日",
+  "领取",
+  "全部领取",
+  "一键领取",
+  "领取全部",
+  "领取奖励",
+  "已领取",
+  "全部已领取",
+  "已全部领取",
+  "前往",
+  "活跃度奖励",
+  "活跃任务",
+}
+
+local GUIDE_MENU_KEYWORDS = {
+  "索拉指南",
+  "索拉指引",
+  "周期挑战",
+  "残象探寻",
+  "养成指南",
+  "日常活动",
+}
+
+local WORLD_HUD_KEYWORDS = {
+  "UID",
+  "Lv.",
+  "Lv",
+  "探索",
+  "追踪",
+  "大世界",
+  "主线",
+  "潮汐任务",
+}
+
+local ALL_CLAIM_LABELS = {
+  "全部领取",
+  "一键领取",
+  "领取全部",
+}
+
+local SINGLE_CLAIM_LABELS = {
+  "领取",
+  "领取奖励",
+}
+
+local CLAIMED_LABELS = {
+  "已领取",
+  "全部已领取",
+  "已全部领取",
+}
+
+--- 去除空白字符，便于稳健匹配中文 OCR 文本。
+function M.compact(text)
+  if type(text) ~= "string" then
+    return ""
+  end
+  local cleaned = text:gsub("%s+", "")
+  return cleaned
+end
+
+local function matches_any(text, patterns, exact)
+  local c = M.compact(text)
+  if c == "" then
+    return false
+  end
+  for _, pat in ipairs(patterns) do
+    local p = M.compact(pat)
+    if p ~= "" then
+      if exact then
+        if c == p then
+          return true
+        end
+      else
+        if c:find(p, 1, true) ~= nil then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+--- 对帧执行 OCR；传入 box_name 时使用 features.json 中定义的归一化区域。
+function M.ocr_lines(frame, box_name)
+  local opts = nil
+  if type(box_name) == "string" and box_name ~= "" then
+    opts = { box = om.asset.box(box_name) }
+  end
+  local lines = om.vision.ocr(frame, opts)
+  if type(lines) ~= "table" then
+    return {}
+  end
+  return lines
+end
+
+--- 查找首个命中任意关键词的 OCR 行。
+function M.find_text(lines, patterns, exact)
+  if type(lines) ~= "table" then
+    return nil
+  end
+  for _, line in ipairs(lines) do
+    if type(line) == "table" and matches_any(line.text, patterns, exact == true) then
+      return line
+    end
+  end
+  return nil
+end
+
+--- 查找全部命中任意关键词的 OCR 行。
+function M.find_all_text(lines, patterns, exact)
+  local matched = {}
+  if type(lines) ~= "table" then
+    return matched
+  end
+  for _, line in ipairs(lines) do
+    if type(line) == "table" and matches_any(line.text, patterns, exact == true) then
+      matched[#matched + 1] = line
+    end
+  end
+  return matched
+end
+
+--- 判断 OCR 行中是否命中任意关键词。
+function M.has_any_text(lines, patterns, exact)
+  return M.find_text(lines, patterns, exact) ~= nil
+end
+
+--- 防误触保护：检测消费/商城/邮件附件等危险提示词，命中时返回文本。
+function M.detect_danger_prompt(lines)
+  local hit = M.find_text(lines, DANGER_KEYWORDS, false)
+  if hit then
+    return hit.text
+  end
+  return nil
+end
+
+--- 判断是否存在底部里程碑分数刻度（20/40/60/80/100）。
+local function has_milestone_ticks(lines)
+  local hits = 0
+  local ticks = { ["20"] = true, ["40"] = true, ["60"] = true, ["80"] = true, ["100"] = true }
+  for _, line in ipairs(lines) do
+    if type(line) == "table" and type(line.y) == "number" and line.y >= 0.78 then
+      local c = M.compact(line.text)
+      if ticks[c] then
+        hits = hits + 1
+      end
+    end
+  end
+  return hits >= 2
+end
+
+--- 判断是否存在大世界 HUD 文本特征（如距离 "120m"、角色等级、UID 等）。
+local function has_world_hud(lines)
+  if M.has_any_text(lines, WORLD_HUD_KEYWORDS, false) then
+    return true
+  end
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local c = M.compact(line.text)
+      if c:match("^%d+m$") or c:match("^%d+/%d+$") then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+--- 根据 OCR 行判定当前画面场景。
+function M.classify_scene(lines)
+  if type(lines) ~= "table" or #lines == 0 then
+    return "unknown"
+  end
+
+  if M.has_any_text(lines, REWARD_POPUP_KEYWORDS, false) then
+    return "reward_popup"
+  end
+
+  if M.has_any_text(lines, EXIT_DIALOG_KEYWORDS, false) then
+    return "exit_dialog"
+  end
+
+  local has_activity = M.has_any_text(lines, { "活跃度", "日常活跃度", "活跃任务" }, false)
+  if has_activity and (M.has_any_text(lines, DAILY_DETAIL_KEYWORDS, false) or has_milestone_ticks(lines)) then
+    return "daily_activity"
+  end
+
+  if M.has_any_text(lines, GUIDE_MENU_KEYWORDS, false) then
+    return "guide_menu"
+  end
+
+  if has_world_hud(lines) then
+    return "world"
+  end
+
+  return "unknown"
+end
+
+--- 从活跃度页 OCR 行提取当前活跃度分值与各可点击领奖按钮。
+function M.parse_activity(lines)
+  local result = {
+    score = nil,
+    all_claim_buttons = {},
+    task_claim_buttons = {},
+    milestone_claim_buttons = {},
+    claimable_count = 0,
+    claimed_count = 0,
+    pending_count = 0,
+  }
+
+  if type(lines) ~= "table" then
+    return result
+  end
+
+  -- 1. 优先从包含「活跃度」或 "数字/100" 的行中解析当前活跃度。
+  local activity_label = nil
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local c = M.compact(line.text)
+      if c:find("活跃度", 1, true) then
+        activity_label = line
+        local num = c:match("活跃度[^%d]*(%d+)")
+        if num then
+          result.score = tonumber(num)
+          break
+        end
+      end
+    end
+  end
+
+  if result.score == nil then
+    for _, line in ipairs(lines) do
+      if type(line) == "table" then
+        local c = M.compact(line.text)
+        local cur, cap = c:match("(%d+)/(%d+)")
+        if cur and tonumber(cap) == 100 then
+          result.score = tonumber(cur)
+          break
+        end
+      end
+    end
+  end
+
+  -- 2. 若「活跃度」与数值分在相邻两行，则匹配位于其附近的纯数字行（避开底部刻度）。
+  if result.score == nil and activity_label ~= nil then
+    for _, line in ipairs(lines) do
+      if type(line) == "table" and line ~= activity_label then
+        local c = M.compact(line.text)
+        local n = c:match("^(%d+)$")
+        if n then
+          local dy = math.abs((line.y or 0) - (activity_label.y or 0))
+          local dx = math.abs((line.x or 0) - (activity_label.x or 0))
+          if dy <= 0.12 and dx <= 0.25 and (line.y or 0) < 0.85 then
+            result.score = tonumber(n)
+            break
+          end
+        end
+      end
+    end
+  end
+
+  -- 3. 收集「全部领取」「领取」「已领取」「前往」状态。
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local c = M.compact(line.text)
+      local y = tonumber(line.y) or 0
+      if matches_any(c, ALL_CLAIM_LABELS, true) then
+        result.all_claim_buttons[#result.all_claim_buttons + 1] = line
+      elseif matches_any(c, SINGLE_CLAIM_LABELS, true) then
+        if y >= 0.78 then
+          result.milestone_claim_buttons[#result.milestone_claim_buttons + 1] = line
+        else
+          result.task_claim_buttons[#result.task_claim_buttons + 1] = line
+        end
+      elseif matches_any(c, CLAIMED_LABELS, true) then
+        result.claimed_count = result.claimed_count + 1
+      elseif c == "前往" then
+        result.pending_count = result.pending_count + 1
+      end
+    end
+  end
+
+  result.claimable_count = #result.all_claim_buttons + #result.task_claim_buttons + #result.milestone_claim_buttons
+  return result
+end
+
+--- 抓单帧并返回 { scene, lines, activity }。
+function M.capture_and_inspect(box_name)
+  local frame <close> = om.window.capture()
+  local lines = M.ocr_lines(frame, box_name)
+  local scene = M.classify_scene(lines)
+  local activity = nil
+  if scene == "daily_activity" then
+    activity = M.parse_activity(lines)
+  end
+  return {
+    scene = scene,
+    lines = lines,
+    activity = activity,
+  }
+end
+
+--- 两帧稳定确认当前场景，防止转场瞬态误判。
+-- opts: { timeout_ms?, interval_ms?, stable_frames?, allow_unknown?, expected_scenes? }
+function M.read_stable_scene(opts)
+  opts = type(opts) == "table" and opts or {}
+  local timeout_ms = tonumber(opts.timeout_ms) or 5000
+  local interval_ms = tonumber(opts.interval_ms) or 200
+  local stable_frames = tonumber(opts.stable_frames) or 2
+  local allow_unknown = opts.allow_unknown == true
+  local expected = opts.expected_scenes
+
+  local last_scene = nil
+  local last_snapshot = nil
+  local streak = 0
+
+  local function scene_allowed(scene)
+    if type(expected) == "table" then
+      for _, s in ipairs(expected) do
+        if s == scene then
+          return true
+        end
+      end
+      return false
+    end
+    if not allow_unknown and scene == "unknown" then
+      return false
+    end
+    return true
+  end
+
+  local ok, snap = om.task.wait_until(function()
+    local cur = M.capture_and_inspect()
+    last_snapshot = cur
+    if not scene_allowed(cur.scene) then
+      last_scene = nil
+      streak = 0
+      return false
+    end
+    if cur.scene == last_scene then
+      streak = streak + 1
+    else
+      last_scene = cur.scene
+      streak = 1
+    end
+    if streak >= stable_frames then
+      return cur
+    end
+    return false
+  end, {
+    timeout_ms = timeout_ms,
+    interval_ms = interval_ms,
+    stable_frames = 1,
+  })
+
+  if ok and type(snap) == "table" then
+    return true, snap
+  end
+  return false, last_snapshot or { scene = "unknown", lines = {}, activity = nil }
+end
+
+--- 关闭获得物品弹窗并确认弹窗消失。
+function M.dismiss_reward_popup(back_key, opts)
+  opts = type(opts) == "table" and opts or {}
+  local key = (type(back_key) == "string" and back_key ~= "") and back_key or "ESC"
+  local timeout_ms = tonumber(opts.timeout_ms) or 5000
+  local interval_ms = tonumber(opts.interval_ms) or 200
+
+  for attempt = 1, 3 do
+    om.task.check_cancelled()
+    if attempt == 1 then
+      -- 优先点击底部安全空白区域，避免误触其他按钮。
+      om.input.click(0.5, 0.90)
+    else
+      om.input.key_press(key)
+    end
+
+    local dismissed = om.task.wait_until(function()
+      local snap = M.capture_and_inspect()
+      return snap.scene ~= "reward_popup"
+    end, {
+      timeout_ms = math.floor(timeout_ms / 3) + interval_ms,
+      interval_ms = interval_ms,
+      stable_frames = 1,
+    })
+    if dismissed then
+      return true
+    end
+  end
+  return false
+end
+
+return M

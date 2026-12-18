@@ -6,6 +6,7 @@ import { buildZip, packLuaPlugin } from '../scripts/build-registry.mjs';
 
 export function registerLuaPackTests({ root, expect, desktopData, launchDesktop, addTask, saveTable }) {
   const demoSource = join(root, 'examples-lua', 'sandbox-demo');
+  const wutheringSource = join(root, 'plugins-lua', 'wuthering-waves');
 
   async function writeLuaRegistry(registryDir, entries) {
     await mkdir(registryDir, { recursive: true });
@@ -424,5 +425,117 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     await expect(id('dev-ocr-result')).toBeVisible({ timeout: 15_000 });
     await expect(id('dev-ocr-result')).toContainText(/windows-ocr|onnx-ppocr/);
     await expect(id('dev-ocr-result')).toContainText(/耗时\s*\d+\s*ms/);
+  });
+
+  test('鸣潮 Lua 插件包（0.4.0）安装、预设显示与旧 daily-checks 任务表归档升级', {
+    skip: process.platform !== 'win32' && '需要 Windows WebView2',
+    timeout: 90_000,
+  }, async (t) => {
+    const data = await desktopData('desktop-wuthering-lua');
+    const registryDir = join(data, 'lua-registry');
+    const legacy = packLuaPlugin(wutheringSource, registryDir, {
+      manifestOverrides: {
+        version: '0.3.41',
+        taskId: 'daily-checks',
+        releaseNotes: '0.3.41 旧 daily-checks 格式',
+      },
+    });
+    await writeLuaRegistry(registryDir, [legacy.entry]);
+    await mkdir(join(data, 'repository'), { recursive: true });
+    await writeFile(
+      join(data, 'repository', 'settings.json'),
+      JSON.stringify({ sources: ['azathrix/OneManager'], proxy: '', updatePolicy: 'notify' }),
+    );
+
+    const first = await launchDesktop(t, data, { repositoryDirectory: registryDir });
+    let page = first.page;
+    const id = key => page.getByTestId(key);
+
+    // 1. 安装旧版 daily-checks 鸣潮包，保存客户端路径、旧任务表与调度组引用
+    await id('plugins-nav').click();
+    const card = id('plugin-wuthering-waves');
+    await expect(card).toHaveAccessibleName('安装插件 鸣潮', { timeout: 15_000 });
+    await card.click();
+    await expect(card).toHaveAccessibleName('进入 鸣潮', { timeout: 15_000 });
+    await card.click();
+    await expect(page.getByRole('heading', { name: '鸣潮' })).toBeVisible();
+
+    const savedPath = join(data, 'Wuthering Waves.exe');
+    await id('game-settings-tab').click();
+    await expect(id('plugin-version')).toHaveText('v0.3.41');
+    await id('field-gamePath').fill(savedPath);
+    await id('game-settings-save').click();
+    await expect(id('game-settings').getByText('游戏设置已保存')).toBeVisible();
+
+    await id('game-tasks-tab').click();
+    await id('profile-new').click();
+    await id('profile-name').fill('旧鸣潮日常');
+    await addTask(page, 'check-window');
+    await saveTable(page, '旧鸣潮日常');
+
+    await id('groups-nav').click();
+    await id('new-schedule').click();
+    await id('group-name').fill('旧鸣潮调度组');
+    await id('add-schedule-game').click();
+    await id('pick-wuthering-waves').click();
+    await id('group-profile').selectOption({ label: '旧鸣潮日常' });
+    await id('save-group').click();
+    await expect(id('save-group')).toBeDisabled();
+    await id('dashboard-nav').click();
+    await expect(id('group-title')).toHaveText('旧鸣潮调度组', { timeout: 10_000 });
+    await first.stop();
+
+    // 2. 仓库升级为真实鸣潮 Lua 插件包（0.4.0，taskId: "lua-flow"）
+    const upgraded = packLuaPlugin(wutheringSource, registryDir);
+    await writeLuaRegistry(registryDir, [upgraded.entry]);
+
+    const second = await launchDesktop(t, data, { repositoryDirectory: registryDir });
+    page = second.page;
+    await id('plugins-nav').click();
+    await id('plugin-wuthering-waves').click();
+    await expect(page.getByRole('button', { name: '更新插件', exact: true })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: '更新插件', exact: true }).click();
+
+    // 3. 触发旧表归档确认弹窗，确认后升级成功
+    const archiveDialog = id('archive-confirm');
+    await expect(archiveDialog).toBeVisible({ timeout: 10_000 });
+    await expect(id('archive-profiles')).toContainText('旧鸣潮日常');
+    await expect(id('archive-groups')).toContainText('旧鸣潮调度组');
+    await id('archive-confirm-accept').click();
+    await expect(archiveDialog).toBeHidden({ timeout: 15_000 });
+
+    await expect(id('profile-option')).toHaveCount(0, { timeout: 15_000 });
+
+    // 4. 验证详情页预设展示：「只读检查」「日常领奖」
+    await id('profile-presets').click();
+    await expect(id('preset-readonly-check')).toBeVisible();
+    await expect(id('preset-daily-claim')).toBeVisible();
+    await id('preset-daily-claim').click();
+    await id('preset-copy').click();
+    await expect(id('profile-name')).toHaveValue('日常领奖');
+    await expect(id('task-row')).toHaveCount(1);
+
+    // 5. 验证游戏设置页：版本 0.4.0、路径保留及采集/输入方式可选
+    await id('game-settings-tab').click();
+    await expect(id('plugin-version')).toHaveText('v0.4.0');
+    await expect(id('field-gamePath')).toHaveValue(savedPath);
+    await expect(id('field-captureBackend')).toHaveValue('');
+    await expect(id('field-captureBackend')).toContainText('WGC');
+    await expect(id('field-inputBackend')).toHaveValue('');
+    await expect(id('field-inputBackend')).toContainText('后台窗口消息');
+    await id('field-captureBackend').selectOption('print_window');
+    await id('field-inputBackend').selectOption('foreground_send_input');
+    await id('game-settings-save').click();
+    await expect(id('game-settings').getByText('游戏设置已保存')).toBeVisible();
+
+    // 6. 验证归档数据记录了旧 daily-checks 任务表与调度引用
+    const archived = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke('archived_plugin_data', { gameId: 'wuthering-waves' }),
+    );
+    expect(archived.length).toBe(1);
+    expect(archived[0].gameId).toBe('wuthering-waves');
+    expect(archived[0].oldTaskId).toBe('daily-checks');
+    expect(archived[0].profilesJson).toContain('旧鸣潮日常');
+    expect(archived[0].groupRefsJson).toContain('旧鸣潮调度组');
   });
 }

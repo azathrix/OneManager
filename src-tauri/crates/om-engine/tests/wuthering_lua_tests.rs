@@ -1,0 +1,541 @@
+use om_engine::{
+    capture::VirtualCapture,
+    control::ExecutionControl,
+    error::EngineResult,
+    frame::Frame,
+    geometry::NormRect,
+    input::{InputEvent, KeyMap, MouseButton, VirtualInput},
+    lua::{run_package_task, EventSink, LuaRunRequest},
+    package::{ClientMode, FeatureCatalog, LoadedPackage},
+    protocol::{LiveEvent, Progress, StepStatus},
+    storage::PluginStorage,
+    target::WindowTarget,
+    vision::{OcrLine, OcrRecognizer},
+};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{atomic::AtomicBool, Arc, Mutex},
+};
+
+fn wuthering_pack_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("plugins-lua")
+        .join("wuthering-waves")
+}
+
+#[derive(Default)]
+struct RecordingSink {
+    progress: Mutex<Vec<Progress>>,
+    events: Mutex<Vec<LiveEvent>>,
+}
+
+impl EventSink for RecordingSink {
+    fn progress(&self, progress: Progress) {
+        self.progress.lock().unwrap().push(progress);
+    }
+
+    fn event(&self, event: LiveEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+fn ocr_line(text: &str, x: f32, y: f32, w: f32, h: f32) -> OcrLine {
+    OcrLine {
+        text: text.to_string(),
+        rect: NormRect::new(x, y, w, h).unwrap(),
+        confidence: 0.99,
+    }
+}
+
+struct StaticOcr {
+    lines: Vec<OcrLine>,
+}
+
+impl OcrRecognizer for StaticOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        Ok(self.lines.clone())
+    }
+}
+
+/// 根据已录制的输入事件推进鸣潮日常流程的场景状态机。
+struct ReplayFlowOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl ReplayFlowOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize; // 0: world, 1: guide_menu, 2: daily_claimable, 3: reward_popup, 4: daily_claimed, 5: world_done
+        for ev in events.iter() {
+            match (stage, ev) {
+                // 在大世界按下 F2 (0x71) -> 进入索拉指南
+                (0, InputEvent::Key { vk: 0x71, down: false }) => {
+                    stage = 1;
+                }
+                // 在索拉指南点击「活跃度」标签区域 (0.14..0.24, 0.10..0.16) -> 进入活跃度页
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.14..=0.24).contains(x) && (0.10..=0.16).contains(y) => {
+                    stage = 2;
+                }
+                // 在活跃度页点击「全部领取」区域 (0.82..0.96, 0.82..0.92) -> 弹出获得物品弹窗
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.82..=0.96).contains(x) && (0.82..=0.92).contains(y) => {
+                    stage = 3;
+                }
+                // 在奖励弹窗点击空白处或按 ESC (0x1B) -> 回到已领完的活跃度页
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        ..
+                    },
+                )
+                | (3, InputEvent::Key { vk: 0x1B, down: false }) => {
+                    stage = 4;
+                }
+                // 在已领完的活跃度页按 ESC (0x1B) -> 返回大世界
+                (4, InputEvent::Key { vk: 0x1B, down: false }) => {
+                    stage = 5;
+                }
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for ReplayFlowOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 5 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("探索", 0.06, 0.18, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.06, 0.06, 0.10, 0.04),
+                ocr_line("活跃度", 0.15, 0.11, 0.08, 0.04),
+                ocr_line("周期挑战", 0.25, 0.11, 0.08, 0.04),
+            ],
+            2 => vec![
+                ocr_line("活跃度 100", 0.08, 0.10, 0.12, 0.04),
+                ocr_line("每日任务", 0.30, 0.20, 0.10, 0.04),
+                ocr_line("登录游戏", 0.32, 0.28, 0.12, 0.04),
+                ocr_line("已领取", 0.86, 0.28, 0.07, 0.04),
+                ocr_line("全部领取", 0.84, 0.85, 0.10, 0.05),
+                ocr_line("20", 0.36, 0.90, 0.03, 0.03),
+                ocr_line("100", 0.88, 0.90, 0.04, 0.03),
+            ],
+            3 => vec![
+                ocr_line("获得物品", 0.44, 0.22, 0.12, 0.05),
+                ocr_line("点击空白处关闭", 0.42, 0.82, 0.16, 0.04),
+            ],
+            _ => vec![
+                ocr_line("活跃度 100", 0.08, 0.10, 0.12, 0.04),
+                ocr_line("每日任务", 0.30, 0.20, 0.10, 0.04),
+                ocr_line("全部已领取", 0.84, 0.85, 0.11, 0.05),
+                ocr_line("20", 0.36, 0.90, 0.03, 0.03),
+                ocr_line("100", 0.88, 0.90, 0.04, 0.03),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+fn make_request(
+    task_id: &str,
+    config: Value,
+    settings: Value,
+    input: Arc<VirtualInput>,
+    ocr: Arc<dyn OcrRecognizer>,
+    sink: Arc<RecordingSink>,
+    declared_retryable: bool,
+) -> LuaRunRequest {
+    LuaRunRequest {
+        task_id: task_id.to_string(),
+        config,
+        settings,
+        run_id: Some("wuthering-test".into()),
+        last_scope: None,
+        scripts_dir: None,
+        assets_dir: None,
+        data_dir: None,
+        runtime_paths: HashMap::new(),
+        ocr: Some(ocr),
+        model_runtime: None,
+        storage: PluginStorage::in_memory().unwrap(),
+        target: Some(WindowTarget::virtual_client(1920, 1080)),
+        win32_client: None,
+        capture: Box::new(VirtualCapture::new(1920, 1080)),
+        input,
+        keymap: KeyMap::default(),
+        control: ExecutionControl::new(),
+        preview_enabled: Arc::new(AtomicBool::new(false)),
+        sink,
+        declared_retryable,
+    }
+}
+
+fn fast_settings() -> Value {
+    json!({
+        "sampleIntervalMs": 10,
+        "guideKey": "F2",
+        "backKey": "ESC",
+        "stepTimeoutMs": 500
+    })
+}
+
+#[test]
+fn wuthering_manifest_and_schema_valid() {
+    let dir = wuthering_pack_dir();
+    let pkg = LoadedPackage::from_dir(&dir).expect("鸣潮 Lua 插件包应通过清单与入口校验");
+    pkg.manifest
+        .check_current_engine()
+        .expect("minEngineVersion 应兼容当前引擎");
+
+    assert_eq!(pkg.manifest.game_id, "wuthering-waves");
+    assert_eq!(pkg.manifest.name, "鸣潮");
+    assert_eq!(pkg.manifest.version, "0.4.0");
+    assert_eq!(pkg.manifest.task_id, "lua-flow");
+    assert_eq!(pkg.manifest.client.mode, ClientMode::Win32);
+    assert_eq!(pkg.manifest.client.executable, "Client-Win64-Shipping.exe");
+    assert_eq!(
+        pkg.manifest.client.relative_executable.as_deref(),
+        Some(r"Client\Binaries\Win64\Client-Win64-Shipping.exe")
+    );
+    assert_eq!(
+        pkg.manifest.client.launcher_executable.as_deref(),
+        Some("Wuthering Waves.exe")
+    );
+    assert_eq!(
+        pkg.manifest.client.window_class.as_deref(),
+        Some("UnrealWindow")
+    );
+    assert_eq!(
+        pkg.manifest.client.publisher.as_deref(),
+        Some("广州库洛科技有限公司")
+    );
+    assert!(pkg.manifest.client.require_signature);
+
+    // 校验预设与默认参数规范化
+    assert_eq!(pkg.manifest.presets.len(), 2);
+    let check_params = pkg
+        .manifest
+        .validate_task_params("check-window", &json!({}))
+        .unwrap();
+    assert_eq!(check_params, json!({}));
+
+    let claim_params = pkg
+        .manifest
+        .validate_task_params("claim-daily", &json!({}))
+        .unwrap();
+    assert_eq!(
+        claim_params,
+        json!({
+            "claimTasks": true,
+            "claimMilestones": true,
+            "returnToWorld": true
+        })
+    );
+
+    let return_params = pkg
+        .manifest
+        .validate_task_params("return-world", &json!({}))
+        .unwrap();
+    assert_eq!(return_params, json!({ "maxAttempts": 5 }));
+
+    // 校验 assets/features.json
+    let features_path = pkg.resolve_asset("features.json").unwrap();
+    let catalog = FeatureCatalog::load_from_file(&features_path).unwrap();
+    assert_eq!(catalog.reference_width, 1920);
+    assert_eq!(catalog.reference_height, 1080);
+    for box_name in [
+        "full_screen",
+        "guide_tabs",
+        "activity_header",
+        "activity_tasks",
+        "activity_milestones",
+        "reward_popup",
+        "exit_dialog",
+        "world_hud",
+    ] {
+        assert!(
+            catalog.boxes.contains_key(box_name),
+            "features.json 缺少区域 {box_name}"
+        );
+    }
+}
+
+#[test]
+fn wuthering_check_window_is_strictly_readonly() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(StaticOcr {
+        lines: vec![
+            ocr_line("活跃度 100", 0.08, 0.10, 0.12, 0.04),
+            ocr_line("每日任务", 0.30, 0.20, 0.10, 0.04),
+            ocr_line("全部已领取", 0.84, 0.85, 0.11, 0.05),
+        ],
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({ "tasks": ["check-window"] }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "check-window 应成功，实际：{}", res.message);
+
+    // 严禁产生任何键鼠输入
+    assert!(
+        input_log.lock().unwrap().is_empty(),
+        "check-window 不得发送任何输入，实际录得：{:?}",
+        input_log.lock().unwrap()
+    );
+
+    // 校验实时监视变量
+    let events = sink.events.lock().unwrap();
+    let mut vars = HashMap::new();
+    for ev in events.iter() {
+        if let LiveEvent::Var { key, value, .. } = ev {
+            vars.insert(key.clone(), value.clone());
+        }
+    }
+    assert_eq!(vars.get("scene"), Some(&json!("daily_activity")));
+    assert_eq!(vars.get("activity"), Some(&json!(100)));
+}
+
+#[test]
+fn wuthering_claim_daily_skips_when_already_claimed() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(StaticOcr {
+        lines: vec![
+            ocr_line("活跃度 100", 0.08, 0.10, 0.12, 0.04),
+            ocr_line("每日任务", 0.30, 0.20, 0.10, 0.04),
+            ocr_line("已领取", 0.86, 0.28, 0.07, 0.04),
+            ocr_line("全部已领取", 0.84, 0.85, 0.11, 0.05),
+        ],
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-claim",
+                "taskId": "claim-daily",
+                "enabled": true,
+                "params": {
+                    "claimTasks": true,
+                    "claimMilestones": true,
+                    "returnToWorld": true
+                }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "已领状态应正常跳过，实际：{}", res.message);
+    assert!(
+        input_log.lock().unwrap().is_empty(),
+        "无可领项时不应点击领奖，实际录得：{:?}",
+        input_log.lock().unwrap()
+    );
+
+    let progress = sink.progress.lock().unwrap();
+    assert!(
+        progress.iter().any(|p| matches!(
+            p,
+            Progress::Step {
+                id,
+                status: StepStatus::Skipped,
+                ..
+            } if id == "row-claim"
+        )),
+        "步骤应上报 Skipped，实际：{progress:?}"
+    );
+}
+
+#[test]
+fn wuthering_claim_daily_navigates_claims_and_returns_world() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(ReplayFlowOcr {
+        input_log: Arc::clone(&input_log),
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-daily",
+                "taskId": "claim-daily",
+                "enabled": true,
+                "params": {
+                    "claimTasks": true,
+                    "claimMilestones": true,
+                    "returnToWorld": true
+                }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "完整日常领奖流程应成功，实际：{}", res.message);
+
+    // 校验最终步骤为 Success
+    let progress = sink.progress.lock().unwrap();
+    assert!(
+        progress.iter().any(|p| matches!(
+            p,
+            Progress::Step {
+                id,
+                status: StepStatus::Success,
+                ..
+            } if id == "row-daily"
+        )),
+        "应记录 Success 步骤，实际：{progress:?}"
+    );
+
+    // 校验输入序列：按 F2 -> 点击「活跃度」 -> 点击「全部领取」 -> 关闭奖励弹窗 -> 按 ESC 返回大世界
+    let events = input_log.lock().unwrap();
+    let pressed_f2 = events
+        .iter()
+        .position(|e| matches!(e, InputEvent::Key { vk: 0x71, down: false }));
+    let clicked_tab = events.iter().position(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                x,
+                y
+            } if (0.14..=0.24).contains(x) && (0.10..=0.16).contains(y)
+        )
+    });
+    let clicked_claim = events.iter().position(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                x,
+                y
+            } if (0.82..=0.96).contains(x) && (0.82..=0.92).contains(y)
+        )
+    });
+    let pressed_esc = events
+        .iter()
+        .rposition(|e| matches!(e, InputEvent::Key { vk: 0x1B, down: false }));
+
+    assert!(pressed_f2.is_some(), "缺少按 F2 事件：{events:?}");
+    assert!(clicked_tab.is_some(), "缺少点击活跃度标签事件：{events:?}");
+    assert!(clicked_claim.is_some(), "缺少点击全部领取事件：{events:?}");
+    assert!(pressed_esc.is_some(), "缺少按 ESC 返回大世界事件：{events:?}");
+    assert!(pressed_f2.unwrap() < clicked_tab.unwrap());
+    assert!(clicked_tab.unwrap() < clicked_claim.unwrap());
+    assert!(clicked_claim.unwrap() < pressed_esc.unwrap());
+}
+
+#[test]
+fn wuthering_claim_daily_marks_unknown_when_receipt_missing() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let sink = Arc::new(RecordingSink::default());
+    // 点击领取后画面始终保持不变，无弹窗也无状态变化。
+    let ocr = Arc::new(StaticOcr {
+        lines: vec![
+            ocr_line("活跃度 100", 0.08, 0.10, 0.12, 0.04),
+            ocr_line("每日任务", 0.30, 0.20, 0.10, 0.04),
+            ocr_line("领取", 0.86, 0.36, 0.06, 0.04),
+            ocr_line("20", 0.36, 0.90, 0.03, 0.03),
+            ocr_line("100", 0.88, 0.90, 0.04, 0.03),
+        ],
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-no-receipt",
+                "taskId": "claim-daily",
+                "enabled": true,
+                "params": {
+                    "claimTasks": true,
+                    "claimMilestones": true,
+                    "returnToWorld": false
+                }
+            }]
+        }),
+        json!({
+            "sampleIntervalMs": 15,
+            "guideKey": "F2",
+            "backKey": "ESC",
+            "stepTimeoutMs": 150
+        }),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        true, // 即使声明可重试，mark_unknown 也必须强制 retryable == false
+    );
+
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(!res.success, "缺少回执时任务应失败中止");
+    assert!(!res.retryable, "结果不明时必须强制 retryable == false");
+    assert!(
+        res.message.contains("未能核实领奖回执"),
+        "应返回明确的未知回执原因，实际：{}",
+        res.message
+    );
+
+    let progress = sink.progress.lock().unwrap();
+    assert!(
+        progress.iter().any(|p| matches!(
+            p,
+            Progress::Step {
+                id,
+                status: StepStatus::Unknown,
+                ..
+            } if id == "row-no-receipt"
+        )),
+        "步骤状态必须包含 Unknown，实际：{progress:?}"
+    );
+}

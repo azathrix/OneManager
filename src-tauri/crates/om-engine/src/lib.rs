@@ -2,6 +2,7 @@
 //! 本 crate 不依赖 Tauri、WebView2 或调度器，也不包含任何游戏特例。
 
 pub mod capture;
+pub mod client;
 pub mod control;
 pub mod error;
 pub mod frame;

@@ -1,5 +1,9 @@
 use om_engine::{
     capture::{CaptureBackend, PrintWindowCapture, VirtualCapture, VirtualFrames},
+    client::{
+        check_aspect_ratio, discover_client_path, find_client_window,
+        find_client_window_with_options, ClientManifest,
+    },
     control::ExecutionControl,
     error::{EngineResult, ErrorKind},
     frame::Frame,
@@ -7,13 +11,14 @@ use om_engine::{
     input::{InputBackend, InputEvent, KeyMap, MouseButton, VirtualInput, WindowMessageInput},
     lua::{run_inline_script, EventSink, LuaRunRequest},
     package::{
-        read_manifest_from_ompkg, FeatureCatalog, FeatureSpec, LoadedPackage, PackManifest,
+        read_manifest_from_ompkg, AspectRatioSpec, ClientMode, DiscoverSpec, FeatureCatalog,
+        FeatureSpec, LaunchSpec, LoadedPackage, PackManifest, ReadySpec,
     },
     protocol::{
         encode_frame, read_frame, Action, Input, LiveEvent, LuaContext, MigrateTarget, Output,
         OverlayBox, Progress, Reply, StepStatus, PROTOCOL_VERSION,
     },
-    runner::serve_io,
+    runner::{serve_io, serve_io_with_options, RunnerOptions},
     storage::PluginStorage,
     target::WindowTarget,
     vision::{
@@ -77,7 +82,8 @@ fn make_inline_req(
         ocr: None,
         model_runtime: None,
         storage: PluginStorage::in_memory().unwrap(),
-        target: WindowTarget::virtual_client(1280, 720),
+        target: Some(WindowTarget::virtual_client(1280, 720)),
+        win32_client: None,
         capture,
         input,
         keymap: KeyMap::default(),
@@ -1670,4 +1676,380 @@ fn lua_vision_ocr_and_yolo_detect_integration() {
         let lines = recognize_text(&blank, None, &OcrOptions::default(), &HashMap::new()).unwrap();
         assert!(lines.is_empty());
     }
+}
+
+#[test]
+fn discover_client_path_uses_fixed_dirs_and_relative_executable() {
+    let tmp = TempDir::new().unwrap();
+    let missing_dir = tmp.path().join("NotInstalled");
+    let install_dir = tmp.path().join("SampleClient");
+    let exe_path = install_dir
+        .join("Bin")
+        .join("Win64")
+        .join("SampleApp-Shipping.exe");
+    fs::create_dir_all(exe_path.parent().unwrap()).unwrap();
+    fs::write(&exe_path, b"dummy").unwrap();
+
+    let client = ClientManifest {
+        mode: ClientMode::Win32,
+        executable: "SampleApp-Shipping.exe".into(),
+        relative_executable: Some(r"Bin\Win64\SampleApp-Shipping.exe".into()),
+        launcher_executable: None,
+        window_class: None,
+        title_pattern: None,
+        publisher: None,
+        require_signature: false,
+        aspect_ratio: None,
+        discover: DiscoverSpec {
+            fixed_dirs: vec![
+                missing_dir.to_string_lossy().into_owned(),
+                install_dir.to_string_lossy().into_owned(),
+            ],
+            registry_app_paths: Vec::new(),
+            uninstall_names: Vec::new(),
+        },
+        launch: LaunchSpec::default(),
+        ready: ReadySpec::default(),
+    };
+
+    let found = discover_client_path(&client).expect("should discover executable in fixed_dirs");
+    assert_eq!(found, exe_path);
+
+    let mut virtual_client = client.clone();
+    virtual_client.mode = ClientMode::Virtual;
+    assert_eq!(discover_client_path(&virtual_client), None);
+}
+
+#[test]
+fn aspect_ratio_validation_accepts_16_by_9_and_rejects_mismatch() {
+    let ratio_strict = AspectRatioSpec {
+        width: 16,
+        height: 9,
+        tolerance_px: 0,
+    };
+    assert!(check_aspect_ratio(1920, 1080, &ratio_strict).is_ok());
+    assert!(check_aspect_ratio(1600, 900, &ratio_strict).is_ok());
+
+    let err = check_aspect_ratio(1280, 1024, &ratio_strict).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::WindowLost);
+    assert!(
+        err.message.contains("1280×1024"),
+        "error should include actual resolution: {}",
+        err.message
+    );
+
+    let ratio_tolerant = AspectRatioSpec {
+        width: 16,
+        height: 9,
+        tolerance_px: 2,
+    };
+    assert!(check_aspect_ratio(1366, 768, &ratio_tolerant).is_ok());
+    assert!(check_aspect_ratio(1280, 1024, &ratio_tolerant).is_err());
+}
+
+#[test]
+fn win32_client_window_discovery_diagnose_and_run_lifecycle() {
+    use windows::{
+        core::PCWSTR,
+        Win32::{
+            Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
+            Graphics::Gdi::{
+                BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, UpdateWindow, HDC,
+                PAINTSTRUCT,
+            },
+            System::LibraryLoader::GetModuleHandleW,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
+                GetMessageW, PostQuitMessage, RegisterClassW, ShowWindow, TranslateMessage,
+                SW_SHOWNOACTIVATE, WM_CLOSE, WM_PAINT, WNDCLASSW, WS_DISABLED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_POPUP,
+            },
+        },
+    };
+
+    const WM_PRINT: u32 = 0x0317;
+    const WM_PRINTCLIENT: u32 = 0x0318;
+
+    static GOT_CLOSE: AtomicBool = AtomicBool::new(false);
+    GOT_CLOSE.store(false, Ordering::Release);
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let mut rect = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rect);
+                let brush = CreateSolidBrush(COLORREF(0x00C87828));
+                FillRect(hdc, &rect, brush);
+                let _ = DeleteObject(brush.into());
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            WM_PRINT | WM_PRINTCLIENT => {
+                let hdc = HDC(wparam.0 as *mut _);
+                let mut rect = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rect);
+                let brush = CreateSolidBrush(COLORREF(0x00C87828));
+                FillRect(hdc, &rect, brush);
+                let _ = DeleteObject(brush.into());
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                GOT_CLOSE.store(true, Ordering::Release);
+                let _ = DestroyWindow(hwnd);
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    let unique_title = format!("OmEngineWin32LifecycleTest-{}", std::process::id());
+    let title_for_thread = unique_title.clone();
+    let (tx, rx) = mpsc::channel::<isize>();
+
+    let ui_thread = thread::spawn(move || unsafe {
+        let hinstance = GetModuleHandleW(None).unwrap();
+        let class_name: Vec<u16> = "OmEngineWin32ClientTestWnd\0".encode_utf16().collect();
+        let title_wide: Vec<u16> = title_for_thread
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+        // 离屏（-32000, -32000）、无任务栏、不可聚焦的 16:9（320×180）窗口，绝不打扰用户桌面。
+        let hwnd = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title_wide.as_ptr()),
+            WS_POPUP | WS_DISABLED,
+            -32000,
+            -32000,
+            320,
+            180,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .unwrap();
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = UpdateWindow(hwnd);
+        tx.send(hwnd.0 as isize).unwrap();
+
+        let mut msg = windows::Win32::UI::WindowsAndMessaging::MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+
+    let hwnd_raw = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let current_exe = std::env::current_exe().unwrap();
+    let exe_name = current_exe
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let client = ClientManifest {
+        mode: ClientMode::Win32,
+        executable: exe_name.clone(),
+        relative_executable: None,
+        launcher_executable: None,
+        window_class: Some("OmEngineWin32ClientTestWnd".into()),
+        title_pattern: Some(format!("^{}$", regex::escape(&unique_title))),
+        publisher: None,
+        require_signature: false,
+        aspect_ratio: Some(AspectRatioSpec {
+            width: 16,
+            height: 9,
+            tolerance_px: 0,
+        }),
+        discover: DiscoverSpec::default(),
+        launch: LaunchSpec::default(),
+        ready: ReadySpec {
+            require_visible: false,
+            allow_shell_cloaked: true,
+            require_frame_update: false,
+        },
+    };
+
+    // 1. 生产路径默认排除当前进程自身窗口
+    assert!(find_client_window(&client, None).is_err());
+
+    // 2. 测试路径开启 allow_self_pid 能精准找到自建测试窗口
+    let found = find_client_window_with_options(&client, Some(&current_exe), true).unwrap();
+    assert_eq!(found.hwnd().unwrap().0 as isize, hwnd_raw);
+    assert_eq!(found.pid(), Some(std::process::id()));
+    assert_eq!((found.width(), found.height()), (320, 180));
+    assert_eq!(found.title(), unique_title);
+
+    // 3. 通过 runner 跑通 Diagnose + Run（ensure_ready + PrintWindow capture + request_close）
+    let tmp = TempDir::new().unwrap();
+    fs::create_dir_all(tmp.path().join("scripts")).unwrap();
+    let manifest_json = json!({
+        "schemaVersion": 1,
+        "gameId": "win32-headless-test",
+        "name": "Win32无头测试包",
+        "version": "0.4.0",
+        "minEngineVersion": "0.4.0",
+        "configVersion": 1,
+        "entry": "scripts/main.lua",
+        "taskId": "win32-flow",
+        "capabilities": {
+            "capture": ["print_window"],
+            "recommendedCapture": "print_window",
+            "input": ["window_message"],
+            "recommendedInput": "window_message",
+            "launchOnDemand": false,
+            "resident": false
+        },
+        "client": {
+            "mode": "win32",
+            "executable": exe_name,
+            "windowClass": "OmEngineWin32ClientTestWnd",
+            "titlePattern": format!("^{}$", regex::escape(&unique_title)),
+            "requireSignature": false,
+            "aspectRatio": { "width": 16, "height": 9, "tolerancePx": 0 },
+            "ready": { "requireVisible": false, "allowShellCloaked": true }
+        },
+        "tasks": [
+            {
+                "id": "probe-and-close",
+                "name": "探测并关闭",
+                "retryable": false,
+                "needsGame": true,
+                "defaults": {}
+            }
+        ]
+    });
+    fs::write(
+        tmp.path().join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest_json).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("scripts/main.lua"),
+        r#"
+local M = { tasks = {} }
+M.tasks["probe-and-close"] = function(_cfg)
+    local info = om.window.ensure_ready()
+    assert(info.width == 320 and info.height == 180, "unexpected size")
+    assert(info.capture_backend == "print_window", "unexpected capture_backend")
+    assert(info.input_backend == "window_message", "unexpected input_backend")
+    assert(info.can_input == true, "expected can_input == true")
+    local frame <close> = om.window.capture()
+    assert(frame.width == 320 and frame.height == 180, "unexpected frame size")
+    local closed = om.window.request_close()
+    assert(closed == true, "expected request_close == true")
+    return { success = true, message = "win32 ok" }
+end
+return M
+"#,
+    )
+    .unwrap();
+
+    let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>();
+    let (out_tx, out_rx) = mpsc::channel::<Output>();
+    let server = thread::spawn(move || {
+        serve_io_with_options(
+            BufReader::new(ChannelReader {
+                rx: in_rx,
+                buf: Vec::new(),
+                pos: 0,
+            }),
+            ChannelWriter {
+                tx: out_tx,
+                pending: Vec::new(),
+            },
+            RunnerOptions {
+                allow_self_pid: true,
+            },
+        )
+    });
+
+    let ctx = LuaContext {
+        pack_dir: tmp.path().to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+
+    // 先发 Diagnose，收到 Complete 后再发 Run（Run 会关闭测试窗口）。
+    in_tx
+        .send(
+            encode_frame(&Input::Request {
+                id: 1,
+                protocol: PROTOCOL_VERSION,
+                game_id: "win32-headless-test".into(),
+                context: ctx.clone(),
+                action: Action::Diagnose {
+                    path: current_exe.to_string_lossy().into_owned(),
+                },
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+    let diag_msg = out_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    match diag_msg {
+        Output::Complete {
+            id: 1,
+            result: Ok(Reply::Diagnosis(diag)),
+        } => {
+            assert!(diag.capture.is_ok(), "capture diagnose failed: {:?}", diag.capture);
+            assert!(
+                diag.input_access.is_ok(),
+                "input diagnose failed: {:?}",
+                diag.input_access
+            );
+        }
+        other => panic!("unexpected diagnose output: {other:?}"),
+    }
+
+    in_tx
+        .send(
+            encode_frame(&Input::Request {
+                id: 2,
+                protocol: PROTOCOL_VERSION,
+                game_id: "win32-headless-test".into(),
+                context: ctx,
+                action: Action::Run {
+                    task_id: "probe-and-close".into(),
+                    config: json!({}),
+                    launch_on_demand: false,
+                    preview_enabled: false,
+                },
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+    let run_msg = out_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    match run_msg {
+        Output::Complete {
+            id: 2,
+            result: Ok(Reply::Task(res)),
+        } => {
+            assert!(res.success, "win32 run failed: {}", res.message);
+            assert_eq!(res.message, "win32 ok");
+        }
+        other => panic!("unexpected run output: {other:?}"),
+    }
+
+    drop(in_tx);
+    assert_eq!(server.join().unwrap(), 0);
+
+    ui_thread.join().unwrap();
+    assert!(GOT_CLOSE.load(Ordering::Acquire), "expected WM_CLOSE to close test window");
 }

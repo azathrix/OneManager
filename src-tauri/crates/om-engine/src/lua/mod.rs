@@ -11,7 +11,7 @@ use crate::{
     control::ExecutionControl,
     error::{EngineError, EngineResult, ErrorKind},
     input::{InputBackend, KeyMap},
-    package::LoadedPackage,
+    package::{ClientSpec, LoadedPackage},
     protocol::{MigrateTarget, TaskResult},
     storage::PluginStorage,
     target::WindowTarget,
@@ -34,6 +34,16 @@ use std::{
     },
 };
 
+/// Win32 客户端绑定配置，供 `om.window.ensure_ready()` 在运行期解析或按需启动窗口。
+#[derive(Clone, Debug)]
+pub struct Win32ClientConfig {
+    pub client: ClientSpec,
+    pub configured_path: Option<PathBuf>,
+    pub launch_on_demand: bool,
+    pub pack_root: Option<PathBuf>,
+    pub allow_self_pid: bool,
+}
+
 /// 执行单个 Lua 任务或内联脚本所需的运行时依赖集合。
 pub struct LuaRunRequest {
     pub task_id: String,
@@ -48,7 +58,8 @@ pub struct LuaRunRequest {
     pub ocr: Option<Arc<dyn OcrRecognizer>>,
     pub model_runtime: Option<Arc<dyn ModelRuntime>>,
     pub storage: PluginStorage,
-    pub target: WindowTarget,
+    pub target: Option<WindowTarget>,
+    pub win32_client: Option<Win32ClientConfig>,
     pub capture: Box<dyn CaptureBackend>,
     pub input: Arc<dyn InputBackend>,
     pub keymap: KeyMap,
@@ -191,6 +202,7 @@ fn setup_vm(req: LuaRunRequest) -> EngineResult<(Lua, Arc<RuntimeState>)> {
         sink: req.sink,
         storage: req.storage,
         target: Mutex::new(req.target),
+        win32_client: req.win32_client,
         capture: Mutex::new(req.capture),
         input: req.input,
         keymap: Mutex::new(req.keymap),

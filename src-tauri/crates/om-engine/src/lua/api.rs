@@ -1,14 +1,22 @@
 //! `om.*` Lua API 绑定：task / window / input / asset / storage / event / vision。
 
-use super::sandbox::{extract_engine_error, to_lua_err, value_error_kind};
+use super::{
+    run_resolve_launch_args,
+    sandbox::{extract_engine_error, to_lua_err, value_error_kind},
+    Win32ClientConfig,
+};
 use crate::{
     capture::CaptureBackend,
+    client::{
+        find_client_window_with_options, launch_client_if_needed_with_options,
+        request_close_window,
+    },
     control::{ExecutionControl, POLL_INTERVAL},
     error::{EngineError, EngineResult, ErrorKind},
     frame::{now_ms, ColorRange, Frame},
     geometry::{NormPoint, NormRect},
     input::{Held, HeldInputGuard, InputBackend, KeyMap, MouseButton},
-    package::{validate_safe_rel_path, FeatureCatalog},
+    package::{validate_safe_rel_path, FeatureCatalog, LoadedPackage},
     protocol::{LiveEvent, OverlayBox, Progress, StepStatus},
     storage::PluginStorage,
     target::WindowTarget,
@@ -65,7 +73,8 @@ pub(crate) struct RuntimeState {
     pub preview_enabled: Arc<AtomicBool>,
     pub sink: Arc<dyn EventSink>,
     pub storage: PluginStorage,
-    pub target: Mutex<WindowTarget>,
+    pub target: Mutex<Option<WindowTarget>>,
+    pub win32_client: Option<Win32ClientConfig>,
     pub capture: Mutex<Box<dyn CaptureBackend>>,
     pub input: Arc<dyn InputBackend>,
     pub keymap: Mutex<KeyMap>,
@@ -80,6 +89,86 @@ pub(crate) struct RuntimeState {
 }
 
 impl RuntimeState {
+    pub fn require_target(&self) -> EngineResult<WindowTarget> {
+        self.target
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                EngineError::window_lost("目标窗口未就绪，请先调用 om.window.ensure_ready()")
+            })
+    }
+
+    pub fn resolve_or_bind_target(&self) -> EngineResult<WindowTarget> {
+        if let Some(existing) = self
+            .target
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            if existing.check().is_ok() {
+                return Ok(existing);
+            }
+            if self.win32_client.is_none() {
+                existing.check()?;
+            }
+        }
+
+        let Some(cfg) = &self.win32_client else {
+            return Err(EngineError::window_lost("目标窗口未就绪"));
+        };
+
+        let target = if cfg.launch_on_demand {
+            match find_client_window_with_options(
+                &cfg.client,
+                cfg.configured_path.as_deref(),
+                cfg.allow_self_pid,
+            ) {
+                Ok(found) => found,
+                Err(err)
+                    if err.kind == ErrorKind::WindowLost
+                        && err.message == "未检测到已打开的目标窗口" =>
+                {
+                    let configured = cfg.configured_path.as_deref().ok_or_else(|| {
+                        EngineError::validation("未配置客户端路径，无法按需启动")
+                    })?;
+                    let extra_args = if cfg.client.launch.allow_lua_args_hook {
+                        if let Some(pack_root) = cfg.pack_root.as_deref() {
+                            let pkg = LoadedPackage::from_dir(pack_root)?;
+                            let install_dir = configured
+                                .parent()
+                                .unwrap_or(configured)
+                                .to_string_lossy()
+                                .into_owned();
+                            run_resolve_launch_args(&pkg, &install_dir, self.control.clone())?
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    launch_client_if_needed_with_options(
+                        &cfg.client,
+                        configured,
+                        &extra_args,
+                        &self.control,
+                        cfg.allow_self_pid,
+                    )?
+                }
+                Err(err) => return Err(err),
+            }
+        } else {
+            find_client_window_with_options(
+                &cfg.client,
+                cfg.configured_path.as_deref(),
+                cfg.allow_self_pid,
+            )?
+        };
+
+        *self.target.lock().unwrap_or_else(|e| e.into_inner()) = Some(target.clone());
+        Ok(target)
+    }
+
     pub fn load_feature_catalog(&self) -> EngineResult<FeatureCatalog> {
         let mut guard = self
             .feature_catalog
@@ -577,12 +666,12 @@ fn build_window_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         .create_table()
         .map_err(|e| EngineError::failed(format!("创建 om.window 失败：{e}")))?;
 
-    // ensure_ready() -> { width, height, capture_backend, input_backend }
+    // ensure_ready() -> { width, height, capture_backend, input_backend, can_input }
     {
         let st = Arc::clone(&state);
         set_fn(lua, &tbl, "ensure_ready", move |lua, ()| {
             st.control.check().map_err(to_lua_err)?;
-            let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let target = st.resolve_or_bind_target().map_err(to_lua_err)?;
             target.check().map_err(to_lua_err)?;
             let (width, height) = target.client_size().map_err(to_lua_err)?;
             let capture_id = {
@@ -590,12 +679,14 @@ fn build_window_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
                 cap.open(&target).map_err(to_lua_err)?;
                 cap.id()
             };
-            st.input.preflight(&target).map_err(to_lua_err)?;
+            // 只读任务不应因无法后台输入而阻塞 ensure_ready；真实输入前在 om.input.* 中执行 preflight。
+            let can_input = st.input.preflight(&target).is_ok();
             let out = lua.create_table()?;
             out.set("width", width)?;
             out.set("height", height)?;
             out.set("capture_backend", capture_id)?;
             out.set("input_backend", st.input.id())?;
+            out.set("can_input", can_input)?;
             Ok(out)
         })?;
     }
@@ -605,7 +696,7 @@ fn build_window_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         let st = Arc::clone(&state);
         set_fn(lua, &tbl, "client_size", move |lua, ()| {
             st.control.check().map_err(to_lua_err)?;
-            let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let target = st.require_target().map_err(to_lua_err)?;
             let (width, height) = target.client_size().map_err(to_lua_err)?;
             let out = lua.create_table()?;
             out.set("width", width)?;
@@ -619,7 +710,7 @@ fn build_window_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         let st = Arc::clone(&state);
         set_fn(lua, &tbl, "is_foreground", move |_, ()| {
             st.control.check().map_err(to_lua_err)?;
-            let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let target = st.require_target().map_err(to_lua_err)?;
             Ok(target.is_foreground())
         })?;
     }
@@ -629,7 +720,7 @@ fn build_window_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         let st = Arc::clone(&state);
         set_fn(lua, &tbl, "capture", move |_, ()| {
             st.control.check().map_err(to_lua_err)?;
-            let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let target = st.require_target().map_err(to_lua_err)?;
             let frame = {
                 let mut cap = st.capture.lock().unwrap_or_else(|e| e.into_inner());
                 cap.capture(&target).map_err(to_lua_err)?
@@ -639,24 +730,13 @@ fn build_window_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         })?;
     }
 
-    // request_close()
+    // request_close() -> bool
     {
         let st = Arc::clone(&state);
         set_fn(lua, &tbl, "request_close", move |_, ()| {
             st.control.check().map_err(to_lua_err)?;
-            let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            if let Some(hwnd) = target.hwnd() {
-                target.check().map_err(to_lua_err)?;
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                        Some(hwnd),
-                        windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
-                        windows::Win32::Foundation::WPARAM(0),
-                        windows::Win32::Foundation::LPARAM(0),
-                    );
-                }
-            }
-            Ok(())
+            let target = st.require_target().map_err(to_lua_err)?;
+            request_close_window(&target).map_err(to_lua_err)
         })?;
     }
 
@@ -687,7 +767,7 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
         let st = Arc::clone(&state);
         set_fn(lua, &tbl, "lock_target", move |_, ()| {
             st.control.check().map_err(to_lua_err)?;
-            let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let target = st.require_target().map_err(to_lua_err)?;
             target.check().map_err(to_lua_err)?;
             st.input.preflight(&target).map_err(to_lua_err)
         })?;
@@ -703,7 +783,8 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
             move |_, (x, y, opts): (f64, f64, Option<Table>)| {
                 st.control.check().map_err(to_lua_err)?;
                 let pt = parse_point(x, y, opts.as_ref()).map_err(to_lua_err)?;
-                let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let target = st.require_target().map_err(to_lua_err)?;
+                st.input.preflight(&target).map_err(to_lua_err)?;
                 st.input.mouse_move(&target, pt).map_err(to_lua_err)
             },
         )?;
@@ -724,7 +805,8 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
                     .as_ref()
                     .and_then(|t| t.get::<Option<u64>>("hold_ms").ok().flatten())
                     .unwrap_or(20);
-                let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let target = st.require_target().map_err(to_lua_err)?;
+                st.input.preflight(&target).map_err(to_lua_err)?;
                 let guard = HeldInputGuard::press(
                     st.input.as_ref(),
                     &target,
@@ -766,7 +848,8 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
                     .as_ref()
                     .and_then(|t| t.get::<Option<u64>>("hold_ms").ok().flatten())
                     .unwrap_or(20);
-                let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let target = st.require_target().map_err(to_lua_err)?;
+                st.input.preflight(&target).map_err(to_lua_err)?;
                 let guard = HeldInputGuard::press(
                     st.input.as_ref(),
                     &target,
@@ -793,7 +876,8 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
             move |_, (x, y, detents, opts): (f64, f64, i16, Option<Table>)| {
                 st.control.check().map_err(to_lua_err)?;
                 let pt = parse_point(x, y, opts.as_ref()).map_err(to_lua_err)?;
-                let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let target = st.require_target().map_err(to_lua_err)?;
+                st.input.preflight(&target).map_err(to_lua_err)?;
                 st.input
                     .mouse_wheel(&target, pt, detents)
                     .map_err(to_lua_err)
@@ -816,7 +900,8 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
                     .unwrap_or_else(|e| e.into_inner())
                     .resolve(&key)
                     .map_err(to_lua_err)?;
-                let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let target = st.require_target().map_err(to_lua_err)?;
+                st.input.preflight(&target).map_err(to_lua_err)?;
                 let guard = HeldInputGuard::press(st.input.as_ref(), &target, Held::Key(vk))
                     .map_err(to_lua_err)?;
                 let hold = hold_ms.unwrap_or(20);
@@ -848,7 +933,8 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
                     .unwrap_or_else(|e| e.into_inner())
                     .resolve(&key)
                     .map_err(to_lua_err)?;
-                let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let target = st.require_target().map_err(to_lua_err)?;
+                st.input.preflight(&target).map_err(to_lua_err)?;
                 let guard = HeldInputGuard::press(st.input.as_ref(), &target, Held::Key(vk))
                     .map_err(to_lua_err)?;
                 hold_loop(&st.control, Duration::from_millis(ms.round() as u64), inspect)?;
@@ -886,7 +972,8 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
             };
             let pt = parse_point(x, y, opts.as_ref()).map_err(to_lua_err)?;
             let button = parse_button(opts.as_ref()).map_err(to_lua_err)?;
-            let target = st.target.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let target = st.require_target().map_err(to_lua_err)?;
+            st.input.preflight(&target).map_err(to_lua_err)?;
             let guard = HeldInputGuard::press(
                 st.input.as_ref(),
                 &target,

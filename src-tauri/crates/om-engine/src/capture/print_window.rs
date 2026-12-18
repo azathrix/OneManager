@@ -81,8 +81,8 @@ fn read(hwnd: HWND, width: u32, height: u32, id: u64) -> EngineResult<Frame> {
     }
     gdi.previous = unsafe { SelectObject(gdi.memory, gdi.bitmap.into()) };
     let full = PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT);
-    let printed = unsafe { PrintWindow(hwnd, gdi.memory, full) }.as_bool()
-        || unsafe { PrintWindow(hwnd, gdi.memory, PW_CLIENTONLY) }.as_bool();
+    let used_full = unsafe { PrintWindow(hwnd, gdi.memory, full) }.as_bool();
+    let printed = used_full || unsafe { PrintWindow(hwnd, gdi.memory, PW_CLIENTONLY) }.as_bool();
     if !printed {
         return Err(EngineError::failed("PrintWindow 未能绘制目标窗口"));
     }
@@ -100,25 +100,35 @@ fn read(hwnd: HWND, width: u32, height: u32, id: u64) -> EngineResult<Frame> {
         ..Default::default()
     };
     let mut bgra = vec![0u8; width as usize * height as usize * 4];
-    let lines = unsafe {
-        GetDIBits(
-            gdi.memory,
-            gdi.bitmap,
-            0,
-            height,
-            Some(bgra.as_mut_ptr().cast()),
-            &mut info,
-            DIB_RGB_COLORS,
-        )
+    let read_bits = |buf: &mut [u8], info: &mut BITMAPINFO| -> EngineResult<()> {
+        let lines = unsafe {
+            GetDIBits(
+                gdi.memory,
+                gdi.bitmap,
+                0,
+                height,
+                Some(buf.as_mut_ptr().cast()),
+                info,
+                DIB_RGB_COLORS,
+            )
+        };
+        if lines != height as i32 {
+            return Err(EngineError::failed("无法读取采集位图像素"));
+        }
+        // GDI 不保证 Alpha 通道有效，统一视为不透明。
+        for pixel in buf.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        Ok(())
     };
-    if lines != height as i32 {
-        return Err(EngineError::failed("无法读取采集位图像素"));
+    read_bits(&mut bgra, &mut info)?;
+    let frame = Frame::new(width, height, bgra, id)?;
+    if used_full && mostly_black(&frame) && unsafe { PrintWindow(hwnd, gdi.memory, PW_CLIENTONLY) }.as_bool() {
+        let mut fallback = vec![0u8; width as usize * height as usize * 4];
+        read_bits(&mut fallback, &mut info)?;
+        return Frame::new(width, height, fallback, id);
     }
-    // GDI 不保证 Alpha 通道有效，统一视为不透明。
-    for pixel in bgra.chunks_exact_mut(4) {
-        pixel[3] = 255;
-    }
-    Frame::new(width, height, bgra, id)
+    Ok(frame)
 }
 
 impl CaptureBackend for PrintWindowCapture {

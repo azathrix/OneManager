@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.8",
+  "version": "0.4.9",
   "minEngineVersion": "0.4.0",
   "configVersion": 1,
   "entry": "scripts/main.lua",
-  "taskId": "lua-flow",
+  "taskId": "lua-flow-v2",
   "description": "鸣潮单账号 Lua 自动化插件（0.4.8：精简业务任务表、未知界面自愈、深化培养模式与剩余波片溢出转刷、4 标签页设置与多配队/角色自定义战斗脚本）。",
-  "releaseNotes": "0.4.8 清理 5 个底层伪任务、强化 ensure_main 未知菜单自动 ESC 恢复、深化培养模式分类筛选与溢出转刷，并升级为 4 标签页插件设置、3 套配队与按角色自定义战斗脚本。",
+  "releaseNotes": "0.4.9 升级任务表入口为 lua-flow-v2，使含旧版底层步骤（只读检查、返回大世界等）的任务表在手动更新时自动触发归档清理并平滑升级。",
   "capabilities": {
     "capture": [
       "wgc",

@@ -11,12 +11,12 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.8",
-      "notes": "0.4.8 清理 5 个底层伪任务、强化 ensure_main 未知菜单自动 ESC 恢复、深化培养模式分类筛选与溢出转刷，并升级为 4 标签页插件设置、3 套配队与按角色自定义战斗脚本。",
+      "version": "0.4.9",
+      "notes": "0.4.9 升级任务表入口为 lua-flow-v2，使含旧版底层步骤（只读检查、返回大世界等）的任务表在手动更新时自动触发归档清理并平滑升级。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.0",
-      "taskId": "lua-flow",
-      "sha256": "f409fe8be72cf2efaf997054e5ce2a82d3f5e3e9150256e79086ccd073854ca6",
+      "taskId": "lua-flow-v2",
+      "sha256": "9ff8c285d23cdf4dc0ed8bdf78d6c6712ed1958a42d52e253bbf09db6902765b",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     }

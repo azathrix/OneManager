@@ -221,8 +221,8 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.8");
-    assert_eq!(pkg.manifest.task_id, "lua-flow");
+    assert_eq!(pkg.manifest.version, "0.4.9");
+    assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 13);
     let task_ids: Vec<&str> = pkg.manifest.tasks.iter().map(|t| t.id.as_str()).collect();
@@ -355,7 +355,7 @@ fn wuthering_check_window_is_strictly_readonly() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({ "tasks": ["check-window"] }),
         fast_settings(),
         vinput,
@@ -401,7 +401,7 @@ fn wuthering_claim_daily_skips_when_already_claimed() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-claim",
@@ -453,7 +453,7 @@ fn wuthering_claim_daily_navigates_claims_and_returns_world() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-daily",
@@ -546,7 +546,7 @@ fn wuthering_claim_daily_marks_unknown_when_receipt_missing() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-no-receipt",
@@ -763,7 +763,7 @@ fn wuthering_auto_login_handles_loading_login_privacy_and_monthly_card() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-auto-login",
@@ -906,7 +906,7 @@ fn wuthering_guide_menu_icon_sidebar_and_f2_fallback_work() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-f2-fallback",
@@ -1177,7 +1177,7 @@ fn wuthering_benefits_mail_radio_and_skip_dialog() {
             input_log: Arc::clone(&input_log),
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-mail",
@@ -1214,7 +1214,7 @@ fn wuthering_benefits_mail_radio_and_skip_dialog() {
             input_log: Arc::clone(&input_log),
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-radio",
@@ -1266,7 +1266,7 @@ fn wuthering_benefits_mail_radio_and_skip_dialog() {
             input_log: Arc::clone(&input_log),
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-skip",
@@ -1334,7 +1334,7 @@ fn wuthering_combat_smart_rotation_and_custom_axis() {
             "slot3": "verina"
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-combat-smart",
@@ -1386,7 +1386,7 @@ fn wuthering_combat_smart_rotation_and_custom_axis() {
             trigger_vk: 0x45,
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-combat-custom",
@@ -1579,7 +1579,7 @@ fn wuthering_farm_simulation_and_cultivation_preview() {
             ],
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-cultivation-preview",
@@ -1614,7 +1614,7 @@ fn wuthering_farm_simulation_and_cultivation_preview() {
             input_log: Arc::clone(&input_log),
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-sim-1",
@@ -1670,7 +1670,7 @@ fn wuthering_echo_merge_zero_submit_on_protected_items() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-echo-merge",
@@ -1769,7 +1769,7 @@ fn wuthering_weekly_garden_skips_when_full_score() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-weekly-garden",
@@ -1849,7 +1849,7 @@ fn wuthering_resident_assist_stops_cleanly_on_cancel() {
     });
 
     let mut req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-resident",
@@ -2183,7 +2183,7 @@ fn wuthering_farm_forgery_and_tacet_stamina_and_double_claim() {
             input_log: Arc::clone(&input_log),
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-forgery",
@@ -2250,7 +2250,7 @@ fn wuthering_farm_forgery_and_tacet_stamina_and_double_claim() {
             input_log: Arc::clone(&input_log),
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-tacet",
@@ -2457,7 +2457,7 @@ fn wuthering_cultivation_skips_exhausted_weekly_and_farms_next() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-cultivation-farm",
@@ -2699,7 +2699,7 @@ fn wuthering_farm_nightmare_and_4c_absorb_without_spending_stamina() {
             input_log: Arc::clone(&input_log),
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-nightmare",
@@ -2749,7 +2749,7 @@ fn wuthering_farm_nightmare_and_4c_absorb_without_spending_stamina() {
             input_log: Arc::clone(&input_log),
         });
         let req = make_request(
-            "lua-flow",
+            "lua-flow-v2",
             json!({
                 "taskRows": [{
                     "id": "row-4c",
@@ -2918,7 +2918,7 @@ fn wuthering_weekly_wastes_runs_upper_and_lower_halves() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-weekly-wastes",
@@ -2990,7 +2990,7 @@ fn make_real_screenshot_request(
     frames.push(frame);
 
     LuaRunRequest {
-        task_id: "lua-flow".to_string(),
+        task_id: "lua-flow-v2".to_string(),
         config: json!({ "tasks": ["check-window"] }),
         settings: fast_settings(),
         run_id: Some(format!("wuthering-real-{png_name}")),
@@ -3122,7 +3122,7 @@ fn wuthering_ensure_main_escapes_unknown_menu_to_world() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-escape-unknown",
@@ -3315,7 +3315,7 @@ fn wuthering_cultivation_overflows_to_tacet_when_goals_exhausted() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-cult-overflow",
@@ -3390,7 +3390,7 @@ fn wuthering_combat_uses_team_preset_and_char_script_override() {
     });
 
     let req = make_request(
-        "lua-flow",
+        "lua-flow-v2",
         json!({
             "taskRows": [{
                 "id": "row-combat-preset",

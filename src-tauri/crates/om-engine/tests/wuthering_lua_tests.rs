@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use om_engine::{
-    capture::VirtualCapture,
+    capture::{VirtualCapture, VirtualFrames},
     control::ExecutionControl,
     error::EngineResult,
     frame::Frame,
@@ -11,7 +11,7 @@ use om_engine::{
     protocol::{LiveEvent, Progress, StepStatus},
     storage::PluginStorage,
     target::WindowTarget,
-    vision::{OcrLine, OcrRecognizer},
+    vision::{decode_png_to_frame, OcrLine, OcrRecognizer},
 };
 use serde_json::{json, Value};
 use std::{
@@ -221,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.6");
+    assert_eq!(pkg.manifest.version, "0.4.7");
     assert_eq!(pkg.manifest.task_id, "lua-flow");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 18);
@@ -1901,5 +1901,1152 @@ fn wuthering_resident_assist_stops_cleanly_on_cancel() {
     assert!(
         held_mouse.iter().all(|&c| c == 0),
         "取消后存在未释放鼠标按键：{held_mouse:?}"
+    );
+}
+
+fn collect_watch_vars(sink: &RecordingSink) -> HashMap<String, Value> {
+    let events = sink.events.lock().unwrap();
+    let mut vars = HashMap::new();
+    for ev in events.iter() {
+        if let LiveEvent::Var { key, value, .. } = ev {
+            vars.insert(key.clone(), value.clone());
+        }
+    }
+    vars
+}
+
+/// 凝素领域（40 波片/次，按目标名匹配并核对波片扣减回执后退出）状态机 OCR。
+struct ForgeryReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl ForgeryReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize;
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x71, down: false }) => stage = 1, // F2
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.16..=0.32).contains(x) && (0.36..=0.44).contains(y) => stage = 2,
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.82..=0.96).contains(x) && (0.44..=0.52).contains(y) => stage = 3,
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.76..=0.92).contains(x) && (0.86..=0.95).contains(y) => stage = 4,
+                (4, InputEvent::Key { vk: 0x46, down: false }) => stage = 5, // F 开战
+                (5, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 6,
+                (
+                    6,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.36..=0.52).contains(x) && (0.74..=0.84).contains(y) => stage = 7,
+                (
+                    7,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.28..=0.44).contains(x) && (0.82..=0.92).contains(y) => stage = 8,
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for ForgeryReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 8 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.08, 0.05, 0.10, 0.04),
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("凝素领域", 0.18, 0.38, 0.12, 0.04),
+            ],
+            2 => vec![
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("海蚀嵌合体", 0.40, 0.30, 0.14, 0.04),
+                ocr_line("直接挑战", 0.84, 0.30, 0.10, 0.04),
+                ocr_line("声律花蕾", 0.40, 0.46, 0.14, 0.04),
+                ocr_line("直接挑战", 0.84, 0.46, 0.10, 0.04),
+            ],
+            3 => vec![
+                ocr_line("凝素领域", 0.10, 0.08, 0.12, 0.04),
+                ocr_line("单人挑战", 0.78, 0.88, 0.12, 0.05),
+            ],
+            4 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("160/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
+            ],
+            5 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            6 => vec![
+                ocr_line("160/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
+                ocr_line("单倍领取", 0.38, 0.76, 0.12, 0.05),
+                ocr_line("双倍领取", 0.56, 0.76, 0.12, 0.05),
+            ],
+            _ => vec![
+                ocr_line("120/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("重新挑战", 0.56, 0.84, 0.12, 0.05),
+                ocr_line("退出副本", 0.30, 0.84, 0.12, 0.05),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+/// 无音清剿（60 波片/次，开启 doubleClaim 点击「双倍领取」并在波片不足时停止退出）状态机 OCR。
+struct TacetDoubleClaimReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl TacetDoubleClaimReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize;
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x71, down: false }) => stage = 1, // F2
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.16..=0.32).contains(x) && (0.69..=0.77).contains(y) => stage = 2,
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.82..=0.96).contains(x) && (0.28..=0.36).contains(y) => stage = 3,
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.76..=0.92).contains(x) && (0.86..=0.95).contains(y) => stage = 4,
+                (4, InputEvent::Key { vk: 0x46, down: false }) => stage = 5, // F 开战
+                (5, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 6,
+                (
+                    6,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.54..=0.70).contains(x) && (0.74..=0.84).contains(y) => stage = 7, // 双倍领取
+                (
+                    7,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.28..=0.44).contains(x) && (0.82..=0.92).contains(y) => stage = 8, // 退出副本
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for TacetDoubleClaimReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 8 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.08, 0.05, 0.10, 0.04),
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("无音清剿", 0.18, 0.71, 0.12, 0.04),
+            ],
+            2 => vec![
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("暗雷无音区", 0.40, 0.30, 0.14, 0.04),
+                ocr_line("前往", 0.84, 0.30, 0.08, 0.04),
+            ],
+            3 => vec![
+                ocr_line("地图", 0.08, 0.06, 0.08, 0.04),
+                ocr_line("快速旅行", 0.78, 0.88, 0.12, 0.05),
+            ],
+            4 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
+            ],
+            5 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            6 => vec![
+                ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
+                ocr_line("单倍领取", 0.38, 0.76, 0.12, 0.05),
+                ocr_line("双倍领取", 0.56, 0.76, 0.12, 0.05),
+            ],
+            _ => vec![
+                ocr_line("60/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("重新挑战", 0.56, 0.84, 0.12, 0.05),
+                ocr_line("退出副本", 0.30, 0.84, 0.12, 0.05),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+#[test]
+fn wuthering_farm_forgery_and_tacet_stamina_and_double_claim() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+
+    // 1. 凝素领域：40 波片/次，按目标名匹配第 2 行并核对波片从 160 扣至 120 后退出
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        let ocr = Arc::new(ForgeryReplayOcr {
+            input_log: Arc::clone(&input_log),
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-forgery",
+                    "taskId": "farm-forgery",
+                    "enabled": true,
+                    "params": {
+                        "targetName": "声律花蕾",
+                        "maxRuns": 2,
+                        "staminaLimit": 40,
+                        "reserveStamina": 0,
+                        "doubleClaim": false,
+                        "returnToWorld": true
+                    }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "凝素领域应成功完成并退出，实际：{}", res.message);
+        assert!(res.message.contains("凝素领域(声律花蕾)"), "实际：{}", res.message);
+
+        let vars = collect_watch_vars(&sink);
+        assert_eq!(vars.get("farm_runs"), Some(&json!(1)));
+        assert_eq!(vars.get("stamina_used"), Some(&json!(40)));
+        assert_eq!(vars.get("stamina_current"), Some(&json!(120)));
+
+        let events = input_log.lock().unwrap();
+        let clicked_row1 = events.iter().any(|e| {
+            matches!(
+                e,
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    down: false,
+                    x,
+                    y,
+                } if (0.82..=0.96).contains(x) && (0.28..=0.36).contains(y)
+            )
+        });
+        let clicked_row2 = events.iter().any(|e| {
+            matches!(
+                e,
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    down: false,
+                    x,
+                    y,
+                } if (0.82..=0.96).contains(x) && (0.44..=0.52).contains(y)
+            )
+        });
+        assert!(!clicked_row1, "不应误点第 1 行海蚀嵌合体：{events:?}");
+        assert!(clicked_row2, "应命中目标声律花蕾并点击第 2 行直接挑战：{events:?}");
+    }
+
+    // 2. 无音清剿：60 波片/次，开启 doubleClaim 点击「双倍领取」（120 波片），剩 60 波片不足下一轮时停止退出
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        let ocr = Arc::new(TacetDoubleClaimReplayOcr {
+            input_log: Arc::clone(&input_log),
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-tacet",
+                    "taskId": "farm-tacet",
+                    "enabled": true,
+                    "params": {
+                        "targetName": "暗雷无音区",
+                        "maxRuns": 3,
+                        "staminaLimit": 0,
+                        "reserveStamina": 0,
+                        "doubleClaim": true,
+                        "returnToWorld": true
+                    }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "无音清剿双倍领取后应在波片不足时安全退出，实际：{}", res.message);
+        assert!(res.message.contains("剩余波片 60 不足"), "实际：{}", res.message);
+
+        let vars = collect_watch_vars(&sink);
+        assert_eq!(vars.get("farm_runs"), Some(&json!(1)));
+        assert_eq!(vars.get("stamina_used"), Some(&json!(120)));
+        assert_eq!(vars.get("stamina_current"), Some(&json!(60)));
+
+        let events = input_log.lock().unwrap();
+        let clicked_double = events.iter().any(|e| {
+            matches!(
+                e,
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    down: false,
+                    x,
+                    y,
+                } if (0.54..=0.70).contains(x) && (0.74..=0.84).contains(y)
+            )
+        });
+        let clicked_single = events.iter().any(|e| {
+            matches!(
+                e,
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    down: false,
+                    x,
+                    y,
+                } if (0.36..=0.52).contains(x) && (0.74..=0.84).contains(y)
+            )
+        });
+        let clicked_rechallenge = events.iter().any(|e| {
+            matches!(
+                e,
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    down: false,
+                    x,
+                    y,
+                } if (0.54..=0.70).contains(x) && (0.82..=0.92).contains(y)
+            )
+        });
+        assert!(clicked_double, "开启 doubleClaim 时必须点击双倍领取：{events:?}");
+        assert!(!clicked_single, "开启 doubleClaim 且存在双倍领取按钮时不应点击单倍领取：{events:?}");
+        assert!(!clicked_rechallenge, "剩余 60 波片不足 120 时不得点击重新挑战：{events:?}");
+    }
+}
+
+/// 培养目标刷取（跳过周本 0/3 项、点击下一可用项直接挑战并完成 1 轮返回）状态机 OCR。
+struct CultivationFarmReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl CultivationFarmReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize;
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x71, down: false }) => stage = 1, // F2
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.16..=0.32).contains(x) && (0.17..=0.25).contains(y) => stage = 2,
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.82..=0.96).contains(x) && (0.44..=0.52).contains(y) => stage = 3,
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.76..=0.92).contains(x) && (0.86..=0.95).contains(y) => stage = 4,
+                (4, InputEvent::Key { vk: 0x46, down: false }) => stage = 5, // F 开战
+                (5, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 6,
+                (
+                    6,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.36..=0.52).contains(x) && (0.74..=0.84).contains(y) => stage = 7,
+                (
+                    7,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        ..
+                    },
+                )
+                | (7, InputEvent::Key { vk: 0x1B, down: false }) => stage = 8,
+                (
+                    8,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.28..=0.44).contains(x) && (0.82..=0.92).contains(y) => stage = 9,
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for CultivationFarmReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 9 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.08, 0.05, 0.10, 0.04),
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("培养目标", 0.18, 0.19, 0.12, 0.04),
+            ],
+            2 => vec![
+                ocr_line("培养目标", 0.18, 0.19, 0.12, 0.04),
+                ocr_line("160/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("技能升级材料", 0.40, 0.28, 0.14, 0.04),
+                ocr_line("本周剩余可收取次数：0/3", 0.56, 0.28, 0.15, 0.04),
+                ocr_line("直接挑战", 0.84, 0.28, 0.10, 0.04),
+                ocr_line("武器突破材料", 0.40, 0.46, 0.14, 0.04),
+                ocr_line("直接挑战", 0.84, 0.46, 0.10, 0.04),
+            ],
+            3 => vec![
+                ocr_line("凝素领域", 0.10, 0.08, 0.12, 0.04),
+                ocr_line("单人挑战", 0.78, 0.88, 0.12, 0.05),
+            ],
+            4 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("160/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
+            ],
+            5 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            6 => vec![
+                ocr_line("160/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
+                ocr_line("单倍领取", 0.38, 0.76, 0.12, 0.05),
+            ],
+            7 => vec![
+                ocr_line("获得物品", 0.44, 0.22, 0.12, 0.05),
+                ocr_line("点击空白处关闭", 0.42, 0.82, 0.16, 0.04),
+            ],
+            _ => vec![
+                ocr_line("120/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("退出副本", 0.30, 0.84, 0.12, 0.05),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+#[test]
+fn wuthering_cultivation_skips_exhausted_weekly_and_farms_next() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(CultivationFarmReplayOcr {
+        input_log: Arc::clone(&input_log),
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-cultivation-farm",
+                "taskId": "cultivation",
+                "enabled": true,
+                "params": {
+                    "previewOnly": false,
+                    "maxRuns": 1,
+                    "staminaLimit": 40,
+                    "reserveStamina": 0,
+                    "doubleClaim": false
+                }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "培养目标刷取应跳过周本 0 次项并完成下一项，实际：{}", res.message);
+    assert!(res.message.contains("共 1 轮"), "实际：{}", res.message);
+    assert!(res.message.contains("跳过周本 0 次 1 项"), "实际：{}", res.message);
+
+    let events = input_log.lock().unwrap();
+    let clicked_weekly_row = events.iter().any(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                x,
+                y,
+            } if (0.82..=0.96).contains(x) && (0.26..=0.34).contains(y)
+        )
+    });
+    let clicked_weapon_row = events.iter().any(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                x,
+                y,
+            } if (0.82..=0.96).contains(x) && (0.44..=0.52).contains(y)
+        )
+    });
+    assert!(!clicked_weekly_row, "不得点击周本 0/3 的技能升级材料直接挑战：{events:?}");
+    assert!(clicked_weapon_row, "应点击下一可用项武器突破材料的直接挑战：{events:?}");
+}
+
+/// 残象聚落状态机 OCR：跳过第 1 行「已完成」，进入第 2 行未完成聚落战斗并按 F 吸收。
+struct NightmareReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl NightmareReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize;
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x71, down: false }) => stage = 1, // F2
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.16..=0.32).contains(x) && (0.79..=0.87).contains(y) => stage = 2,
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.82..=0.94).contains(x) && (0.44..=0.52).contains(y) => stage = 3,
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.76..=0.92).contains(x) && (0.86..=0.95).contains(y) => stage = 4,
+                (4, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 5,
+                (5, InputEvent::Key { vk: 0x46, down: false }) => stage = 6, // F 吸收
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for NightmareReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 6 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.08, 0.05, 0.10, 0.04),
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("残象聚落", 0.18, 0.81, 0.12, 0.04),
+            ],
+            2 => vec![
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("梦魇·云闪之鳞", 0.40, 0.28, 0.14, 0.04),
+                ocr_line("已完成", 0.58, 0.28, 0.08, 0.04),
+                ocr_line("前往", 0.84, 0.28, 0.08, 0.04),
+                ocr_line("梦魇·哀声鸷", 0.40, 0.46, 0.14, 0.04),
+                ocr_line("前往", 0.84, 0.46, 0.08, 0.04),
+            ],
+            3 => vec![
+                ocr_line("地图", 0.08, 0.06, 0.08, 0.04),
+                ocr_line("快速旅行", 0.78, 0.88, 0.12, 0.05),
+            ],
+            4 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            _ => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("吸收", 0.58, 0.52, 0.08, 0.04),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+/// 4C 首领状态机 OCR：战斗后同时出现「吸收」与「消耗结晶波片领取」，只按 F 吸收绝不点击消耗波片领奖。
+struct Farm4cReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl Farm4cReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize;
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x71, down: false }) => stage = 1, // F2
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.16..=0.32).contains(x) && (0.45..=0.53).contains(y) => stage = 2,
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.82..=0.94).contains(x) && (0.28..=0.36).contains(y) => stage = 3,
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.76..=0.92).contains(x) && (0.86..=0.95).contains(y) => stage = 4,
+                (4, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 5,
+                (5, InputEvent::Key { vk: 0x1B, down: false }) => stage = 6, // ESC 拦截消耗波片领奖
+                (6, InputEvent::Key { vk: 0x46, down: false }) => stage = 7, // F 吸收
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for Farm4cReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 7 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.08, 0.05, 0.10, 0.04),
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("讨伐强敌", 0.18, 0.47, 0.12, 0.04),
+            ],
+            2 => vec![
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("朔雷之鳞", 0.40, 0.30, 0.12, 0.04),
+                ocr_line("前往", 0.84, 0.30, 0.08, 0.04),
+            ],
+            3 => vec![
+                ocr_line("地图", 0.08, 0.06, 0.08, 0.04),
+                ocr_line("快速旅行", 0.78, 0.88, 0.12, 0.05),
+            ],
+            4 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            5 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("吸收", 0.58, 0.52, 0.08, 0.04),
+                ocr_line("消耗结晶波片领取", 0.62, 0.62, 0.16, 0.05),
+            ],
+            _ => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("吸收", 0.58, 0.52, 0.08, 0.04),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+#[test]
+fn wuthering_farm_nightmare_and_4c_absorb_without_spending_stamina() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+
+    // 1. 残象聚落：跳过「已完成」行，进入未完成聚落战斗并按 F 吸收
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        let ocr = Arc::new(NightmareReplayOcr {
+            input_log: Arc::clone(&input_log),
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-nightmare",
+                    "taskId": "farm-nightmare",
+                    "enabled": true,
+                    "params": { "maxRuns": 1 }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "残象聚落应跳过已完成项并吸收声骸，实际：{}", res.message);
+
+        let vars = collect_watch_vars(&sink);
+        assert_eq!(vars.get("nightmare_cleared"), Some(&json!(1)));
+        assert_eq!(vars.get("echo_absorbed"), Some(&json!(1)));
+
+        let events = input_log.lock().unwrap();
+        let clicked_done_row = events.iter().any(|e| {
+            matches!(
+                e,
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    down: false,
+                    x,
+                    y,
+                } if (0.82..=0.94).contains(x) && (0.26..=0.34).contains(y)
+            )
+        });
+        let pressed_f = events
+            .iter()
+            .any(|e| matches!(e, InputEvent::Key { vk: 0x46, down: false }));
+        assert!(!clicked_done_row, "不得点击已完成的残象聚落行：{events:?}");
+        assert!(pressed_f, "战斗结束后应按 F 吸收声骸：{events:?}");
+    }
+
+    // 2. 4C 首领：战斗后同时出现「吸收」与「消耗结晶波片领取」时只按 F 吸收、绝不点击波片领奖
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        let ocr = Arc::new(Farm4cReplayOcr {
+            input_log: Arc::clone(&input_log),
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-4c",
+                    "taskId": "farm-4c",
+                    "enabled": true,
+                    "params": {
+                        "bossName": "朔雷之鳞",
+                        "maxRuns": 1
+                    }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "4C 首领零波片刷取应成功，实际：{}", res.message);
+        assert!(res.message.contains("全程零波片消耗"), "实际：{}", res.message);
+
+        let vars = collect_watch_vars(&sink);
+        assert_eq!(vars.get("echo_4c_runs"), Some(&json!(1)));
+        assert_eq!(vars.get("echo_absorbed"), Some(&json!(1)));
+
+        let events = input_log.lock().unwrap();
+        let pressed_f = events
+            .iter()
+            .any(|e| matches!(e, InputEvent::Key { vk: 0x46, down: false }));
+        let clicked_stamina_claim = events.iter().any(|e| {
+            matches!(
+                e,
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                    ..
+                } if (0.60..=0.80).contains(x) && (0.60..=0.69).contains(y)
+            )
+        });
+        assert!(pressed_f, "4C 首领战后应按 F 吸收声骸：{events:?}");
+        assert!(!clicked_stamina_claim, "4C 模式严禁点击消耗结晶波片领取按钮：{events:?}");
+    }
+}
+
+/// 冥歌海墟状态机 OCR：识别上半场战斗结束 -> 进入下半 -> 下半场战斗结束，全程不点击消耗/结算领奖按钮。
+struct WeeklyWastesReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl WeeklyWastesReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize;
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x71, down: false }) => stage = 1, // F2
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.20..=0.36).contains(x) && (0.08..=0.18).contains(y) => stage = 2,
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.20..=0.38).contains(x) && (0.32..=0.40).contains(y) => stage = 3,
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.76..=0.92).contains(x) && (0.84..=0.93).contains(y) => stage = 4, // 上半场开始挑战
+                (4, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 5, // 上半场结束
+                (
+                    5,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.74..=0.90).contains(x) && (0.84..=0.93).contains(y) => stage = 6, // 进入下半
+                (
+                    6,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.76..=0.92).contains(x) && (0.84..=0.93).contains(y) => stage = 7, // 下半场开始挑战
+                (7, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 8, // 下半场结束
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for WeeklyWastesReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.06, 0.06, 0.10, 0.04),
+                ocr_line("素材获取", 0.14, 0.11, 0.08, 0.04),
+                ocr_line("周期挑战", 0.24, 0.11, 0.08, 0.04),
+            ],
+            2 => vec![
+                ocr_line("周期挑战", 0.08, 0.06, 0.10, 0.04),
+                ocr_line("冥歌海墟", 0.22, 0.34, 0.14, 0.04),
+            ],
+            3 => vec![
+                ocr_line("冥歌海墟", 0.08, 0.06, 0.12, 0.04),
+                ocr_line("上半场", 0.20, 0.22, 0.10, 0.04),
+                ocr_line("今汐队", 0.20, 0.36, 0.10, 0.04),
+                ocr_line("开始挑战", 0.78, 0.86, 0.12, 0.05),
+                ocr_line("领取奖励", 0.78, 0.14, 0.12, 0.05),
+            ],
+            4 | 7 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            5 => vec![
+                ocr_line("半场完成", 0.42, 0.20, 0.16, 0.05),
+                ocr_line("进入下半", 0.76, 0.86, 0.12, 0.05),
+                ocr_line("领取奖励", 0.78, 0.14, 0.12, 0.05),
+            ],
+            6 => vec![
+                ocr_line("冥歌海墟", 0.08, 0.06, 0.12, 0.04),
+                ocr_line("下半场", 0.20, 0.22, 0.10, 0.04),
+                ocr_line("椿队", 0.20, 0.36, 0.10, 0.04),
+                ocr_line("开始挑战", 0.78, 0.86, 0.12, 0.05),
+                ocr_line("领取奖励", 0.78, 0.14, 0.12, 0.05),
+            ],
+            _ => vec![
+                ocr_line("挑战完成", 0.42, 0.20, 0.16, 0.05),
+                ocr_line("领取奖励", 0.78, 0.14, 0.12, 0.05),
+                ocr_line("消耗结晶波片领取", 0.46, 0.76, 0.18, 0.05),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+#[test]
+fn wuthering_weekly_wastes_runs_upper_and_lower_halves() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(WeeklyWastesReplayOcr {
+        input_log: Arc::clone(&input_log),
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-weekly-wastes",
+                "taskId": "weekly-wastes",
+                "enabled": true,
+                "params": {
+                    "upperTeam": "今汐队",
+                    "lowerTeam": "椿队",
+                    "maxDurationSec": 30
+                }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "冥歌海墟上下半场战斗应成功完成，实际：{}", res.message);
+    assert!(res.message.contains("上半场、下半场"), "实际：{}", res.message);
+    assert!(res.message.contains("未领取任何奖励或消耗资源"), "实际：{}", res.message);
+
+    let events = input_log.lock().unwrap();
+    let clicked_reward = events.iter().any(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                x,
+                y,
+                ..
+            } if (0.76..=0.92).contains(x) && (0.12..=0.21).contains(y)
+        )
+    });
+    let clicked_stamina_settle = events.iter().any(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                x,
+                y,
+                ..
+            } if (0.44..=0.66).contains(x) && (0.74..=0.83).contains(y)
+        )
+    });
+    assert!(!clicked_reward, "冥歌海墟全程严禁点击领取奖励按钮：{events:?}");
+    assert!(!clicked_stamina_settle, "冥歌海墟全程严禁点击消耗/结算领奖按钮：{events:?}");
+}
+
+fn fixture_png_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(name)
+}
+
+fn make_real_screenshot_request(
+    png_name: &str,
+    input: Arc<VirtualInput>,
+    sink: Arc<RecordingSink>,
+) -> LuaRunRequest {
+    let bytes = fs::read(fixture_png_path(png_name))
+        .unwrap_or_else(|e| panic!("读取脱敏截图样本 {png_name} 失败：{e}"));
+    let frame = decode_png_to_frame(&bytes)
+        .unwrap_or_else(|e| panic!("解码脱敏截图样本 {png_name} 失败：{e}"));
+    let (width, height) = (frame.width, frame.height);
+    let frames = VirtualFrames::default();
+    frames.push(frame);
+
+    LuaRunRequest {
+        task_id: "lua-flow".to_string(),
+        config: json!({ "tasks": ["check-window"] }),
+        settings: fast_settings(),
+        run_id: Some(format!("wuthering-real-{png_name}")),
+        last_scope: None,
+        scripts_dir: None,
+        assets_dir: None,
+        data_dir: None,
+        runtime_paths: HashMap::new(),
+        ocr: None, // 使用真实 WindowsOcrRecognizer
+        model_runtime: None,
+        storage: PluginStorage::in_memory().unwrap(),
+        target: Some(WindowTarget::virtual_client(width, height)),
+        win32_client: None,
+        capture: Box::new(VirtualCapture::with_frames(width, height, frames)),
+        input,
+        keymap: KeyMap::default(),
+        control: ExecutionControl::new(),
+        preview_enabled: Arc::new(AtomicBool::new(false)),
+        sink,
+        declared_retryable: false,
+    }
+}
+
+#[test]
+fn wuthering_real_screenshot_open_world_matches_badges_and_scene() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+
+    let req = make_real_screenshot_request("ww_world_1080p.png", vinput, Arc::clone(&sink));
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "真实大世界截图 check-window 应成功，实际：{}", res.message);
+    assert!(
+        input_log.lock().unwrap().is_empty(),
+        "check-window 不得产生任何输入事件，实际：{:?}",
+        input_log.lock().unwrap()
+    );
+
+    let vars = collect_watch_vars(&sink);
+    assert_eq!(
+        vars.get("in_team_badges"),
+        Some(&json!(2)),
+        "大世界脱敏截图应命中 2 个队标，实际 vars={vars:?}"
+    );
+    assert_eq!(
+        vars.get("scene"),
+        Some(&json!("world")),
+        "大世界脱敏截图场景应为 world，实际 vars={vars:?}"
+    );
+}
+
+#[test]
+fn wuthering_real_screenshot_daily_activity_matches_claim_button_and_score() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+
+    let req = make_real_screenshot_request(
+        "ww_daily_activity_1080p.png",
+        vinput,
+        Arc::clone(&sink),
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "真实活跃度页截图 check-window 应成功，实际：{}", res.message);
+    assert!(
+        input_log.lock().unwrap().is_empty(),
+        "check-window 不得产生任何输入事件，实际：{:?}",
+        input_log.lock().unwrap()
+    );
+
+    let vars = collect_watch_vars(&sink);
+    assert_eq!(
+        vars.get("scene"),
+        Some(&json!("daily_activity")),
+        "活跃度页脱敏截图场景应为 daily_activity，实际 vars={vars:?}"
+    );
+    assert_eq!(
+        vars.get("activity"),
+        Some(&json!(100)),
+        "活跃度页脱敏截图应解析出活跃度 100，实际 vars={vars:?}"
+    );
+    let claimable = vars
+        .get("claimable")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    assert!(
+        claimable >= 1,
+        "活跃度页脱敏截图应由 btn_claim_daily.png 命中至少 1 个可领按钮，实际 vars={vars:?}"
     );
 }

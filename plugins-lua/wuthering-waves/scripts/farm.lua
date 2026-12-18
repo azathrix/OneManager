@@ -674,6 +674,8 @@ function M.run_domain_loop(opts, cfg)
         om.task.log("warn", stop_reason)
         break
       end
+    else
+      break
     end
   end
 

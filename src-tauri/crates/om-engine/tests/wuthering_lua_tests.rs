@@ -218,7 +218,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.0");
+    assert_eq!(pkg.manifest.version, "0.4.1");
     assert_eq!(pkg.manifest.task_id, "lua-flow");
     assert_eq!(pkg.manifest.client.mode, ClientMode::Win32);
     assert_eq!(pkg.manifest.client.executable, "Client-Win64-Shipping.exe");
@@ -559,10 +559,10 @@ fn wuthering_resolve_launch_args_reads_ui_state_and_fallback_manifest() {
     let manifest_path = install_dir.join("launcherDownloadConfig.json");
     let state_path = cache_dir.join("platform_ui_state.bin");
 
-    // 1. 两个配置均不存在时返回空参数列表
+    // 1. 两个配置均不存在时默认回退 -krqlv=hd，避免不带参数启动崩溃
     assert_eq!(
         run_resolve_launch_args(&pkg, &install_dir_str, ExecutionControl::new()).unwrap(),
-        Vec::<String>::new()
+        vec!["-krqlv=hd".to_string()]
     );
 
     // 2. platform_ui_state.bin 损坏时回退读取带 BOM 的 launcherDownloadConfig.json（仅单一白名单清晰度）
@@ -573,11 +573,11 @@ fn wuthering_resolve_launch_args_reads_ui_state_and_fallback_manifest() {
         vec!["-krqlv=sd".to_string()]
     );
 
-    // 3. launcherDownloadConfig.json 含多个已知清晰度时无法唯一确定，返回空
+    // 3. launcherDownloadConfig.json 含多个已知清晰度时优先选较高清晰度（uhd > hd > sd）
     fs::write(&manifest_path, br#"{"bundles":{"sd":{},"hd":{}}}"#).unwrap();
     assert_eq!(
         run_resolve_launch_args(&pkg, &install_dir_str, ExecutionControl::new()).unwrap(),
-        Vec::<String>::new()
+        vec!["-krqlv=hd".to_string()]
     );
 
     // 4. platform_ui_state.bin 优先（XOR 0x63 + Base64），校验 activeGameScope / recentGames.Aki 及非法值过滤
@@ -591,7 +591,7 @@ fn wuthering_resolve_launch_args_reads_ui_state_and_fallback_manifest() {
         ("Other", "sd", "hd", vec!["-krqlv=hd"]),
         ("Aki", "hd -extra", "hd", vec!["-krqlv=hd"]),
         ("Aki", "sd", "uhd", vec!["-krqlv=sd"]),
-        ("Aki", "invalid --flag", "bad", Vec::<&str>::new()),
+        ("Aki", "invalid --flag", "bad", vec!["-krqlv=hd"]),
     ] {
         let payload = json!({
             "activeGameScope": {

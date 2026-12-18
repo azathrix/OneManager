@@ -20,7 +20,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 use windows::{
@@ -904,6 +904,10 @@ pub fn launch_client_if_needed_with_options(
     if let Some(dir) = launch_exe.parent() {
         cmd.current_dir(dir);
     }
+    // 必须重定向标准流为空，防止被启动的游戏/启动器向 --lua-worker 的 stdout 写入输出破坏 JSON 协议。
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     cmd.args(&client.launch.args);
     cmd.args(extra_args);
     cmd.spawn().map_err(map_spawn_error)?;

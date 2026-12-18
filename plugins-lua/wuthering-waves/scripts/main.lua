@@ -337,24 +337,25 @@ function resolve_launch_args(_install_dir, fs)
     local raw_manifest = fs.read_text("launcherDownloadConfig.json")
     local manifest = decode_json(raw_manifest)
     if type(manifest) == "table" and type(manifest.bundles) == "table" then
-      local first = nil
+      local rank = { ["-krqlv=sd"] = 1, ["-krqlv=hd"] = 2, ["-krqlv=uhd"] = 3 }
+      local best = nil
+      local best_rank = 0
       for name, _ in pairs(manifest.bundles) do
         local arg = quality_arg(name)
-        if arg ~= nil then
-          if first == nil then
-            first = arg
-          elseif arg ~= first then
-            return {}
-          end
+        if arg ~= nil and (rank[arg] or 0) > best_rank then
+          best = arg
+          best_rank = rank[arg]
         end
       end
-      if first ~= nil then
-        return { first }
+      if best ~= nil then
+        return { best }
       end
     end
   end
 
-  return {}
+  -- 鸣潮直接启动 Wuthering Waves.exe 不带 -krqlv 参数会触发 kuro: Use launcher to start game! 报错，
+  -- 无法从启动器缓存确认时默认回退标准高清包参数。
+  return { "-krqlv=hd" }
 end
 
 return {

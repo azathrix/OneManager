@@ -286,7 +286,7 @@ async function main() {
   const hasLuaPack = pluginEntries.some(entry => entry.kind === 'lua-pack')
   const index = {
     protocol: hasLuaPack ? 2 : 1,
-    app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '升级至 0.4.x 通用 Lua 插件框架：新增 Lua 5.4 运行时、纯 Rust 模板匹配、通用 OCR/ONNX 推理、环境依赖管理、采集调试工作台与旧表归档确认。', 'onemanager.exe'),
+    app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.3 修复：启动子进程隔离标准流避免破坏 Lua 协议、发布版启用管理员权限清单、优化任务表弹窗选任务布局，并配合鸣潮 0.4.1 修复启动器清晰度参数。', 'onemanager.exe'),
     plugins: pluginEntries,
   }
   writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

@@ -3,20 +3,20 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.4.2",
-    "notes": "升级至 0.4.x 通用 Lua 插件框架：新增 Lua 5.4 运行时、纯 Rust 模板匹配、通用 OCR/ONNX 推理、环境依赖管理、采集调试工作台与旧表归档确认。",
-    "sha256": "d4c05231dee9fe58c6126eead58e5e25ca37558d777ddcb2a5c69d4b4c12ae06"
+    "version": "0.4.3",
+    "notes": "0.4.3 修复：启动子进程隔离标准流避免破坏 Lua 协议、发布版启用管理员权限清单、优化任务表弹窗选任务布局，并配合鸣潮 0.4.1 修复启动器清晰度参数。",
+    "sha256": "5f5d192c416fcf3d34f7a36e88b792c60e5417bac56e9ff675f873e8a2540b29"
   },
   "plugins": [
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.0",
-      "notes": "0.4.0 鸣潮 Lua 插件首版：支持只读画面检查、日常活跃度领奖、回执核对与安全返回大世界。",
+      "version": "0.4.1",
+      "notes": "0.4.1 修复按需启动：通过 Wuthering Waves.exe 携带清晰度参数启动，并补齐多资源包与默认高清回退。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.0",
       "taskId": "lua-flow",
-      "sha256": "396e9ed2e73b3e61bb884f0b90357df403ff0166311ec0e062f46f95d8db50ef",
+      "sha256": "adda6bcf32b16256ddbdafb6c25ee01336ea0ca4b469cbd38fd340a9dce734fd",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

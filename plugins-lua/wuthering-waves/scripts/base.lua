@@ -82,33 +82,13 @@ local function get_registered_char_badges()
   return registered_char_badges
 end
 
---- 判断是否处于大世界且在编队中：优先匹配角色数字标模板，未配置模板时回退 OCR 大世界判定。
+--- 判断是否处于大世界且在编队中：优先复用同帧角色数字标模板结果，未配置模板时回退 OCR 大世界判定。
 function M.in_team_and_world(snap, frame)
-  local badges = get_registered_char_badges()
-  if #badges > 0 then
-    local function match_badges(target_frame)
-      local exist_count = 0
-      for _, name in ipairs(badges) do
-        local ok, hits = pcall(om.vision.find_template, target_frame, name, { max_results = 1 })
-        if ok and type(hits) == "table" and #hits > 0 then
-          exist_count = exist_count + 1
-        end
-      end
-      return exist_count == 1 or exist_count == 2
-    end
-
-    if frame ~= nil then
-      if match_badges(frame) then
-        return true
-      end
-    else
-      local captured <close> = om.window.capture()
-      if match_badges(captured) then
-        return true
-      end
+  if type(snap) == "table" and type(snap.in_team_badges) == "number" then
+    if snap.in_team_badges >= 1 and snap.in_team_badges <= 2 then
+      return true
     end
   end
-
   return type(snap) == "table" and snap.scene == "world"
 end
 

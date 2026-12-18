@@ -11,12 +11,12 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.3",
-      "notes": "0.4.3 参照 OK-WW BaseWWTask 建立公共任务底座 base.lua，新增「自动登录进大世界」任务，补齐隐私协议弹窗处理与 F2 无响应时 Alt+点击索拉指南图标回退。",
+      "version": "0.4.4",
+      "notes": "0.4.4 接入实机采集的大世界队标模板（char_2_badge / char_3_badge，实机置信度 0.999），同帧完成模板与 OCR 联合判定。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.0",
       "taskId": "lua-flow",
-      "sha256": "e7907b9a6e089be0fe7320c951ad8941d923980c618d7a62ca0634980ca6bbd5",
+      "sha256": "86de6a48c47a178a4db0d93573caea4bb7fa14d72ba9975153f11b582428a25e",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

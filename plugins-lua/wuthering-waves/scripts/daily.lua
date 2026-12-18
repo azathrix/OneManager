@@ -56,6 +56,12 @@ function M.run_check_window(step_id, _params)
 
     local snap = ui.capture_and_inspect()
     om.task.watch("scene", snap.scene, "当前画面")
+    om.task.watch("in_team_badges", snap.in_team_badges or 0, "大世界队标命中")
+    if type(snap.badge_scores) == "table" then
+      for name, score in pairs(snap.badge_scores) do
+        om.task.log("debug", string.format("模板命中 %s：score=%.3f", name, tonumber(score) or 0))
+      end
+    end
     if type(snap.lines) == "table" then
       local texts = {}
       for i = 1, math.min(#snap.lines, 12) do

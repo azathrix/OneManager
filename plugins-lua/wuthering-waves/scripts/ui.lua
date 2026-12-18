@@ -396,11 +396,33 @@ function M.parse_activity(lines)
   return result
 end
 
---- 抓单帧并返回 { scene, lines, activity }。
+local CHAR_BADGE_NAMES = { "char_1_badge", "char_2_badge", "char_3_badge" }
+
+local function count_char_badges(frame)
+  local hits = 0
+  local scores = {}
+  for _, name in ipairs(CHAR_BADGE_NAMES) do
+    local ok_feat = pcall(om.asset.feature, name)
+    if ok_feat then
+      local ok, matched = pcall(om.vision.find_template, frame, name)
+      if ok and type(matched) == "table" and #matched > 0 then
+        hits = hits + 1
+        scores[name] = tonumber(matched[1].score) or 0
+      end
+    end
+  end
+  return hits, scores
+end
+
+--- 抓单帧并返回 { scene, lines, activity, in_team_badges, badge_scores }。
 function M.capture_and_inspect(box_name)
   local frame <close> = om.window.capture()
+  local badge_hits, badge_scores = count_char_badges(frame)
   local lines = M.ocr_lines(frame, box_name)
   local scene = M.classify_scene(lines)
+  if scene == "unknown" and badge_hits >= 1 then
+    scene = "world"
+  end
   local activity = nil
   if scene == "daily_activity" then
     activity = M.parse_activity(lines)
@@ -409,6 +431,8 @@ function M.capture_and_inspect(box_name)
     scene = scene,
     lines = lines,
     activity = activity,
+    in_team_badges = badge_hits,
+    badge_scores = badge_scores,
   }
 end
 

@@ -221,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.3");
+    assert_eq!(pkg.manifest.version, "0.4.4");
     assert_eq!(pkg.manifest.task_id, "lua-flow");
     assert_eq!(pkg.manifest.client.mode, ClientMode::Win32);
     assert_eq!(pkg.manifest.client.executable, "Client-Win64-Shipping.exe");

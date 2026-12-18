@@ -32,7 +32,7 @@ local TEAM_PRESET_DEFAULTS = {
   },
 }
 
--- 副本结算、领奖弹窗与非战斗交互界面关键词。
+-- 副本结算、领奖弹窗与非战斗交互界面关键词（不含裸「确认」，避免战斗中误触发）。
 local SETTLE_KEYWORDS = {
   "挑战成功",
   "挑战失败",
@@ -42,11 +42,12 @@ local SETTLE_KEYWORDS = {
   "退出副本",
   "离开副本",
   "离开秘境",
-  "确认",
 }
 
 local NON_COMBAT_SCENES = {
   reward_popup = "reward_popup",
+  revive_dialog = "char_dead",
+  realm_exit_dialog = "realm_exit_dialog",
   exit_dialog = "exit_dialog",
   daily_activity = "daily_activity",
   guide_menu = "guide_menu",
@@ -587,6 +588,7 @@ function M.run_fight(opts)
     auto_lock = opts.auto_lock ~= false
   end
   local stop_when = type(opts.stop_when) == "function" and opts.stop_when or nil
+  local keep_fighting_when = type(opts.keep_fighting_when) == "function" and opts.keep_fighting_when or nil
   local char_overrides = M.parse_char_overrides(
     type(opts.char_overrides) == "string" and opts.char_overrides or settings.charScriptOverrides
   )
@@ -609,9 +611,13 @@ function M.run_fight(opts)
   local finished_reason = nil
   local last_sig = nil
   local static_streak = 0
+  local no_target_since = nil
+  local no_target_relocked = false
+  local no_target_grace_sec = (cfg.step_timeout_ms < 5000) and 0.0 or 3.5
 
   -- 节流状态检查：检测超时、取消、stop_when、结算画面与脱战状态。
-  local function poll_stop_state(force)
+  -- initial_check=true 时仅检查结算/非战斗弹窗，不因尚未锁敌的 no_target 提前退出。
+  local function poll_stop_state(force, initial_check)
     if finished_reason ~= nil then
       return true
     end
@@ -642,8 +648,30 @@ function M.run_fight(opts)
 
     local fighting, reason = M.in_combat(frame, lines)
     if not fighting then
+      if reason == "no_target" then
+        if initial_check or (keep_fighting_when ~= nil and keep_fighting_when(frame, lines)) then
+          no_target_since = nil
+          no_target_relocked = false
+          return false
+        end
+        if no_target_since == nil then
+          no_target_since = now
+          no_target_relocked = false
+        elseif auto_lock and not no_target_relocked and (now - no_target_since) >= 0.8 then
+          no_target_relocked = true
+          om.input.click(0.5, 0.5, { button = "middle" })
+        end
+        if (now - no_target_since) >= no_target_grace_sec then
+          finished_reason = "no_target"
+          return true
+        end
+        return false
+      end
       finished_reason = reason
       return true
+    else
+      no_target_since = nil
+      no_target_relocked = false
     end
 
     -- 可选的大世界连续多帧无变化脱战保护。
@@ -665,11 +693,11 @@ function M.run_fight(opts)
   end
 
   local ctx = M.build_context(cfg, function()
-    return poll_stop_state(false)
+    return poll_stop_state(false, false)
   end)
 
-  -- 入场先检查一次，若已在结算画面直接结束。
-  if poll_stop_state(true) then
+  -- 入场先检查一次，若已在结算画面直接结束（入场前不因 no_target 退出，先锁敌再判）。
+  if poll_stop_state(true, true) then
     local elapsed_ms = math.floor((os.clock() - start_clock) * 1000)
     return {
       finished = finished_reason ~= "timeout" and finished_reason ~= "cancelled",

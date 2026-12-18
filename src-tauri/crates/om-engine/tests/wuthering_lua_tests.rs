@@ -221,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.11");
+    assert_eq!(pkg.manifest.version, "0.4.12");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 13);
@@ -3462,4 +3462,44 @@ fn wuthering_combat_uses_team_preset_and_char_script_override() {
             && key_q.unwrap() < key_e.unwrap(),
         "应严格按覆盖脚本 encore=R,Q,E 的顺序执行：{events:?}"
     );
+}
+
+#[test]
+fn wuthering_real_screenshot_domain_arena_and_f_prompt_match_templates() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+
+    // 1. 副本出生点截图：应命中 in_realm_exit 与 2 个队标，且不命中 pick_up_f。
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let sink = Arc::new(RecordingSink::default());
+        let req = make_real_screenshot_request(
+            "ww_domain_arena_1080p.png",
+            vinput,
+            Arc::clone(&sink),
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "副本出生点截图 check-window 应成功：{}", res.message);
+        let vars = collect_watch_vars(&sink);
+        assert_eq!(vars.get("scene"), Some(&json!("world")));
+        assert_eq!(vars.get("in_realm"), Some(&json!(true)), "副本截图应识别 in_realm=true：{vars:?}");
+        assert_eq!(vars.get("has_pick_up_f"), Some(&json!(false)), "出生点未靠近水晶时不应命中 pick_up_f：{vars:?}");
+        assert_eq!(vars.get("in_team_badges"), Some(&json!(2)), "副本截图应命中 2 个队标：{vars:?}");
+    }
+
+    // 2. 靠近水晶出现 [F] 开启挑战截图：应同时命中 in_realm_exit 与 pick_up_f。
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let sink = Arc::new(RecordingSink::default());
+        let req = make_real_screenshot_request(
+            "ww_domain_f_prompt_1080p.png",
+            vinput,
+            Arc::clone(&sink),
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "副本 F 交互截图 check-window 应成功：{}", res.message);
+        let vars = collect_watch_vars(&sink);
+        assert_eq!(vars.get("scene"), Some(&json!("world")));
+        assert_eq!(vars.get("in_realm"), Some(&json!(true)), "副本截图应识别 in_realm=true：{vars:?}");
+        assert_eq!(vars.get("has_pick_up_f"), Some(&json!(true)), "靠近水晶时应命中 pick_up_f 模板：{vars:?}");
+    }
 }

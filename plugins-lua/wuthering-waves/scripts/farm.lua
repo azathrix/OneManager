@@ -179,6 +179,9 @@ function M.open_material_category(cat_keyword, fallback_y, cfg)
   cfg = cfg or base.read_settings()
   local keywords = normalize_keywords(cat_keyword)
 
+  -- 进副本/切素材获取前先校验队伍健康度，有倒下角色时先传送至信标复活回血。
+  base.ensure_team_healthy(cfg)
+
   om.task.progress("打开索拉指南素材获取页")
   local snap = base.open_f2_book("material", cfg)
   check_danger(snap.lines)
@@ -430,22 +433,138 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
   error("在列表中翻页后仍未找到目标：" .. tostring(target_name))
 end
 
---- 检查并触发开战交互（F 键）；必要时小步前移寻找交互提示。
+--- 在场地中央偏右交互区（x >= 0.50, 0.32 <= y <= 0.75）查找 F 键交互提示，避开左上角任务追踪栏的「开启挑战」。
+local function find_center_interact_prompt(lines, keywords)
+  if type(lines) ~= "table" then
+    return nil
+  end
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local cx = box_center_x(line)
+      local cy = box_center_y(line)
+      if cx >= 0.48 and cy >= 0.30 and cy <= 0.76 and ui.has_any_text({ line }, keywords, false) then
+        return line
+      end
+    end
+  end
+  return nil
+end
+
+--- 判断副本战斗是否已经正式开启（左侧出现「限时击败敌人 / 击败敌人 / 点击放弃」或顶部倒计时）。
+local function is_challenge_active(lines)
+  if type(lines) ~= "table" then
+    return false
+  end
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local cx = box_center_x(line)
+      local cy = box_center_y(line)
+      if cx <= 0.30 and cy >= 0.15 and cy <= 0.45
+        and ui.has_any_text({ line }, { "击败敌人", "擊敗敵人", "点击放弃", "點擊放棄", "剩余波次", "击败所有" }, false)
+      then
+        return true
+      end
+      if cx >= 0.40 and cx <= 0.60 and cy <= 0.20 then
+        local c = ui.compact(line.text)
+        if c:match("%d%d:%d%d:%d%d") or c:match("%d%d:%d%d") then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+--- 判断左上角任务追踪栏是否仍显示「开启挑战」（表示尚未真正开战）。
+local function has_left_start_quest(lines)
+  if type(lines) ~= "table" then
+    return false
+  end
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local cx = box_center_x(line)
+      local cy = box_center_y(line)
+      if cx <= 0.25 and cy >= 0.15 and cy <= 0.42 and ui.has_any_text({ line }, { "开启挑战", "開啟挑戰" }, false) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+--- 检查并触发开战交互（F 键）；1:1 参考 OK-WW walk_until_f：
+-- 边按住 W 边轮询 pick_up_f 模板，出现即停步并按 F（80ms），再等待确认挑战已真正开启。
 local function try_trigger_challenge_start(cfg)
-  for attempt = 1, 3 do
+  local max_attempts = is_fast_mode(cfg) and 3 or 5
+  local interact_key = cfg.interact_key or "F"
+  local fast = is_fast_mode(cfg)
+
+  for attempt = 1, max_attempts do
     om.task.check_cancelled()
     local snap = ui.capture_and_inspect()
     check_danger(snap.lines)
-    if ui.has_any_text(snap.lines, { "开启挑战", "开始挑战", "启动" }, false) then
-      om.task.progress("触发开启挑战交互")
-      om.task.log("info", "检测到开启挑战交互提示，按 " .. (cfg.interact_key or "F") .. " 开战")
-      om.input.key_press(cfg.interact_key or "F")
-      wait_short(cfg, 800)
+    if not fast and is_challenge_active(snap.lines) then
+      om.task.log("info", "检测到副本战斗已在进行中（限时击败敌人/倒计时），直接进入战斗")
       return true
     end
-    if attempt < 3 then
-      om.input.hold_key("W", is_fast_mode(cfg) and 180 or 650)
-      wait_short(cfg, 300)
+    local ocr_hit = find_center_interact_prompt(snap.lines, { "开启挑战", "开始挑战", "启动" })
+
+    if not snap.has_pick_up_f and ocr_hit == nil then
+      if fast then
+        om.input.hold_key("W", 180)
+        wait_short(cfg, 180)
+      else
+        -- 参考 OK-WW send_key_and_wait_f：按住 W 直到 pick_up_f 出现立即抬键，避免冲过水晶。
+        local walk_key = (attempt >= 3) and "S" or "W"
+        local walk_ms = (attempt >= 3) and 800 or 4500
+        om.task.log("info", string.format("向 %s 移动靠近开启挑战水晶（第 %d 次）", walk_key, attempt))
+        om.input.hold_key(walk_key, walk_ms, function()
+          local frame <close> = om.window.capture()
+          return ui.find_pick_up_f(frame) == nil
+        end)
+        om.task.sleep(250)
+      end
+      snap = ui.capture_and_inspect()
+      check_danger(snap.lines)
+      if not fast and is_challenge_active(snap.lines) then
+        om.task.log("info", "移动过程中检测到副本挑战已开启，直接进入战斗")
+        return true
+      end
+      ocr_hit = find_center_interact_prompt(snap.lines, { "开启挑战", "开始挑战", "启动" })
+    end
+
+    if snap.has_pick_up_f or ocr_hit ~= nil then
+      om.task.progress("触发开启挑战交互")
+      if snap.has_pick_up_f and snap.pick_up_f_box ~= nil then
+        om.task.log("info", string.format("模板命中 [F] 交互键（score=%.3f），按 %s（80ms）开战",
+          tonumber(snap.pick_up_f_box.score) or 0, interact_key))
+      else
+        om.task.log("info", "OCR 检测到中心交互提示「开启挑战」，按 " .. interact_key .. " 开战")
+      end
+      om.input.key_press(interact_key, 80)
+
+      if fast then
+        wait_short(cfg, 800)
+        return true
+      end
+
+      -- 等待最多 2.5 秒确认水晶碎裂开战（[F] 消失且出现击败敌人/倒计时或左上角「开启挑战」消失）。
+      local started = om.task.wait_until(function()
+        local cur = ui.capture_and_inspect()
+        if is_challenge_active(cur.lines) then
+          return true
+        end
+        return (not cur.has_pick_up_f) and (not has_left_start_quest(cur.lines))
+      end, {
+        timeout_ms = 2500,
+        interval_ms = 300,
+        stable_frames = 1,
+      })
+      if started then
+        om.task.log("info", "已确认挑战开启，进入自动战斗")
+        return true
+      end
+      om.task.log("warn", "按 " .. interact_key .. " 后 2.5 秒内未确认开战，准备重试")
     end
   end
   return false
@@ -620,25 +739,59 @@ function M.run_domain_loop(opts, cfg)
       end
     end
 
-    -- 2. 检查是否到达开战位置并触发 F 交互
+    -- 2. 检查是否到达开战位置并触发 F 交互（严格校验：在副本内未触发 [F] 绝不盲目空挥攻击）
     om.task.progress(string.format("%s 第 %d/%d 轮：准备开战", label, round, max_runs))
-    try_trigger_challenge_start(cfg)
+    local triggered = try_trigger_challenge_start(cfg)
+    if not triggered then
+      local after_try = ui.capture_and_inspect()
+      if not M.is_domain_settled(after_try) then
+        error(string.format("%s 第 %d 轮未能定位或触发 [F] 开启挑战交互，已中止以避免原地空挥。", label, round))
+      end
+    end
 
     -- 3. 执行自动战斗直到副本结算
     om.task.progress(string.format("%s 第 %d/%d 轮：战斗中", label, round, max_runs))
+    local fight_started_at = os.clock()
     local fight_res = combat.run_fight({
       max_duration_ms = 180000,
       team_preset = opts.teamPreset,
-      stop_when = function(_frame, lines)
+      keep_fighting_when = function(_frame, lines)
+        return is_challenge_active(lines)
+      end,
+      stop_when = function(frame, lines)
         if type(lines) == "table" then
-          return M.is_domain_settled({ scene = ui.classify_scene(lines), lines = lines })
+          if M.is_domain_settled({ scene = ui.classify_scene(lines), lines = lines }) then
+            return true, "domain_settled"
+          end
         end
-        return M.is_domain_settled(ui.capture_and_inspect())
+        -- 开战至少 6 秒后若再次出现 [F] 交互键且左上角已非「开启挑战」也非「击败敌人」，说明领奖晶体已刷新。
+        if frame ~= nil and (os.clock() - fight_started_at) >= 6.0
+          and not has_left_start_quest(lines)
+          and not is_challenge_active(lines)
+          and ui.find_pick_up_f(frame) ~= nil
+        then
+          return true, "reward_interact_f"
+        end
+        if type(lines) ~= "table" then
+          return M.is_domain_settled(ui.capture_and_inspect())
+        end
+        return false
       end,
     })
 
     local post_fight = ui.capture_and_inspect()
     check_danger(post_fight.lines)
+    om.task.log("info", string.format("%s 第 %d 轮战斗结束（finished=%s, reason=%s, 耗时=%.1fs）",
+      label, round, tostring(type(fight_res) == "table" and fight_res.finished),
+      tostring(type(fight_res) == "table" and fight_res.reason or "未知"),
+      (type(fight_res) == "table" and (tonumber(fight_res.elapsed_ms) or 0) or 0) / 1000))
+    if type(fight_res) == "table" and fight_res.reason == "char_dead" then
+      om.task.log("warn", string.format("%s 第 %d 轮检测到角色倒下，关闭复苏弹窗并退本传送回血", label, round))
+      om.input.key_press(cfg.back_key)
+      wait_short(cfg, 600)
+      base.teleport_to_heal(cfg)
+      error(string.format("%s 第 %d 轮角色倒下，已自动退本并传送至信标复活回血，本次刷取中止。", label, round))
+    end
     if ui.has_any_text(post_fight.lines, { "挑战失败", "挑戰失敗" }, false) then
       error(string.format("%s 第 %d 轮挑战失败，已停止后续刷取。", label, round))
     end
@@ -646,7 +799,15 @@ function M.run_domain_loop(opts, cfg)
       error(string.format("%s 第 %d 轮战斗超时或异常中断（原因：%s）。", label, round, tostring(fight_res.reason or "未知")))
     end
 
-    -- 4. 领取奖励并核对回执
+    -- 4. 领取奖励并核对回执（skipClaim 模式跳过领奖，零波片消耗，用于验证进本/战斗/退出）
+    if opts.skipClaim == true then
+      om.task.log("info", "skipClaim 模式：跳过领奖（0 波片消耗），准备退出副本")
+      runs_done = runs_done + 1
+      om.task.watch("farm_runs", runs_done, "已完成轮次")
+      stop_reason = "skipClaim 验证完成（未消耗波片）"
+      break
+    end
+
     local claim_res = claim_domain_reward({ double_claim = double_claim }, cfg)
     if claim_res.status == "unknown" then
       return {
@@ -697,7 +858,7 @@ function M.run_domain_loop(opts, cfg)
     end
   end
 
-  -- 6. 退出副本并返回大世界
+  -- 6. 退出副本并返回大世界（若在副本场地内则按 ESC 并确认退出副本）
   if return_to_world then
     local end_snap = ui.capture_and_inspect()
     local exit_btn = ui.find_text(end_snap.lines, EXIT_DOMAIN_KEYWORDS, false)
@@ -706,6 +867,21 @@ function M.run_domain_loop(opts, cfg)
       om.task.log("info", "点击「" .. tostring(exit_btn.text) .. "」返回大世界")
       om.input.click_box(exit_btn)
       wait_short(cfg, 1200)
+    elseif opts.skipClaim == true then
+      om.task.progress("按 ESC 退出副本")
+      om.input.key_press(cfg.back_key)
+      wait_short(cfg, 1000)
+      local dlg = ui.capture_and_inspect()
+      local confirm_btn = ui.find_text(dlg.lines, { "确认", "确定", "確認" }, true)
+      if confirm_btn ~= nil and (tonumber(confirm_btn.y) or 0) >= 0.55 then
+        om.task.log("info", "确认退出副本：「" .. tostring(confirm_btn.text) .. "」")
+        om.input.click_box(confirm_btn)
+        wait_short(cfg, 2500)
+      else
+        om.task.log("info", "点击退出副本右侧确认按钮 (0.65, 0.63)")
+        om.input.click(0.65, 0.63)
+        wait_short(cfg, 2500)
+      end
     end
     base.ensure_main({ esc = true, max_esc_attempts = 6 }, cfg)
   end
@@ -783,6 +959,7 @@ function M.run_farm_simulation(step_id, params)
       costPerRun = 40,
       doubleClaim = params.doubleClaim == true,
       returnToWorld = params.returnToWorld ~= false,
+      skipClaim = params.skipClaim == true,
       teamPreset = params.teamPreset,
       domainLabel = "模拟领域(" .. mapped .. ")",
     }, cfg)
@@ -809,6 +986,7 @@ function M.run_farm_forgery(step_id, params)
       costPerRun = 40,
       doubleClaim = params.doubleClaim == true,
       returnToWorld = params.returnToWorld ~= false,
+      skipClaim = params.skipClaim == true,
       teamPreset = params.teamPreset,
       domainLabel = target_name ~= "" and ("凝素领域(" .. target_name .. ")") or "凝素领域",
     }, cfg)
@@ -835,6 +1013,7 @@ function M.run_farm_tacet(step_id, params)
       costPerRun = 60,
       doubleClaim = params.doubleClaim == true,
       returnToWorld = params.returnToWorld ~= false,
+      skipClaim = params.skipClaim == true,
       teamPreset = params.teamPreset,
       domainLabel = target_name ~= "" and ("无音区(" .. target_name .. ")") or "无音区",
     }, cfg)

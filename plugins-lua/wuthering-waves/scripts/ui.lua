@@ -125,8 +125,10 @@ local SUB_MENU_KEYWORDS = {
   "电台任务",
   "电台奖励",
   "数据融合",
-  "数据坞",
-  "终端",
+  "编队",
+  "背包",
+  "共鸣者",
+  "成就",
 }
 
 local ALL_CLAIM_LABELS = {
@@ -292,6 +294,16 @@ function M.classify_scene(lines)
     return "reward_popup"
   end
 
+  if M.has_any_text(lines, { "选择复苏物品", "選擇復蘇物品", "复苏物品" }, false) then
+    return "revive_dialog"
+  end
+
+  if M.has_any_text(lines, { "确认离开", "確認離開", "退出副本" }, false)
+    and M.has_any_text(lines, { "确认", "确定", "確認" }, false)
+  then
+    return "realm_exit_dialog"
+  end
+
   if M.has_any_text(lines, EXIT_DIALOG_KEYWORDS, false) then
     return "exit_dialog"
   end
@@ -444,6 +456,11 @@ function M.parse_activity(lines)
 end
 
 local CHAR_BADGE_NAMES = { "char_1_badge", "char_2_badge", "char_3_badge" }
+local TEAM_HP_BAR_Y = {
+  char_1_badge = 0.2676,
+  char_2_badge = 0.3898,
+  char_3_badge = 0.5120,
+}
 
 local function count_char_badges(frame)
   local hits = 0
@@ -461,10 +478,68 @@ local function count_char_badges(frame)
   return hits, scores
 end
 
---- 抓单帧并返回 { scene, lines, activity, in_team_badges, badge_scores }。
+--- 检测右侧后台队友血条是否归零（倒下）。仅在对应槽位队标命中时采样血条左端 3 点，
+-- 避免在空白测试帧或非大世界画面误报。
+function M.detect_dead_team_slots(frame, badge_scores)
+  local dead = {}
+  if frame == nil or type(badge_scores) ~= "table" then
+    return dead
+  end
+  for slot = 1, 3 do
+    local badge = CHAR_BADGE_NAMES[slot]
+    if badge_scores[badge] ~= nil then
+      local y = TEAM_HP_BAR_Y[badge]
+      local any_bright = false
+      for _, x in ipairs({ 0.918, 0.922, 0.926 }) do
+        local ok, r, g, b = pcall(om.vision.pixel_rgb, frame, x, y)
+        if ok and r ~= nil and g ~= nil and b ~= nil then
+          local peak = math.max(r, g, b)
+          if peak >= 130 then
+            any_bright = true
+            break
+          end
+        end
+      end
+      if not any_bright then
+        dead[#dead + 1] = slot
+      end
+    end
+  end
+  return dead
+end
+
+local function is_in_realm(frame)
+  local ok_feat = pcall(om.asset.feature, "in_realm_exit")
+  if not ok_feat then
+    return false
+  end
+  local ok, matched = pcall(om.vision.find_template, frame, "in_realm_exit", { max_results = 1 })
+  return ok and type(matched) == "table" and #matched > 0
+end
+
+--- 检测画面中央偏右是否出现白色 [F] 交互键模板（1:1 参考 OK-WW find_f_with_text）。
+function M.find_pick_up_f(frame)
+  if frame == nil then
+    return nil
+  end
+  local ok_feat = pcall(om.asset.feature, "pick_up_f")
+  if not ok_feat then
+    return nil
+  end
+  local ok, matched = pcall(om.vision.find_template, frame, "pick_up_f", { max_results = 1 })
+  if ok and type(matched) == "table" and #matched > 0 then
+    return matched[1]
+  end
+  return nil
+end
+
+--- 抓单帧并返回 { scene, lines, activity, in_team_badges, badge_scores, in_realm, has_pick_up_f, pick_up_f_box }。
 function M.capture_and_inspect(box_name)
   local frame <close> = om.window.capture()
   local badge_hits, badge_scores = count_char_badges(frame)
+  local dead_slots = M.detect_dead_team_slots(frame, badge_scores)
+  local in_realm = is_in_realm(frame)
+  local pick_up_f_box = (badge_hits >= 1 or in_realm) and M.find_pick_up_f(frame) or nil
   local lines = M.ocr_lines(frame, box_name)
   local scene = M.classify_scene(lines)
   if scene == "unknown" and badge_hits >= 1 then
@@ -507,6 +582,10 @@ function M.capture_and_inspect(box_name)
     activity = activity,
     in_team_badges = badge_hits,
     badge_scores = badge_scores,
+    dead_slots = dead_slots,
+    in_realm = in_realm,
+    has_pick_up_f = pick_up_f_box ~= nil,
+    pick_up_f_box = pick_up_f_box,
   }
 end
 

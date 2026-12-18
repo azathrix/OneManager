@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.11",
+  "version": "0.4.12",
   "minEngineVersion": "0.4.0",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.8：精简业务任务表、未知界面自愈、深化培养模式与剩余波片溢出转刷、4 标签页设置与多配队/角色自定义战斗脚本）。",
-  "releaseNotes": "0.4.11 收紧大世界 HUD 判定（严格限定底部中央等级/血条、左侧距离与队标模板），彻底杜绝角色页/编队页/菜单页上的 Lv 90 或特征码误判为大世界。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.12：1:1 对齐 OK-WW 副本模板、进本前队伍存活检查与信标复活回血、无目标脱战宽限期）。",
+  "releaseNotes": "0.4.12 新增 char_1_badge、in_realm_exit、pick_up_f、no_target 实机模板；进本前检测倒下队友并自动传送至信标复活回血；进本按住 W 轮询 [F] 并校验开战态；战斗接入无目标脱战宽限期与倒下复苏弹窗自动退本回血。",
   "capabilities": {
     "capture": [
       "wgc",

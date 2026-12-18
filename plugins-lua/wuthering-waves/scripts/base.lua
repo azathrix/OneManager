@@ -247,6 +247,26 @@ function M.ensure_main(opts, cfg)
     end
 
     if matches_allowed_scenes(cur, allow_scenes) then
+      -- 若处于副本场地内（左上角退出门图标命中）且需要回到真正大世界，自动按 ESC 并确认离开副本。
+      if allow_esc and cur.in_realm == true and opts.allow_in_realm ~= true then
+        if last_esc_at < 0 or (os.clock() - last_esc_at) >= 1.8 then
+          om.task.progress("检测到位于副本内，正在退出返回大世界")
+          om.task.log("info", "检测到副本退出门图标，按 " .. cfg.back_key .. " 离开副本")
+          om.input.key_press(cfg.back_key)
+          om.task.sleep(is_fast_mode(cfg) and cfg.sample_interval_ms or 900)
+          local dlg = ui.capture_and_inspect()
+          local confirm = ui.find_text(dlg.lines, { "确认", "确定", "確認" }, true)
+          if confirm ~= nil and (tonumber(confirm.y) or 0) >= 0.55 then
+            om.task.log("info", "点击离开副本确认按钮：「" .. tostring(confirm.text) .. "」")
+            om.input.click_box(confirm)
+          else
+            om.task.log("info", "点击离开副本弹窗右侧确认按钮 (0.65, 0.63)")
+            om.input.click(0.65, 0.63)
+          end
+          last_esc_at = os.clock()
+        end
+        return false
+      end
       unknown_since = nil
       return cur
     end
@@ -273,6 +293,22 @@ function M.ensure_main(opts, cfg)
         om.task.progress("关闭奖励弹窗")
         om.task.log("info", "检测到奖励弹窗，点击空白处关闭")
         om.input.click_box(om.asset.box("blank_dismiss"))
+        last_action_at = os.clock()
+      end
+      return false
+    end
+
+    if cur.scene == "realm_exit_dialog" then
+      if last_action_at < 0 or (now - last_action_at) >= action_cooldown then
+        om.task.progress("确认离开副本")
+        local confirm = ui.find_text(cur.lines, { "确认", "确定", "確認" }, true)
+        if confirm ~= nil and (tonumber(confirm.y) or 0) >= 0.55 then
+          om.task.log("info", "点击离开副本确认按钮：「" .. tostring(confirm.text) .. "」")
+          om.input.click_box(confirm)
+        else
+          om.task.log("info", "点击离开副本弹窗右侧确认按钮 (0.65, 0.63)")
+          om.input.click(0.65, 0.63)
+        end
         last_action_at = os.clock()
       end
       return false
@@ -524,6 +560,103 @@ function M.open_f2_book(target_tab, cfg)
   end
 
   return snap
+end
+
+--- 按 M 开地图（若后台消息未响应 M 则回退通过 F2 讨伐强敌→前往打开地图），
+-- 点击传送点并执行「快速旅行/传送」回到大世界，借助信标自动复活并回满全队血量（参考 OK-WW teleport_to_heal）。
+function M.teleport_to_heal(cfg)
+  cfg = cfg or M.read_settings()
+  M.ensure_main({ esc = true, max_esc_attempts = 8 }, cfg)
+
+  om.task.progress("打开地图寻找信标复活回血")
+  local map_key = cfg.map_key or "M"
+  om.task.log("info", "按 " .. map_key .. " 尝试打开大地图寻找传送点回血")
+  om.input.key_press(map_key, 80)
+  om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 1200)
+
+  local snap = ui.capture_and_inspect()
+  -- 若仍在 world（某些窗口配置下后台 M 键不响应），回退 F2 素材获取 -> 讨伐强敌 -> 首个「前往」打开地图。
+  if snap.scene == "world" then
+    om.task.log("info", "按 " .. map_key .. " 未打开地图，改用 F2 → 讨伐强敌 → 前往 打开地图信标")
+    local guide = M.open_f2_book("material", cfg)
+    local boss_cat = ui.find_text(guide.lines, { "讨伐强敌", "討伐強敵" }, false)
+    if boss_cat ~= nil then
+      om.input.click_box(boss_cat)
+    else
+      om.input.click(0.24, 0.49)
+    end
+    om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 900)
+    local list_snap = ui.capture_and_inspect()
+    local go_btn = nil
+    for _, line in ipairs(list_snap.lines or {}) do
+      if type(line) == "table" and ((tonumber(line.x) or 0) >= 0.70)
+        and ui.has_any_text({ line }, { "前往", "追踪" }, false)
+      then
+        go_btn = line
+        break
+      end
+    end
+    if go_btn ~= nil then
+      om.input.click_box(go_btn)
+    else
+      om.input.click(0.935, 0.300)
+    end
+    om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 1400)
+    snap = ui.capture_and_inspect()
+  end
+
+  -- 在地图上寻找「快速旅行 / 传送」按钮；若尚未选中传送点则先点地图中枢信标/传送点。
+  local travel_btn = ui.find_text(snap.lines, { "快速旅行", "传送", "傳送" }, false)
+  if travel_btn == nil then
+    local clicked_wp = false
+    local ok_feat = pcall(om.asset.feature, "map_way_point")
+    if ok_feat then
+      local frame <close> = om.window.capture()
+      local ok_m, hits = pcall(om.vision.find_template, frame, "map_way_point", { max_results = 6 })
+      if ok_m and type(hits) == "table" and #hits > 0 then
+        table.sort(hits, function(a, b)
+          local da = ((a.x or 0) - 0.5) ^ 2 + ((a.y or 0) - 0.5) ^ 2
+          local db = ((b.x or 0) - 0.5) ^ 2 + ((b.y or 0) - 0.5) ^ 2
+          return da < db
+        end)
+        om.input.click_box(hits[1])
+        clicked_wp = true
+      end
+    end
+    if not clicked_wp then
+      om.input.click(0.50, 0.50)
+    end
+    om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 900)
+    snap = ui.capture_and_inspect()
+    travel_btn = ui.find_text(snap.lines, { "快速旅行", "传送", "傳送" }, false)
+  end
+
+  if travel_btn ~= nil then
+    om.task.progress("传送至信标复活回血")
+    om.task.log("info", "点击地图「" .. tostring(travel_btn.text) .. "」传送至信标复活回血")
+    om.input.click_box(travel_btn)
+    om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 2000)
+  else
+    om.task.log("warn", "地图界面未识别到「快速旅行/传送」按钮，退出地图返回大世界")
+  end
+
+  M.ensure_main({ esc = true, max_esc_attempts = 8, timeout_ms = math.max(cfg.step_timeout_ms * 2, 30000) }, cfg)
+  om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 2000)
+  return true
+end
+
+--- 进副本前检查队伍健康度：若检测到倒下槽位或复苏弹窗，先传送至信标自动复活回血。
+function M.ensure_team_healthy(cfg)
+  cfg = cfg or M.read_settings()
+  local snap = ui.capture_and_inspect()
+  local has_dead = type(snap.dead_slots) == "table" and #snap.dead_slots > 0
+  if snap.scene == "revive_dialog" or has_dead then
+    local detail = has_dead and ("槽位 " .. table.concat(snap.dead_slots, ",")) or "复苏弹窗"
+    om.task.log("warn", "进本前检测到队伍有倒下角色（" .. detail .. "），先传送至信标复活回血")
+    M.teleport_to_heal(cfg)
+    return true
+  end
+  return false
 end
 
 return M

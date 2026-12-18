@@ -11,12 +11,12 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.11",
-      "notes": "0.4.11 收紧大世界 HUD 判定（严格限定底部中央等级/血条、左侧距离与队标模板），彻底杜绝角色页/编队页/菜单页上的 Lv 90 或特征码误判为大世界。",
+      "version": "0.4.12",
+      "notes": "0.4.12 新增 char_1_badge、in_realm_exit、pick_up_f、no_target 实机模板；进本前检测倒下队友并自动传送至信标复活回血；进本按住 W 轮询 [F] 并校验开战态；战斗接入无目标脱战宽限期与倒下复苏弹窗自动退本回血。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.0",
       "taskId": "lua-flow-v2",
-      "sha256": "7956bd653b82f0aea8b11b19d666ce995c568b24573c52c5eb5ccfb8bea43980",
+      "sha256": "b8ad726cb78e71361e3bfe7ec0a9c6827fae2dc3bc7befbb224d35b88927b931",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     }

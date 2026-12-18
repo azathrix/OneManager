@@ -997,19 +997,21 @@ fn hold_loop(
     let mut left = duration;
     loop {
         control.check().map_err(to_lua_err)?;
+        let iter_start = Instant::now();
         if let Some(ref pred) = inspect {
             let keep: Value = pred.call(())?;
             if matches!(keep, Value::Boolean(false)) {
                 return Ok(());
             }
+            left = left.saturating_sub(iter_start.elapsed());
         }
         if left.is_zero() {
             return Ok(());
         }
         let step = left.min(POLL_INTERVAL);
-        let start = Instant::now();
+        let sleep_start = Instant::now();
         control.sleep(step).map_err(to_lua_err)?;
-        left = left.saturating_sub(start.elapsed());
+        left = left.saturating_sub(sleep_start.elapsed());
     }
 }
 

@@ -57,6 +57,8 @@ function M.run_check_window(step_id, _params)
     local snap = ui.capture_and_inspect()
     om.task.watch("scene", snap.scene, "当前画面")
     om.task.watch("in_team_badges", snap.in_team_badges or 0, "大世界队标命中")
+    om.task.watch("in_realm", snap.in_realm == true, "位于副本内")
+    om.task.watch("has_pick_up_f", snap.has_pick_up_f == true, "命中F交互键")
     if type(snap.badge_scores) == "table" then
       for name, score in pairs(snap.badge_scores) do
         om.task.log("debug", string.format("模板命中 %s：score=%.3f", name, tonumber(score) or 0))

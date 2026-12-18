@@ -275,7 +275,25 @@ function M.handle_travel_and_enter(cfg, opts)
     local now = os.clock()
     local cooldown = is_fast_mode(cfg) and (cfg.sample_interval_ms / 1000) or 1.2
 
-    -- 1. 已进入大世界或副本场地（优先判定落地，避免把场地内的「开启挑战」F 键提示误当编队按钮点击）
+    -- 1. 编队/进本确认界面优先点击「开启挑战 / 单人挑战」（即使角色卡片上显示 Lv 90 也绝不误判为已进本）
+    if cur.scene == "team_select" then
+      local challenge_btn = ui.find_text(cur.lines, ENTER_CHALLENGE_KEYWORDS, false)
+      if last_click_at < 0 or (now - last_click_at) >= cooldown then
+        om.task.progress("确认进入挑战")
+        if challenge_btn ~= nil then
+          om.task.log("info", "编队界面检测到「" .. tostring(challenge_btn.text) .. "」，点击进入挑战")
+          om.input.click_box(challenge_btn)
+        else
+          om.task.log("info", "编队界面点击右下角「开启挑战」按钮 (0.87, 0.92)")
+          om.input.click(0.87, 0.92)
+        end
+        clicked_challenge = true
+        last_click_at = os.clock()
+      end
+      return false
+    end
+
+    -- 2. 已进入大世界或副本场地（优先判定落地，避免把场地内的「开启挑战」F 键提示误当编队按钮点击）
     if allow_world_arrival and base.in_team_and_world(cur) then
       return {
         entered = true,

@@ -310,6 +310,19 @@ function M.classify_scene(lines)
     return "guide_menu"
   end
 
+  if M.has_any_text(lines, { "快速编队", "队伍配置", "单人挑战", "多人匹配" }, false) then
+    return "team_select"
+  end
+
+  -- 编队界面右下角「开启挑战 / 开始挑战」（y >= 0.80, x >= 0.70），避免角色卡上的 Lv 90 误判为大世界。
+  for _, line in ipairs(lines) do
+    if type(line) == "table" and (tonumber(line.y) or 0) >= 0.80 and (tonumber(line.x) or 0) >= 0.70 then
+      if matches_any(line.text, { "开启挑战", "开始挑战" }, false) then
+        return "team_select"
+      end
+    end
+  end
+
   if M.has_any_text(lines, LOGIN_SCREEN_KEYWORDS, false) then
     return "login_screen"
   end

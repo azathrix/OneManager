@@ -599,6 +599,151 @@ pub(super) fn archive_incompatible_plugin_data(
     Ok(Some(record))
 }
 
+fn task_entry_is_valid(entry: &Value, valid_subtask_ids: &HashSet<&str>) -> bool {
+    if let Some(id) = entry.as_str() {
+        valid_subtask_ids.contains(id)
+    } else if let Some(id) = entry.get("taskId").and_then(Value::as_str) {
+        valid_subtask_ids.contains(id)
+    } else {
+        true
+    }
+}
+
+/// 从任务配置的 `tasks` 数组中剥离不在 `valid_subtask_ids` 内的弃用子任务。
+/// 返回 `(被移除条目数, 剩余条目数)`；若 `tasks` 不是数组则返回 `(0, None)`。
+pub(crate) fn strip_deprecated_tasks(
+    config: &mut Value,
+    valid_subtask_ids: &HashSet<&str>,
+) -> (usize, Option<usize>) {
+    let Some(tasks) = config.get_mut("tasks").and_then(Value::as_array_mut) else {
+        return (0, None);
+    };
+    let before = tasks.len();
+    tasks.retain(|entry| task_entry_is_valid(entry, valid_subtask_ids));
+    let remaining = tasks.len();
+    (before - remaining, Some(remaining))
+}
+
+/// 游戏无关的弃用子任务清理：从指定游戏与入口任务表的 `config.tasks` 中移除已弃用子任务，
+/// 删除清空的任务表并同步清理 `profile_order` 与调度组引用，完整保留历史 `runs` 与 `game_installations.path`。
+pub(crate) fn prune_deprecated_tasks(
+    tx: &Connection,
+    game_id: &str,
+    entry_task_id: &str,
+    valid_subtask_ids: &HashSet<&str>,
+) -> Result<usize> {
+    if valid_subtask_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let mut affected = 0usize;
+    let mut removed_profile_ids = HashSet::new();
+
+    for mut profile in profiles(tx)? {
+        if profile.game_id != game_id || profile.task_id != entry_task_id {
+            continue;
+        }
+        let (removed, remaining) = strip_deprecated_tasks(&mut profile.config, valid_subtask_ids);
+        if removed == 0 {
+            continue;
+        }
+        affected += 1;
+        if remaining == Some(0) {
+            removed_profile_ids.insert(profile.id);
+        } else {
+            save_profile(tx, &profile)?;
+        }
+    }
+
+    if !removed_profile_ids.is_empty() {
+        for profile_id in &removed_profile_ids {
+            delete_profile(tx, profile_id)?;
+        }
+        if tx
+            .table_exists(None, "game_installations")
+            .map_err(error_message)?
+        {
+            if let Some(raw_order) = tx
+                .query_row(
+                    "SELECT profile_order FROM game_installations WHERE game_id = ?1",
+                    [game_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(error_message)?
+            {
+                if let Ok(mut order) = serde_json::from_str::<Vec<String>>(&raw_order) {
+                    let before = order.len();
+                    order.retain(|id| !removed_profile_ids.contains(id));
+                    if order.len() != before {
+                        let updated = serde_json::to_string(&order).map_err(error_message)?;
+                        tx.execute(
+                            "UPDATE game_installations SET profile_order = ?2 WHERE game_id = ?1",
+                            params![game_id, updated],
+                        )
+                        .map_err(error_message)?;
+                    }
+                }
+            }
+        }
+    }
+
+    for mut group in groups(tx)? {
+        let original_enabled = group.enabled;
+        let mut changed = false;
+        group.items.retain_mut(|item| {
+            if item.game_id != game_id {
+                return true;
+            }
+            if let Some(rules) = &mut item.rules {
+                let before = rules.len();
+                rules.retain(|rule| !removed_profile_ids.contains(&rule.profile_id));
+                if rules.len() != before {
+                    changed = true;
+                }
+                return !rules.is_empty();
+            }
+            if let Some(pid) = item.profile_id.as_deref() {
+                let before_overrides = item.overrides.len();
+                item.overrides.retain(|_, oid| !removed_profile_ids.contains(oid));
+                if item.overrides.len() != before_overrides {
+                    changed = true;
+                }
+                if removed_profile_ids.contains(pid) {
+                    changed = true;
+                    return false;
+                }
+                return true;
+            }
+            if item.task_id.as_deref() == Some(entry_task_id) {
+                let (removed, remaining) =
+                    strip_deprecated_tasks(&mut item.config, valid_subtask_ids);
+                if removed > 0 {
+                    changed = true;
+                    affected += 1;
+                    if remaining == Some(0) {
+                        return false;
+                    }
+                }
+            }
+            true
+        });
+
+        if changed {
+            let has_effective = group
+                .items
+                .iter()
+                .any(|item| !item.rules.as_ref().is_some_and(Vec::is_empty));
+            if original_enabled && !has_effective {
+                group.enabled = false;
+            }
+            save_group(tx, &group)?;
+        }
+    }
+
+    Ok(affected)
+}
+
 pub(super) fn archived_plugin_data(
     db: &Connection,
     game_id: Option<&str>,

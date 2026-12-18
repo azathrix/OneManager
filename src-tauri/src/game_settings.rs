@@ -1,4 +1,5 @@
 use super::{error_message, store, Group, Profile, Result, Scheduler};
+pub(crate) use super::store::strip_deprecated_tasks;
 use om_engine::{capture::CAPTURE_IDS, input::INPUT_IDS};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
@@ -321,7 +322,15 @@ impl Scheduler {
     }
 
     pub fn install_game(&self, id: &str, path: &str) -> Result<()> {
-        self.install_game_with_archive(id, path, None, false, "", chrono::Utc::now().timestamp_millis())
+        self.install_game_with_archive(
+            id,
+            path,
+            None,
+            None,
+            false,
+            "",
+            chrono::Utc::now().timestamp_millis(),
+        )
     }
 
     pub fn install_game_with_archive(
@@ -329,6 +338,7 @@ impl Scheduler {
         id: &str,
         path: &str,
         new_task_id: Option<&str>,
+        valid_subtask_ids: Option<&HashSet<&str>>,
         confirm_archive: bool,
         reason: &str,
         now: i64,
@@ -348,6 +358,9 @@ impl Scheduler {
                     return Err("新版本与现有任务表不兼容，请确认归档旧任务表后再安装。".into());
                 }
                 store::archive_incompatible_plugin_data(&tx, id, task_id, reason, now)?;
+            }
+            if let Some(valid_ids) = valid_subtask_ids {
+                store::prune_deprecated_tasks(&tx, id, task_id, valid_ids)?;
             }
         }
         let auto = crate::plugins::can_launch(id);
@@ -987,7 +1000,7 @@ mod tests {
 
         // 2. 未确认时拒绝安装且数据保持原样
         assert!(scheduler
-            .install_game_with_archive(GAME, "", Some("lua-flow"), false, "升级", NOW + 10)
+            .install_game_with_archive(GAME, "", Some("lua-flow"), None, false, "升级", NOW + 10)
             .unwrap_err()
             .contains("确认归档"));
         assert_eq!(
@@ -1003,7 +1016,15 @@ mod tests {
 
         // 3. 确认后原子归档旧表、清理组引用、重置 profile_order，但保留 runs / path / launch_on_demand
         scheduler
-            .install_game_with_archive(GAME, "", Some("lua-flow"), true, "升级至 0.4.0", NOW + 20)
+            .install_game_with_archive(
+                GAME,
+                "",
+                Some("lua-flow"),
+                None,
+                true,
+                "升级至 0.4.0",
+                NOW + 20,
+            )
             .unwrap();
 
         let snap = scheduler.snapshot().unwrap();
@@ -1048,5 +1069,115 @@ mod tests {
         assert_eq!(saved_refs.as_array().unwrap().len(), 2);
         assert!(archived[0].workspace_json.as_deref().unwrap().contains("keymap"));
         assert_eq!(scheduler.archived_plugin_data(None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn prunes_deprecated_tasks_and_cleans_empty_profiles_and_group_refs() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("prune_deprecated.sqlite3");
+        let mut scheduler = Scheduler::open(&file, NOW).unwrap();
+        scheduler.install_game(GAME, FIRST_PATH).unwrap();
+
+        let profile_a = Profile {
+            id: "profile-a".into(),
+            game_id: GAME.into(),
+            name: "表A".into(),
+            task_id: "lua-flow".into(),
+            config: json!({
+                "gamePath": FIRST_PATH,
+                "tasks": [
+                    { "id": "s1", "taskId": "check-window", "params": {} },
+                    { "id": "s2", "taskId": "claim-daily", "params": {} },
+                    "return-world"
+                ]
+            }),
+        };
+        let profile_b = Profile {
+            id: "profile-b".into(),
+            game_id: GAME.into(),
+            name: "表B".into(),
+            task_id: "lua-flow".into(),
+            config: json!({
+                "gamePath": FIRST_PATH,
+                "tasks": [
+                    { "id": "s1", "taskId": "check-window", "params": {} }
+                ]
+            }),
+        };
+        store::save_profile(&scheduler.db, &profile_a).unwrap();
+        store::save_profile(&scheduler.db, &profile_b).unwrap();
+
+        scheduler
+            .order_profiles(GAME, &[profile_b.id.clone(), profile_a.id.clone()])
+            .unwrap();
+
+        let group_b = group(
+            "group-b",
+            true,
+            Item {
+                launch_on_demand: false,
+                game_id: GAME.into(),
+                task_id: None,
+                config: json!({}),
+                profile_id: None,
+                profile_name: None,
+                overrides: Default::default(),
+                rules: Some(vec![ProfileRule {
+                    profile_id: profile_b.id.clone(),
+                    days: 127,
+                }]),
+            },
+        );
+        store::save_group(&scheduler.db, &group_b).unwrap();
+
+        // 构造一条已结束的历史运行记录
+        let mut historical_run = super::super::Run::new(
+            group_b.clone(),
+            super::super::Trigger::Manual,
+            NOW,
+            "2026-04-06".into(),
+        );
+        historical_run.status = RunStatus::Success;
+        historical_run.finished_at = Some(NOW + 1);
+        let run_id = historical_run.id.clone();
+        store::insert_run(&scheduler.db, &historical_run).unwrap();
+
+        // 以 valid_subtask_ids = {"claim-daily"} 执行清理（通过升级事务原子调用）
+        let valid: HashSet<&str> = HashSet::from(["claim-daily"]);
+        scheduler
+            .install_game_with_archive(
+                GAME,
+                "",
+                Some("lua-flow"),
+                Some(&valid),
+                false,
+                "升级清理弃用任务",
+                NOW + 10,
+            )
+            .unwrap();
+
+        let snap = scheduler.snapshot().unwrap();
+        assert_eq!(snap.profiles.len(), 1);
+        assert_eq!(snap.profiles[0].id, profile_a.id);
+        let remaining_tasks = snap.profiles[0].config["tasks"].as_array().unwrap();
+        assert_eq!(remaining_tasks.len(), 1);
+        assert_eq!(remaining_tasks[0]["taskId"], "claim-daily");
+
+        // 表 B 已删，调度组引用已清空且组定时被关闭
+        let g = snap.groups.iter().find(|g| g.id == "group-b").unwrap();
+        assert!(g.items.is_empty());
+        assert!(!g.enabled);
+
+        // runs 历史、game_installations.path 完好保留，profile_order 仅剩表 A
+        assert_eq!(snap.runs.len(), 1);
+        assert_eq!(snap.runs[0].id, run_id);
+        let gs = scheduler
+            .game_settings()
+            .unwrap()
+            .into_iter()
+            .find(|g| g.game_id == GAME)
+            .unwrap();
+        assert_eq!(gs.game_path, FIRST_PATH);
+        assert_eq!(gs.profile_order, vec![profile_a.id]);
     }
 }

@@ -1094,7 +1094,8 @@ pub fn install(
             return Err("新版本与现有任务表不兼容，请确认归档旧任务表后再安装。".into());
         }
     }
-    let compatible_items: Vec<_> = if needs_archive {
+    let valid_subtask_ids: HashSet<&str> = manifest.tasks.iter().map(|t| t.id.as_str()).collect();
+    let mut compatible_items: Vec<_> = if needs_archive {
         requirements
             .1
             .iter()
@@ -1104,6 +1105,18 @@ pub fn install(
     } else {
         requirements.1.clone()
     };
+    if !valid_subtask_ids.is_empty() {
+        compatible_items.retain_mut(|item| {
+            if item.task_id.as_deref() != Some(manifest.task_id.as_str()) {
+                return true;
+            }
+            let (removed, remaining) = crate::scheduler::game_settings::strip_deprecated_tasks(
+                &mut item.config,
+                &valid_subtask_ids,
+            );
+            !(removed > 0 && remaining == Some(0))
+        });
+    }
     if !compatible_items.is_empty() {
         let _ = plugins::describe_package(&package_target, entry.kind, id, &compatible_items)?;
     }
@@ -1133,6 +1146,7 @@ pub fn install(
             .as_str()
             .unwrap_or_default(),
         Some(&manifest.task_id),
+        Some(&valid_subtask_ids),
         confirm_archive,
         &archive_reason,
         chrono::Utc::now().timestamp_millis(),

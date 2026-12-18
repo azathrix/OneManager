@@ -201,13 +201,14 @@ async function main() {
   const { version } = readJson('package.json')
   const pluginsOnly = process.argv.includes('--plugins-only')
   const luaOnly = process.argv.includes('--lua-only')
+  const noNativePlugins = luaOnly || process.argv.includes('--no-native-plugins')
   const includeExamples = process.argv.includes('--include-examples')
   const previous = pluginsOnly || luaOnly || process.argv.includes('--reuse-plugins') ? readJson('registry/index.json') : null
   if ((pluginsOnly || luaOnly) && (previous.app?.id !== 'onemanager' || previous.app.version !== version ||
       createHash('sha256').update(readFileSync('registry/onemanager-' + version + '.exe')).digest('hex') !== previous.app.sha256)) {
     throw Error('现有管理器版本或摘要不匹配，无法单独更新插件')
   }
-  const activeNativePlugins = luaOnly ? [] : plugins
+  const activeNativePlugins = noNativePlugins ? [] : plugins
   const ui = new Map()
   mkdirSync('registry', { recursive: true })
   for (const plugin of activeNativePlugins) {
@@ -288,7 +289,7 @@ async function main() {
   const hasLuaPack = pluginEntries.some(entry => entry.kind === 'lua-pack')
   const index = {
     protocol: hasLuaPack ? 2 : 1,
-    app: (pluginsOnly || luaOnly) ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.3 修复：启动子进程隔离标准流避免破坏 Lua 协议、发布版启用管理员权限清单、优化任务表弹窗选任务布局，并配合鸣潮 0.4.1 修复启动器清晰度参数。', 'onemanager.exe'),
+    app: (pluginsOnly || luaOnly) ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.4 优化插件更新兼容性：更新时自动移除任务表中已弃用的子任务与空任务表，不再阻塞自动或手动升级，同时完整保留历史运行报告与游戏路径。', 'onemanager.exe'),
     plugins: pluginEntries,
   }
   writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

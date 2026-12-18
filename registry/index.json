@@ -11,12 +11,12 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.1",
-      "notes": "0.4.1 修复按需启动：通过 Wuthering Waves.exe 携带清晰度参数启动，并补齐多资源包与默认高清回退。",
+      "version": "0.4.2",
+      "notes": "0.4.2 补齐冷启动自动点击进入游戏与关闭月卡弹窗，修复索拉指南「素材获取」页识别与左侧纯图标「活跃度」页签点击。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.0",
       "taskId": "lua-flow",
-      "sha256": "adda6bcf32b16256ddbdafb6c25ee01336ea0ca4b469cbd38fd340a9dce734fd",
+      "sha256": "160c657d5203d43e98e9075a5df4f7a70a8cd2cf3f5ee3a00768fbadd335adae",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

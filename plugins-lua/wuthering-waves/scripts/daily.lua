@@ -85,6 +85,13 @@ local function execute_return_world(max_attempts, cfg)
     om.task.check_cancelled()
     local snap = ui.capture_and_inspect()
     om.task.watch("scene", snap.scene, "当前画面")
+    if type(snap.lines) == "table" then
+      local texts = {}
+      for i = 1, math.min(#snap.lines, 12) do
+        texts[#texts + 1] = tostring(snap.lines[i].text or "")
+      end
+      om.task.log("debug", "OCR 行数=" .. tostring(#snap.lines) .. "：" .. table.concat(texts, " | "))
+    end
 
     if snap.scene == "world" then
       local stable = ui.read_stable_scene({
@@ -153,6 +160,13 @@ function M.run_check_window(step_id, _params)
 
     local snap = ui.capture_and_inspect()
     om.task.watch("scene", snap.scene, "当前画面")
+    if type(snap.lines) == "table" then
+      local texts = {}
+      for i = 1, math.min(#snap.lines, 12) do
+        texts[#texts + 1] = tostring(snap.lines[i].text or "")
+      end
+      om.task.log("debug", "OCR 行数=" .. tostring(#snap.lines) .. "：" .. table.concat(texts, " | "))
+    end
 
     if snap.activity ~= nil then
       om.task.watch("activity", snap.activity.score or -1, "当前活跃度")
@@ -194,40 +208,53 @@ function M.run_claim_daily(step_id, params)
     om.task.watch("input_backend", ready.input_backend, "输入后端")
     require_input_ready(ready)
 
-    -- 1. 两帧稳定识别当前画面。
-    local stable, snap = ui.read_stable_scene({
-      timeout_ms = cfg.step_timeout_ms,
+    -- 1. 冷启动自动等待加载、点击进入游戏、关闭月卡/奖励弹窗，直到进入大世界/指南/活跃度页。
+    local login_timeout = cfg.step_timeout_ms
+    if login_timeout >= 5000 and login_timeout < 90000 then
+      login_timeout = 90000
+    end
+    local snap = nil
+    local last_click_at = -1
+    local entered_ready = om.task.wait_until(function()
+      local cur = ui.capture_and_inspect()
+      snap = cur
+      om.task.watch("scene", cur.scene, "当前画面")
+      if cur.scene == "auth_required" then
+        error("检测到登录验证或客户端更新弹窗，请手动处理。")
+      end
+      if cur.scene == "world" or cur.scene == "guide_menu" or cur.scene == "daily_activity" then
+        return true
+      end
+      local now = os.clock()
+      if cur.scene == "login_screen" then
+        if last_click_at < 0 or (now - last_click_at) >= 2.5 then
+          om.task.progress("检测到登录界面，点击进入游戏")
+          om.task.log("info", "检测到登录界面，点击进入游戏")
+          om.input.click_box(om.asset.box("login_enter"))
+          last_click_at = now
+        end
+        return false
+      end
+      if cur.scene == "monthly_card" or cur.scene == "reward_popup" then
+        if last_click_at < 0 or (now - last_click_at) >= 1.5 then
+          om.task.progress("关闭月卡或奖励弹窗")
+          om.task.log("info", "关闭弹窗：" .. cur.scene)
+          om.input.click_box(om.asset.box("blank_dismiss"))
+          last_click_at = now
+        end
+        return false
+      end
+      om.task.progress("等待游戏加载进入大世界…")
+      return false
+    end, {
+      timeout_ms = login_timeout,
       interval_ms = cfg.sample_interval_ms,
       stable_frames = 2,
-      allow_unknown = false,
     })
-    om.task.watch("scene", snap.scene, "当前画面")
-    if not stable then
-      error("未能连续两帧确认当前游戏画面（需处于大世界、索拉指南或活跃度页）。")
+    if not entered_ready or not snap then
+      error("等待进入游戏超时，未能连续两帧确认当前游戏画面（需处于大世界、索拉指南或活跃度页）。")
     end
     check_danger(snap.lines)
-
-    -- 2. 若当前在奖励弹窗，先关闭并重新识别。
-    if snap.scene == "reward_popup" then
-      local closed = ui.dismiss_reward_popup(cfg.back_key, {
-        timeout_ms = cfg.step_timeout_ms,
-        interval_ms = cfg.sample_interval_ms,
-      })
-      if not closed then
-        error("无法关闭当前奖励弹窗。")
-      end
-      stable, snap = ui.read_stable_scene({
-        timeout_ms = cfg.step_timeout_ms,
-        interval_ms = cfg.sample_interval_ms,
-        stable_frames = 2,
-        allow_unknown = false,
-      })
-      om.task.watch("scene", snap.scene, "当前画面")
-      if not stable then
-        error("关闭弹窗后未能确认当前页面。")
-      end
-      check_danger(snap.lines)
-    end
 
     -- 3. 若在大世界，按索拉指南快捷键打开指南。
     if snap.scene == "world" then
@@ -248,15 +275,17 @@ function M.run_claim_daily(step_id, params)
       check_danger(snap.lines)
     end
 
-    -- 4. 若在索拉指南其他页，点击「活跃度」标签页。
+    -- 4. 若在索拉指南其他页，点击「活跃度」标签页（优先匹配文字，纯图标侧栏点击首项图标）。
     if snap.scene == "guide_menu" then
       local tab = ui.find_text(snap.lines, { "活跃度", "日常活跃度", "活跃任务" }, false)
-      if not tab then
-        error("索拉指南界面未识别到「活跃度」入口。")
-      end
       om.task.progress("切换至活跃度页")
-      om.task.log("info", "点击索拉指南中的「活跃度」入口")
-      om.input.click_box(tab)
+      if tab then
+        om.task.log("info", "点击索拉指南中的「活跃度」文字入口")
+        om.input.click_box(tab)
+      else
+        om.task.log("info", "索拉指南为图标侧栏，点击首个「活跃度」图标页签")
+        om.input.click_box(om.asset.box("guide_tab_activity"))
+      end
       local entered, next_snap = ui.read_stable_scene({
         timeout_ms = cfg.step_timeout_ms,
         interval_ms = cfg.sample_interval_ms,

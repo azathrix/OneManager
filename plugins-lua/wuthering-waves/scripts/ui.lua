@@ -20,6 +20,37 @@ local DANGER_KEYWORDS = {
   "兑换码",
 }
 
+local AUTH_REQUIRED_KEYWORDS = {
+  "验证码",
+  "滑块",
+  "扫码登录",
+  "请输入密码",
+  "输入手机号",
+  "手机验证码",
+  "立即更新",
+  "重新启动",
+  "重启游戏",
+  "需要更新",
+  "实名认证",
+}
+
+local LOGIN_SCREEN_KEYWORDS = {
+  "点击进入游戏",
+  "点击任意位置进入",
+  "进入游戏",
+  "开始游戏",
+  "点击连接",
+  "切换账号",
+  "用户中心",
+  "登出",
+}
+
+local MONTHLY_CARD_KEYWORDS = {
+  "月相观测卡",
+  "今日可领取",
+  "每日可领取",
+}
+
 local REWARD_POPUP_KEYWORDS = {
   "获得物品",
   "获得奖励",
@@ -41,6 +72,7 @@ local EXIT_DIALOG_KEYWORDS = {
 
 local DAILY_DETAIL_KEYWORDS = {
   "每日",
+  "今日活跃度",
   "领取",
   "全部领取",
   "一键领取",
@@ -49,6 +81,7 @@ local DAILY_DETAIL_KEYWORDS = {
   "已领取",
   "全部已领取",
   "已全部领取",
+  "已完成",
   "前往",
   "活跃度奖励",
   "活跃任务",
@@ -57,14 +90,27 @@ local DAILY_DETAIL_KEYWORDS = {
 local GUIDE_MENU_KEYWORDS = {
   "索拉指南",
   "索拉指引",
+  "素材获取",
+  "培养目标",
+  "模拟领域",
+  "凝素领域",
+  "讨伐强敌",
+  "战歌重奏",
+  "无音清剿",
+  "残象聚落",
+  "所需材料",
+  "声骸培养",
   "周期挑战",
+  "漂泊日志",
   "残象探寻",
+  "全息战略",
   "养成指南",
   "日常活动",
 }
 
 local WORLD_HUD_KEYWORDS = {
   "UID",
+  "特征码",
   "Lv.",
   "Lv",
   "探索",
@@ -191,7 +237,7 @@ local function has_milestone_ticks(lines)
   return hits >= 2
 end
 
---- 判断是否存在大世界 HUD 文本特征（如距离 "120m"、角色等级、UID 等）。
+--- 判断是否存在大世界 HUD 文本特征（如距离 "4550米" / "120m"、延迟 "45ms"、血条、等级、特征码等）。
 local function has_world_hud(lines)
   if M.has_any_text(lines, WORLD_HUD_KEYWORDS, false) then
     return true
@@ -199,7 +245,14 @@ local function has_world_hud(lines)
   for _, line in ipairs(lines) do
     if type(line) == "table" then
       local c = M.compact(line.text)
-      if c:match("^%d+m$") or c:match("^%d+/%d+$") then
+      if c:match("^%d+m$")
+        or c:match("%d+米")
+        or c:match("%d+ms$")
+        or c:match("^%d+/%d+$")
+        or c:match("[Ll][Vv]%.?%d+")
+        or c:match("特征码")
+        or (line.y >= 0.90 and line.x >= 0.78 and c:match("%d%d%d%d%d%d%d+"))
+      then
         return true
       end
     end
@@ -213,6 +266,14 @@ function M.classify_scene(lines)
     return "unknown"
   end
 
+  if M.has_any_text(lines, AUTH_REQUIRED_KEYWORDS, false) then
+    return "auth_required"
+  end
+
+  if M.has_any_text(lines, MONTHLY_CARD_KEYWORDS, false) then
+    return "monthly_card"
+  end
+
   if M.has_any_text(lines, REWARD_POPUP_KEYWORDS, false) then
     return "reward_popup"
   end
@@ -221,13 +282,17 @@ function M.classify_scene(lines)
     return "exit_dialog"
   end
 
-  local has_activity = M.has_any_text(lines, { "活跃度", "日常活跃度", "活跃任务" }, false)
+  local has_activity = M.has_any_text(lines, { "活跃度", "日常活跃度", "活跃任务", "今日活跃度" }, false)
   if has_activity and (M.has_any_text(lines, DAILY_DETAIL_KEYWORDS, false) or has_milestone_ticks(lines)) then
     return "daily_activity"
   end
 
   if M.has_any_text(lines, GUIDE_MENU_KEYWORDS, false) then
     return "guide_menu"
+  end
+
+  if M.has_any_text(lines, LOGIN_SCREEN_KEYWORDS, false) then
+    return "login_screen"
   end
 
   if has_world_hud(lines) then

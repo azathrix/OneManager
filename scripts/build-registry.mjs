@@ -177,7 +177,27 @@ async function main() {
   if (process.platform !== 'win32') throw new Error('请在 Windows 上构建仓库。')
   const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
   const manifests = 'src-tauri/src/plugins/'
-  const plugins = readdirSync(manifests).filter(file => file.endsWith('.json')).sort().map(file => readJson(manifests + file))
+  const luaPluginsDir = 'plugins-lua'
+  const luaPluginIds = new Set()
+  const luaPluginDirs = []
+  if (existsSync(luaPluginsDir)) {
+    for (const dirent of readdirSync(luaPluginsDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (!dirent.isDirectory()) continue
+      const dir = join(luaPluginsDir, dirent.name)
+      const manifestPath = join(dir, 'manifest.json')
+      if (!existsSync(manifestPath)) continue
+      const manifest = readJson(manifestPath)
+      if (manifest.gameId) {
+        luaPluginIds.add(manifest.gameId)
+        luaPluginDirs.push(dir)
+      }
+    }
+  }
+  const plugins = readdirSync(manifests)
+    .filter(file => file.endsWith('.json'))
+    .sort()
+    .map(file => readJson(manifests + file))
+    .filter(plugin => !luaPluginIds.has(plugin.gameId))
   const { version } = readJson('package.json')
   const pluginsOnly = process.argv.includes('--plugins-only')
   const includeExamples = process.argv.includes('--include-examples')
@@ -241,6 +261,18 @@ async function main() {
   }
 
   const pluginEntries = plugins.map(pluginEntry)
+  for (const dir of luaPluginDirs) {
+    const packed = packLuaPlugin(dir, 'registry')
+    const id = packed.entry.id
+    const coverPath = 'src/assets/games/' + id + '.jpg'
+    const iconPath = 'src/assets/games/' + id + '-icon.jpg'
+    pluginEntries.push({
+      ...packed.entry,
+      ...(existsSync(coverPath) ? { coverSha256: artwork(id, '') } : {}),
+      ...(existsSync(iconPath) ? { iconSha256: artwork(id, '-icon') } : {}),
+    })
+  }
+  pluginEntries.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   if (includeExamples && existsSync('examples-lua')) {
     for (const dirent of readdirSync('examples-lua', { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       if (!dirent.isDirectory()) continue
@@ -254,7 +286,7 @@ async function main() {
   const hasLuaPack = pluginEntries.some(entry => entry.kind === 'lua-pack')
   const index = {
     protocol: hasLuaPack ? 2 : 1,
-    app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '支持自动下载、重启更新与失败回滚，已启用插件可独立更新。控制台支持单条删除及按筛选清理运行报告。', 'onemanager.exe'),
+    app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '升级至 0.4.x 通用 Lua 插件框架：新增 Lua 5.4 运行时、纯 Rust 模板匹配、通用 OCR/ONNX 推理、环境依赖管理、采集调试工作台与旧表归档确认。', 'onemanager.exe'),
     plugins: pluginEntries,
   }
   writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

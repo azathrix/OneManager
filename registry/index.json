@@ -1,20 +1,22 @@
 {
-  "protocol": 1,
+  "protocol": 2,
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.3.42",
-    "notes": "支持自动下载、重启更新与失败回滚，已启用插件可独立更新。控制台支持单条删除及按筛选清理运行报告。",
-    "sha256": "4f7cae1a8f6a9cec41c313c6bed4033661a5eba2901b4e5aa8788076cb5098dd"
+    "version": "0.4.2",
+    "notes": "升级至 0.4.x 通用 Lua 插件框架：新增 Lua 5.4 运行时、纯 Rust 模板匹配、通用 OCR/ONNX 推理、环境依赖管理、采集调试工作台与旧表归档确认。",
+    "sha256": "ed76e28515f628f4d59793e68382265d81d972f8610ec77cdfda902b49311554"
   },
   "plugins": [
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.3.41",
-      "notes": "支持指南按同排材料或套装查找副本，新增动态补日常、跨表去重与本轮结束退出选项。轮次功能需管理器 0.3.41。",
-      "sha256": "5a8391f50f149ffe6f7808902bae9d057bc058a1700c7b6c00c16a76db1e390c",
-      "uiSha256": "a4232d72f5165972f0f05c638ef26953dab4631b2e1c476e2246d22048bbedf4",
+      "version": "0.4.0",
+      "notes": "0.4.0 鸣潮 Lua 插件首版：支持只读画面检查、日常活跃度领奖、回执核对与安全返回大世界。",
+      "kind": "lua-pack",
+      "minEngineVersion": "0.4.0",
+      "taskId": "lua-flow",
+      "sha256": "8cd555c370c363317cfed662ba41390b35d6da00862375b51524511fb06f2031",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

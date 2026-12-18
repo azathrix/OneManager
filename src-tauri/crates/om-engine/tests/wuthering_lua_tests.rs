@@ -18,7 +18,10 @@ use std::{
     collections::HashMap,
     fs,
     path::PathBuf,
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
 };
 use tempfile::TempDir;
 
@@ -218,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.2");
+    assert_eq!(pkg.manifest.version, "0.4.3");
     assert_eq!(pkg.manifest.task_id, "lua-flow");
     assert_eq!(pkg.manifest.client.mode, ClientMode::Win32);
     assert_eq!(pkg.manifest.client.executable, "Client-Win64-Shipping.exe");
@@ -247,6 +250,12 @@ fn wuthering_manifest_and_schema_valid() {
         .validate_task_params("check-window", &json!({}))
         .unwrap();
     assert_eq!(check_params, json!({}));
+
+    let login_params = pkg
+        .manifest
+        .validate_task_params("auto-login", &json!({}))
+        .unwrap();
+    assert_eq!(login_params, json!({}));
 
     let claim_params = pkg
         .manifest
@@ -281,6 +290,11 @@ fn wuthering_manifest_and_schema_valid() {
         "reward_popup",
         "exit_dialog",
         "world_hud",
+        "guide_tab_activity",
+        "guide_icon_world",
+        "login_enter",
+        "login_connect_bottom",
+        "blank_dismiss",
     ] {
         assert!(
             catalog.boxes.contains_key(box_name),
@@ -612,4 +626,325 @@ fn wuthering_resolve_launch_args_reads_ui_state_and_fallback_manifest() {
             "case game={game}, active={active_bundle}, recent={recent_bundle}"
         );
     }
+}
+
+/// 模拟冷启动自动登录流程：unknown（加载）→ privacy_dialog（点同意）→ login_screen（点进入游戏）→ monthly_card（点关闭）→ world。
+struct AutoLoginReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+    calls: AtomicUsize,
+}
+
+impl AutoLoginReplayOcr {
+    fn current_stage(&self) -> usize {
+        let call_idx = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call_idx < 2 {
+            return 0; // 前两帧模拟游戏加载中（unknown）
+        }
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 1usize; // 1: privacy_dialog, 2: login_screen, 3: monthly_card, 4: world
+        for ev in events.iter() {
+            match (stage, ev) {
+                // 隐私协议弹窗点击「同意」(0.56..0.66, 0.60..0.65)
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.56..=0.66).contains(x) && (0.60..=0.65).contains(y) => {
+                    stage = 2;
+                }
+                // 登录界面点击「点击进入游戏」(0.42..0.58, 0.70..0.76)
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.42..=0.58).contains(x) && (0.70..=0.76).contains(y) => {
+                    stage = 3;
+                }
+                // 月卡弹窗点击 blank_dismiss (0.45..0.55, 0.88..0.94)
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.45..=0.55).contains(x) && (0.88..=0.94).contains(y) => {
+                    stage = 4;
+                }
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for AutoLoginReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 => vec![],
+            1 => vec![
+                ocr_line("用户协议与隐私政策", 0.34, 0.32, 0.32, 0.05),
+                ocr_line("同意", 0.56, 0.60, 0.10, 0.05),
+                ocr_line("拒绝", 0.34, 0.60, 0.10, 0.05),
+            ],
+            2 => vec![
+                ocr_line("切换账号", 0.88, 0.12, 0.08, 0.04),
+                ocr_line("点击进入游戏", 0.42, 0.70, 0.16, 0.06),
+            ],
+            3 => vec![
+                ocr_line("月相观测卡", 0.42, 0.25, 0.16, 0.05),
+                ocr_line("今日可领取", 0.43, 0.60, 0.14, 0.04),
+            ],
+            _ => vec![
+                ocr_line("特征码 100000001", 0.84, 0.96, 0.14, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("4550米", 0.12, 0.20, 0.06, 0.03),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+#[test]
+fn wuthering_auto_login_handles_loading_login_privacy_and_monthly_card() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(AutoLoginReplayOcr {
+        input_log: Arc::clone(&input_log),
+        calls: AtomicUsize::new(0),
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-auto-login",
+                "taskId": "auto-login",
+                "enabled": true,
+                "params": {}
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "auto-login 应成功进入大世界，实际：{}", res.message);
+
+    let events = input_log.lock().unwrap();
+    let clicked_agree = events.iter().position(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                x,
+                y
+            } if (0.56..=0.66).contains(x) && (0.60..=0.65).contains(y)
+        )
+    });
+    let clicked_login = events.iter().position(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                x,
+                y
+            } if (0.42..=0.58).contains(x) && (0.70..=0.76).contains(y)
+        )
+    });
+    let clicked_monthly = events.iter().position(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                x,
+                y
+            } if (0.45..=0.55).contains(x) && (0.88..=0.94).contains(y)
+        )
+    });
+
+    assert!(clicked_agree.is_some(), "缺少点击隐私协议「同意」事件：{events:?}");
+    assert!(clicked_login.is_some(), "缺少点击「点击进入游戏」事件：{events:?}");
+    assert!(clicked_monthly.is_some(), "缺少关闭月卡弹窗点击事件：{events:?}");
+    assert!(clicked_agree.unwrap() < clicked_login.unwrap());
+    assert!(clicked_login.unwrap() < clicked_monthly.unwrap());
+}
+
+/// 模拟大世界按 F2 无响应后，自动 Alt+点击 guide_icon_world 进入纯图标侧栏「素材获取」页，再点 guide_tab_activity 进入活跃度页。
+struct F2FallbackReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl F2FallbackReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize; // 0: world, 1: guide_menu (纯图标侧栏素材获取页), 2: daily_activity (已领完)
+        let mut alt_down = false;
+        for ev in events.iter() {
+            match ev {
+                InputEvent::Key { vk: 0x12, down } => {
+                    alt_down = *down;
+                }
+                // F2 (0x71) 无响应：保持 stage == 0
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    down: false,
+                    x,
+                    y,
+                } if stage == 0
+                    && alt_down
+                    && (0.755..=0.785).contains(x)
+                    && (0.03..=0.07).contains(y) =>
+                {
+                    stage = 1;
+                }
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    down: false,
+                    x,
+                    y,
+                } if stage == 1
+                    && (0.025..=0.057).contains(x)
+                    && (0.145..=0.207).contains(y) =>
+                {
+                    stage = 2;
+                }
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for F2FallbackReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 => vec![
+                ocr_line("特征码 100000001", 0.84, 0.96, 0.14, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("4550米", 0.12, 0.20, 0.06, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.08, 0.05, 0.10, 0.04),
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("模拟领域", 0.20, 0.28, 0.10, 0.04),
+                ocr_line("凝素领域", 0.20, 0.38, 0.10, 0.04),
+            ],
+            _ => vec![
+                ocr_line("活跃度 100", 0.08, 0.10, 0.12, 0.04),
+                ocr_line("每日任务", 0.30, 0.20, 0.10, 0.04),
+                ocr_line("全部已领取", 0.84, 0.85, 0.11, 0.05),
+                ocr_line("20", 0.36, 0.90, 0.03, 0.03),
+                ocr_line("100", 0.88, 0.90, 0.04, 0.03),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+#[test]
+fn wuthering_guide_menu_icon_sidebar_and_f2_fallback_work() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(F2FallbackReplayOcr {
+        input_log: Arc::clone(&input_log),
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-f2-fallback",
+                "taskId": "claim-daily",
+                "enabled": true,
+                "params": {
+                    "claimTasks": true,
+                    "claimMilestones": true,
+                    "returnToWorld": false
+                }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "F2 回退与纯图标侧栏切换应成功，实际：{}", res.message);
+
+    let events = input_log.lock().unwrap();
+    let pressed_f2 = events
+        .iter()
+        .position(|e| matches!(e, InputEvent::Key { vk: 0x71, down: false }));
+    let alt_down = events
+        .iter()
+        .position(|e| matches!(e, InputEvent::Key { vk: 0x12, down: true }));
+    let clicked_guide_icon = events.iter().position(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                x,
+                y
+            } if (0.755..=0.785).contains(x) && (0.03..=0.07).contains(y)
+        )
+    });
+    let alt_up = events
+        .iter()
+        .position(|e| matches!(e, InputEvent::Key { vk: 0x12, down: false }));
+    let clicked_icon_tab = events.iter().position(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                down: false,
+                x,
+                y
+            } if (0.025..=0.057).contains(x) && (0.145..=0.207).contains(y)
+        )
+    });
+
+    assert!(pressed_f2.is_some(), "缺少先尝试按 F2 事件：{events:?}");
+    assert!(alt_down.is_some(), "缺少 Alt 按下事件：{events:?}");
+    assert!(clicked_guide_icon.is_some(), "缺少 Alt+点击右上角指南图标事件：{events:?}");
+    assert!(alt_up.is_some(), "缺少 Alt 释放事件：{events:?}");
+    assert!(clicked_icon_tab.is_some(), "缺少点击纯图标侧栏首项事件：{events:?}");
+
+    assert!(pressed_f2.unwrap() < alt_down.unwrap());
+    assert!(alt_down.unwrap() < clicked_guide_icon.unwrap());
+    assert!(clicked_guide_icon.unwrap() < alt_up.unwrap());
+    assert!(alt_up.unwrap() < clicked_icon_tab.unwrap());
+
+    let progress = sink.progress.lock().unwrap();
+    assert!(
+        progress.iter().any(|p| matches!(
+            p,
+            Progress::Step {
+                id,
+                status: StepStatus::Skipped,
+                ..
+            } if id == "row-f2-fallback"
+        )),
+        "已领完状态应上报 Skipped，实际：{progress:?}"
+    );
 }

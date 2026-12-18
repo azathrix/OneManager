@@ -11,12 +11,12 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.2",
-      "notes": "0.4.2 补齐冷启动自动点击进入游戏与关闭月卡弹窗，修复索拉指南「素材获取」页识别与左侧纯图标「活跃度」页签点击。",
+      "version": "0.4.3",
+      "notes": "0.4.3 参照 OK-WW BaseWWTask 建立公共任务底座 base.lua，新增「自动登录进大世界」任务，补齐隐私协议弹窗处理与 F2 无响应时 Alt+点击索拉指南图标回退。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.0",
       "taskId": "lua-flow",
-      "sha256": "160c657d5203d43e98e9075a5df4f7a70a8cd2cf3f5ee3a00768fbadd335adae",
+      "sha256": "e7907b9a6e089be0fe7320c951ad8941d923980c618d7a62ca0634980ca6bbd5",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     },

@@ -1,9 +1,10 @@
--- 鸣潮 Lua 自动化插件入口脚本（0.4.2 首版）。
+-- 鸣潮 Lua 自动化插件入口脚本（0.4.3）。
 
 local daily = require("daily")
 
 local handlers = {
   ["check-window"] = daily.run_check_window,
+  ["auto-login"] = daily.run_auto_login,
   ["claim-daily"] = daily.run_claim_daily,
   ["return-world"] = daily.run_return_world,
 }

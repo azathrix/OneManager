@@ -21,6 +21,7 @@ local DANGER_KEYWORDS = {
 }
 
 local AUTH_REQUIRED_KEYWORDS = {
+  "+86",
   "验证码",
   "滑块",
   "扫码登录",
@@ -30,6 +31,7 @@ local AUTH_REQUIRED_KEYWORDS = {
   "立即更新",
   "重新启动",
   "重启游戏",
+  "游戏即将重启",
   "需要更新",
   "实名认证",
 }
@@ -280,6 +282,10 @@ function M.classify_scene(lines)
 
   if M.has_any_text(lines, EXIT_DIALOG_KEYWORDS, false) then
     return "exit_dialog"
+  end
+
+  if M.has_any_text(lines, { "同意" }, false) and M.has_any_text(lines, { "隐私" }, false) then
+    return "privacy_dialog"
   end
 
   local has_activity = M.has_any_text(lines, { "活跃度", "日常活跃度", "活跃任务", "今日活跃度" }, false)

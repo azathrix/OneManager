@@ -221,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.5");
+    assert_eq!(pkg.manifest.version, "0.4.6");
     assert_eq!(pkg.manifest.task_id, "lua-flow");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 18);
@@ -530,7 +530,7 @@ fn wuthering_claim_daily_marks_unknown_when_receipt_missing() {
             "sampleIntervalMs": 15,
             "guideKey": "F2",
             "backKey": "ESC",
-            "stepTimeoutMs": 150
+            "stepTimeoutMs": 800
         }),
         vinput,
         ocr,

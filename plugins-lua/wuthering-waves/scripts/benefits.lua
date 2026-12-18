@@ -405,10 +405,27 @@ function M.run_claim_mail(step_id, params)
       return { status = "skipped", message = msg }
     end
 
-    -- 6. 点击领取并严格核对回执。
+    -- 6. 点击领取并核对回执（鸣潮邮件页的「全部领取」常驻显示，无未领附件时点击无弹窗，按无附件跳过处理）。
     om.task.progress("领取邮件附件")
-    local verified, detail = click_and_verify_claim(claim_btn, cfg, labels, false, is_mail_page)
+    local mail_wait_cfg = {
+      sample_interval_ms = cfg.sample_interval_ms,
+      back_key = cfg.back_key,
+      step_timeout_ms = claim_all and math.min(cfg.step_timeout_ms, 3000) or cfg.step_timeout_ms,
+    }
+    local verified, detail = click_and_verify_claim(claim_btn, mail_wait_cfg, labels, false, is_mail_page)
     if not verified then
+      if claim_all then
+        local after_snap = ui.capture_and_inspect()
+        if is_mail_page(after_snap) then
+          local msg = "暂无可领取邮件附件，已跳过"
+          om.task.log("info", msg)
+          if return_to_world then
+            om.task.progress("返回大世界")
+            base.ensure_main({ esc = true, max_esc_attempts = 5 }, cfg)
+          end
+          return { status = "skipped", message = msg }
+        end
+      end
       return { status = "unknown", message = detail }
     end
 

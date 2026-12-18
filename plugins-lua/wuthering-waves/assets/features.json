@@ -115,6 +115,17 @@
       },
       "threshold": 0.82,
       "description": "大世界右侧 3 号位角色白色数字徽标"
+    },
+    "btn_claim_daily": {
+      "template": "templates/btn_claim_daily.png",
+      "box": {
+        "x": 0.8,
+        "y": 0.18,
+        "w": 0.18,
+        "h": 0.65
+      },
+      "threshold": 0.8,
+      "description": "活跃度页右侧黄色「领取」按钮"
     }
   }
 }

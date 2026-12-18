@@ -370,7 +370,25 @@ function M.parse_activity(lines)
     end
   end
 
-  -- 2. 若「活跃度」与数值分在相邻两行，则匹配位于其附近的纯数字行（避开底部刻度）。
+  -- 2. 若「活跃度」与数值分在相邻两行，优先检查左下角总活跃度数字区域（x: 0.15..0.29, y: 0.81..0.89），
+  -- 兼容 Windows OCR 将 100 误插标点为 "一 1 ． 00" 的情况。
+  if result.score == nil then
+    for _, line in ipairs(lines) do
+      if type(line) == "table" then
+        local lx = tonumber(line.x) or 0
+        local ly = tonumber(line.y) or 0
+        if lx >= 0.15 and lx <= 0.29 and ly >= 0.81 and ly <= 0.89 then
+          local digits = M.compact(line.text):gsub("%D+", "")
+          local num = tonumber(digits)
+          if num ~= nil and num <= 200 then
+            result.score = num
+            break
+          end
+        end
+      end
+    end
+  end
+
   if result.score == nil and activity_label ~= nil then
     for _, line in ipairs(lines) do
       if type(line) == "table" and line ~= activity_label then
@@ -443,6 +461,33 @@ function M.capture_and_inspect(box_name)
   local activity = nil
   if scene == "daily_activity" then
     activity = M.parse_activity(lines)
+    -- 补充模板匹配黄色「领取」按钮，避免 Windows OCR 漏读黄底黑字按钮。
+    local ok_feat = pcall(om.asset.feature, "btn_claim_daily")
+    if ok_feat then
+      local ok_match, hits = pcall(om.vision.find_template, frame, "btn_claim_daily", { max_results = 6 })
+      if ok_match and type(hits) == "table" then
+        for _, hit in ipairs(hits) do
+          local dup = false
+          for _, existing in ipairs(activity.task_claim_buttons) do
+            if math.abs((existing.y or 0) - (hit.y or 0)) < 0.03 then
+              dup = true
+              break
+            end
+          end
+          if not dup then
+            activity.task_claim_buttons[#activity.task_claim_buttons + 1] = {
+              text = "领取",
+              x = hit.x,
+              y = hit.y,
+              w = hit.w,
+              h = hit.h,
+              score = hit.score,
+            }
+          end
+        end
+        activity.claimable_count = #activity.all_claim_buttons + #activity.task_claim_buttons + #activity.milestone_claim_buttons
+      end
+    end
   end
   return {
     scene = scene,

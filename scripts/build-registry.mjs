@@ -200,15 +200,17 @@ async function main() {
     .filter(plugin => !luaPluginIds.has(plugin.gameId))
   const { version } = readJson('package.json')
   const pluginsOnly = process.argv.includes('--plugins-only')
+  const luaOnly = process.argv.includes('--lua-only')
   const includeExamples = process.argv.includes('--include-examples')
-  const previous = pluginsOnly || process.argv.includes('--reuse-plugins') ? readJson('registry/index.json') : null
-  if (pluginsOnly && (previous.app?.id !== 'onemanager' || previous.app.version !== version ||
+  const previous = pluginsOnly || luaOnly || process.argv.includes('--reuse-plugins') ? readJson('registry/index.json') : null
+  if ((pluginsOnly || luaOnly) && (previous.app?.id !== 'onemanager' || previous.app.version !== version ||
       createHash('sha256').update(readFileSync('registry/onemanager-' + version + '.exe')).digest('hex') !== previous.app.sha256)) {
     throw Error('现有管理器版本或摘要不匹配，无法单独更新插件')
   }
+  const activeNativePlugins = luaOnly ? [] : plugins
   const ui = new Map()
   mkdirSync('registry', { recursive: true })
-  for (const plugin of plugins) {
+  for (const plugin of activeNativePlugins) {
     const previousUI = published(plugin.gameId, plugin.version)?.uiSha256
     if (previousUI) {
       const bytes = readFileSync('registry/' + previousUI + '.js')
@@ -225,14 +227,14 @@ async function main() {
     if (process.argv.includes('--rebuild=' + id)) return undefined
     return previous?.plugins.find(item => item.id === id && item.version === version)
   }
-  for (const plugin of plugins) {
+  for (const plugin of activeNativePlugins) {
     if (published(plugin.gameId, plugin.version)) continue
     // tauri-build also embeds Windows version information into example binaries.
     const config = { version: plugin.version, productName: 'OneManager ' + plugin.gameId }
     execFileSync('cargo', ['build', '--manifest-path', 'src-tauri/Cargo.toml', '--release', '--locked',
       '--example', plugin.gameId], { stdio: 'inherit', env: { ...process.env, TAURI_CONFIG: JSON.stringify(config) } })
   }
-  if (!pluginsOnly) execFileSync(process.execPath, ['node_modules/@tauri-apps/cli/tauri.js', 'build', '--no-bundle', '--', '--locked'], { stdio: 'inherit' })
+  if (!pluginsOnly && !luaOnly) execFileSync(process.execPath, ['node_modules/@tauri-apps/cli/tauri.js', 'build', '--no-bundle', '--', '--locked'], { stdio: 'inherit' })
 
   function bundle(id, name, version, notes, path) {
     const bytes = readFileSync(release + path)
@@ -260,7 +262,7 @@ async function main() {
     return { ...entry, notes, uiSha256: ui.get(id), coverSha256: artwork(id, ''), iconSha256: artwork(id, '-icon') }
   }
 
-  const pluginEntries = plugins.map(pluginEntry)
+  const pluginEntries = activeNativePlugins.map(pluginEntry)
   for (const dir of luaPluginDirs) {
     const packed = packLuaPlugin(dir, 'registry')
     const id = packed.entry.id
@@ -286,7 +288,7 @@ async function main() {
   const hasLuaPack = pluginEntries.some(entry => entry.kind === 'lua-pack')
   const index = {
     protocol: hasLuaPack ? 2 : 1,
-    app: pluginsOnly ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.3 修复：启动子进程隔离标准流避免破坏 Lua 协议、发布版启用管理员权限清单、优化任务表弹窗选任务布局，并配合鸣潮 0.4.1 修复启动器清晰度参数。', 'onemanager.exe'),
+    app: (pluginsOnly || luaOnly) ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.3 修复：启动子进程隔离标准流避免破坏 Lua 协议、发布版启用管理员权限清单、优化任务表弹窗选任务布局，并配合鸣潮 0.4.1 修复启动器清晰度参数。', 'onemanager.exe'),
     plugins: pluginEntries,
   }
   writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

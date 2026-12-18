@@ -515,9 +515,9 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     await expect(id('profile-name')).toHaveValue('日常领奖');
     await expect(id('task-row')).toHaveCount(1);
 
-    // 5. 验证游戏设置页：版本 0.4.4、路径保留及采集/输入方式可选
+    // 5. 验证游戏设置页：版本 0.4.5、路径保留及采集/输入方式可选
     await id('game-settings-tab').click();
-    await expect(id('plugin-version')).toHaveText('v0.4.4');
+    await expect(id('plugin-version')).toHaveText('v0.4.5');
     await expect(id('field-gamePath')).toHaveValue(savedPath);
     await expect(id('field-captureBackend')).toHaveValue('');
     await expect(id('field-captureBackend')).toContainText('WGC');

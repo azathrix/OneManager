@@ -122,6 +122,19 @@ local WORLD_HUD_KEYWORDS = {
   "潮汐任务",
 }
 
+local SUB_MENU_KEYWORDS = {
+  "全部邮件",
+  "邮件列表",
+  "暂无邮件",
+  "暂无可领取附件",
+  "先约电台",
+  "电台任务",
+  "电台奖励",
+  "数据融合",
+  "数据坞",
+  "终端",
+}
+
 local ALL_CLAIM_LABELS = {
   "全部领取",
   "一键领取",
@@ -299,6 +312,10 @@ function M.classify_scene(lines)
 
   if M.has_any_text(lines, LOGIN_SCREEN_KEYWORDS, false) then
     return "login_screen"
+  end
+
+  if M.has_any_text(lines, SUB_MENU_KEYWORDS, false) then
+    return "menu"
   end
 
   if has_world_hud(lines) then

@@ -1,12 +1,32 @@
--- 鸣潮 Lua 自动化插件入口脚本（0.4.3）。
+-- 鸣潮 Lua 自动化插件入口脚本（0.4.5）。
 
 local daily = require("daily")
+local benefits = require("benefits")
+local combat = require("combat")
+local farm = require("farm")
+local echo = require("echo")
+local weekly = require("weekly")
+local resident = require("resident")
 
 local handlers = {
-  ["check-window"] = daily.run_check_window,
   ["auto-login"] = daily.run_auto_login,
+  ["check-window"] = daily.run_check_window,
   ["claim-daily"] = daily.run_claim_daily,
   ["return-world"] = daily.run_return_world,
+  ["claim-mail"] = benefits.run_claim_mail,
+  ["claim-radio"] = benefits.run_claim_radio,
+  ["skip-dialog"] = benefits.run_skip_dialog,
+  ["combat"] = combat.run_combat_task,
+  ["farm-simulation"] = farm.run_farm_simulation,
+  ["farm-forgery"] = farm.run_farm_forgery,
+  ["farm-tacet"] = farm.run_farm_tacet,
+  ["cultivation"] = farm.run_cultivation,
+  ["farm-nightmare"] = echo.run_farm_nightmare,
+  ["farm-4c"] = echo.run_farm_4c,
+  ["merge-echo"] = echo.run_merge_echo,
+  ["weekly-garden"] = weekly.run_weekly_garden,
+  ["weekly-wastes"] = weekly.run_weekly_wastes,
+  ["resident-assist"] = resident.run_resident,
 }
 
 -- 将配置统一规范化为有序任务列表，兼容宿主注入的 taskRows 与直接传入的 tasks + options。

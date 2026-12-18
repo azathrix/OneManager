@@ -221,8 +221,10 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.4");
+    assert_eq!(pkg.manifest.version, "0.4.5");
     assert_eq!(pkg.manifest.task_id, "lua-flow");
+    assert!(pkg.manifest.capabilities.resident);
+    assert_eq!(pkg.manifest.tasks.len(), 18);
     assert_eq!(pkg.manifest.client.mode, ClientMode::Win32);
     assert_eq!(pkg.manifest.client.executable, "Client-Win64-Shipping.exe");
     assert_eq!(
@@ -244,7 +246,7 @@ fn wuthering_manifest_and_schema_valid() {
     assert!(pkg.manifest.client.require_signature);
 
     // 校验预设与默认参数规范化
-    assert_eq!(pkg.manifest.presets.len(), 2);
+    assert_eq!(pkg.manifest.presets.len(), 7);
     let check_params = pkg
         .manifest
         .validate_task_params("check-window", &json!({}))
@@ -291,6 +293,8 @@ fn wuthering_manifest_and_schema_valid() {
         "exit_dialog",
         "world_hud",
         "guide_tab_activity",
+        "guide_tab_material",
+        "guide_tab_weekly",
         "guide_icon_world",
         "login_enter",
         "login_connect_bottom",
@@ -946,5 +950,956 @@ fn wuthering_guide_menu_icon_sidebar_and_f2_fallback_work() {
             } if id == "row-f2-fallback"
         )),
         "已领完状态应上报 Skipped，实际：{progress:?}"
+    );
+}
+
+// ============================================================================
+// 0.4.5 新增 7 模块离线回放测试
+// ============================================================================
+
+/// 邮件全流程回放：大世界 -> ESC 终端菜单 -> 点击邮件 -> 点击全部领取 -> 奖励弹窗 -> 关闭 -> ESC 返回大世界。
+struct MailReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl MailReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize; // 0: world, 1: terminal_menu, 2: mail_claimable, 3: reward_popup, 4: mail_done, 5: world_done
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x1B, down: false }) => stage = 1,
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.58..=0.70).contains(x) && (0.90..=0.98).contains(y) => stage = 2,
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.12..=0.26).contains(x) && (0.86..=0.94).contains(y) => stage = 3,
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        ..
+                    },
+                )
+                | (3, InputEvent::Key { vk: 0x1B, down: false }) => stage = 4,
+                (4, InputEvent::Key { vk: 0x1B, down: false }) => stage = 5,
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for MailReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 5 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("终端", 0.08, 0.08, 0.08, 0.04),
+                ocr_line("设置", 0.50, 0.92, 0.06, 0.04),
+                ocr_line("邮件", 0.61, 0.92, 0.06, 0.04),
+            ],
+            2 => vec![
+                ocr_line("全部邮件", 0.08, 0.08, 0.10, 0.04),
+                ocr_line("系统补偿", 0.12, 0.24, 0.14, 0.04),
+                ocr_line("全部领取", 0.14, 0.88, 0.10, 0.04),
+            ],
+            3 => vec![
+                ocr_line("获得物品", 0.44, 0.22, 0.12, 0.05),
+                ocr_line("点击空白处关闭", 0.42, 0.82, 0.16, 0.04),
+            ],
+            _ => vec![
+                ocr_line("全部邮件", 0.08, 0.08, 0.10, 0.04),
+                ocr_line("暂无可领取附件", 0.40, 0.50, 0.20, 0.04),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+/// 先约电台回放：大世界 -> F4 进入电台（带「解锁先约电台」「购买等级」但无免费可领）-> ESC 返回大世界。
+struct RadioSkipReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl RadioSkipReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize; // 0: world, 1: radio_page, 2: world_done
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x73, down: false }) => stage = 1, // F4
+                (1, InputEvent::Key { vk: 0x1B, down: false }) => stage = 2, // ESC
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for RadioSkipReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 2 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            _ => vec![
+                ocr_line("先约电台", 0.08, 0.06, 0.10, 0.04),
+                ocr_line("电台奖励", 0.02, 0.16, 0.08, 0.04),
+                ocr_line("电台任务", 0.02, 0.26, 0.08, 0.04),
+                ocr_line("解锁先约电台", 0.78, 0.84, 0.14, 0.05),
+                ocr_line("购买等级", 0.62, 0.84, 0.10, 0.05),
+                ocr_line("已领取", 0.45, 0.60, 0.08, 0.04),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+/// 跳过对话回放：剧情页点左上角「跳过」-> 弹窗点「确认」-> 回到大世界。
+struct SkipDialogReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl SkipDialogReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize; // 0: dialog, 1: confirm_modal, 2: world
+        for ev in events.iter() {
+            match (stage, ev) {
+                (
+                    0,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.04..=0.14).contains(x) && (0.04..=0.12).contains(y) => stage = 1,
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.56..=0.68).contains(x) && (0.58..=0.66).contains(y) => stage = 2,
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for SkipDialogReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 => vec![
+                ocr_line("跳过", 0.05, 0.05, 0.08, 0.05),
+                ocr_line("漂泊者：接下来去哪里？", 0.30, 0.84, 0.40, 0.05),
+            ],
+            1 => vec![
+                ocr_line("是否跳过当前剧情", 0.38, 0.40, 0.24, 0.05),
+                ocr_line("确认", 0.58, 0.60, 0.08, 0.04),
+                ocr_line("取消", 0.34, 0.60, 0.08, 0.04),
+            ],
+            _ => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+#[test]
+fn wuthering_benefits_mail_radio_and_skip_dialog() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+
+    // 1. 邮件全部领取
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        let ocr = Arc::new(MailReplayOcr {
+            input_log: Arc::clone(&input_log),
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-mail",
+                    "taskId": "claim-mail",
+                    "enabled": true,
+                    "params": { "claimAll": true, "returnToWorld": true }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "邮件全部领取应成功，实际：{}", res.message);
+        let progress = sink.progress.lock().unwrap();
+        assert!(progress.iter().any(|p| matches!(
+            p,
+            Progress::Step {
+                id,
+                status: StepStatus::Success,
+                ..
+            } if id == "row-mail"
+        )));
+    }
+
+    // 2. 先约电台跳过无可领，且绝不点击「解锁先约电台」「购买等级」
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        let ocr = Arc::new(RadioSkipReplayOcr {
+            input_log: Arc::clone(&input_log),
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-radio",
+                    "taskId": "claim-radio",
+                    "enabled": true,
+                    "params": { "returnToWorld": true }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "电台无可领时应正常跳过，实际：{}", res.message);
+
+        let events = input_log.lock().unwrap();
+        let clicked_paid = events.iter().any(|e| {
+            matches!(
+                e,
+                InputEvent::MouseButton {
+                    button: MouseButton::Left,
+                    x,
+                    y,
+                    ..
+                } if *x >= 0.60 && *y >= 0.80
+            )
+        });
+        assert!(!clicked_paid, "严禁点击电台解锁/购买按钮：{events:?}");
+
+        let progress = sink.progress.lock().unwrap();
+        assert!(progress.iter().any(|p| matches!(
+            p,
+            Progress::Step {
+                id,
+                status: StepStatus::Skipped,
+                ..
+            } if id == "row-radio"
+        )));
+    }
+
+    // 3. 跳过对话回到大世界提前结束
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        let ocr = Arc::new(SkipDialogReplayOcr {
+            input_log: Arc::clone(&input_log),
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-skip",
+                    "taskId": "skip-dialog",
+                    "enabled": true,
+                    "params": { "durationSec": 10 }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "跳过对话应成功回到大世界，实际：{}", res.message);
+        assert!(
+            res.message.contains("已回到大世界"),
+            "应提示已回到大世界，实际：{}",
+            res.message
+        );
+    }
+}
+
+/// 战斗回放：收到指定触发按键后立即返回「挑战成功」。
+struct CombatSettleOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+    trigger_vk: u16,
+}
+
+impl OcrRecognizer for CombatSettleOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let events = self.input_log.lock().unwrap();
+        let triggered = events
+            .iter()
+            .any(|e| matches!(e, InputEvent::Key { vk, down: false } if *vk == self.trigger_vk));
+        if triggered {
+            Ok(vec![ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.06)])
+        } else {
+            Ok(vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)])
+        }
+    }
+}
+
+#[test]
+fn wuthering_combat_smart_rotation_and_custom_axis() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+
+    // 1. 智能轮换（指定 encore / sanhua / verina），检测到「挑战成功」立即停止
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        // encore 首步动作是 liberation ('R' = 0x52)
+        let ocr = Arc::new(CombatSettleOcr {
+            input_log: Arc::clone(&input_log),
+            trigger_vk: 0x52,
+        });
+        let settings = json!({
+            "sampleIntervalMs": 10,
+            "stepTimeoutMs": 500,
+            "combatMode": "smart",
+            "slot1": "encore",
+            "slot2": "sanhua",
+            "slot3": "verina"
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-combat-smart",
+                    "taskId": "combat",
+                    "enabled": true,
+                    "params": { "mode": "smart", "maxDurationSec": 15, "autoLock": true }
+                }]
+            }),
+            settings,
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "智能轮换战斗应在挑战成功后停止，实际：{}", res.message);
+        assert!(res.message.contains("挑战成功"), "实际：{}", res.message);
+
+        let events = input_log.lock().unwrap();
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                InputEvent::MouseButton {
+                    button: MouseButton::Middle,
+                    down: false,
+                    ..
+                }
+            )),
+            "应触发入场中键锁敌：{events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, InputEvent::Key { vk: 0x31, down: false })),
+            "应切到 1 号位安可：{events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, InputEvent::Key { vk: 0x52, down: false })),
+            "应施放安可共鸣解放 R：{events:?}"
+        );
+    }
+
+    // 2. 自定义战斗轴，检测到「挑战成功」后立即停止
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        // 自定义轴首段 "2:E,Q; 1:R,A2" -> 按 E (0x45) 后触发挑战成功
+        let ocr = Arc::new(CombatSettleOcr {
+            input_log: Arc::clone(&input_log),
+            trigger_vk: 0x45,
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-combat-custom",
+                    "taskId": "combat",
+                    "enabled": true,
+                    "params": {
+                        "mode": "custom",
+                        "customAxis": "2:E,Q; 1:R,A2",
+                        "maxDurationSec": 15,
+                        "autoLock": false
+                    }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "自定义轴战斗应在挑战成功后停止，实际：{}", res.message);
+        assert!(res.message.contains("挑战成功"), "实际：{}", res.message);
+
+        let events = input_log.lock().unwrap();
+        let pos_2 = events
+            .iter()
+            .position(|e| matches!(e, InputEvent::Key { vk: 0x32, down: false }));
+        let pos_e = events
+            .iter()
+            .position(|e| matches!(e, InputEvent::Key { vk: 0x45, down: false }));
+        let pos_1 = events
+            .iter()
+            .position(|e| matches!(e, InputEvent::Key { vk: 0x31, down: false }));
+        assert!(pos_2.is_some() && pos_e.is_some(), "缺少 2 号位或 E 键事件：{events:?}");
+        assert!(pos_2.unwrap() < pos_e.unwrap());
+        assert!(pos_1.is_none(), "检测到挑战成功后应立即停止，不应继续执行第 2 段：{events:?}");
+    }
+}
+
+/// 模拟领域 1 轮完整流程状态机 OCR。
+struct SimulationReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl SimulationReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        // 0: world
+        // 1: guide_material (含「模拟领域」)
+        // 2: sim_list (含「贝币」+「直接挑战」)
+        // 3: enter_confirm (含「单人挑战」)
+        // 4: arena_ready (含大世界特征 +「开启挑战」+ 180/240)
+        // 5: in_combat (收到技能/攻击后转 6)
+        // 6: settled_claim (「挑战成功」「单倍领取」180/240)
+        // 7: reward_popup (「获得物品」)
+        // 8: post_claim (「重新挑战」「退出副本」140/240)
+        // 9: world_done
+        let mut stage = 0usize;
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x71, down: false }) => stage = 1, // F2
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.16..=0.32).contains(x) && (0.26..=0.34).contains(y) => stage = 2,
+                (
+                    2,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.82..=0.96).contains(x) && (0.26..=0.36).contains(y) => stage = 3,
+                (
+                    3,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.76..=0.92).contains(x) && (0.86..=0.95).contains(y) => stage = 4,
+                (4, InputEvent::Key { vk: 0x46, down: false }) => stage = 5, // F 开战
+                (5, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 6, // Q/R/E 触发结算
+                (
+                    6,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.36..=0.52).contains(x) && (0.74..=0.84).contains(y) => stage = 7,
+                (
+                    7,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        ..
+                    },
+                )
+                | (7, InputEvent::Key { vk: 0x1B, down: false }) => stage = 8,
+                (
+                    8,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.28..=0.44).contains(x) && (0.82..=0.92).contains(y) => stage = 9,
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for SimulationReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 9 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.08, 0.05, 0.10, 0.04),
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("模拟领域", 0.18, 0.28, 0.12, 0.04),
+            ],
+            2 => vec![
+                ocr_line("素材获取", 0.16, 0.12, 0.10, 0.04),
+                ocr_line("贝币", 0.40, 0.29, 0.10, 0.04),
+                ocr_line("直接挑战", 0.84, 0.29, 0.10, 0.04),
+            ],
+            3 => vec![
+                ocr_line("模拟领域", 0.10, 0.08, 0.12, 0.04),
+                ocr_line("单人挑战", 0.78, 0.88, 0.12, 0.05),
+            ],
+            4 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
+            ],
+            5 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            6 => vec![
+                ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
+                ocr_line("单倍领取", 0.38, 0.76, 0.12, 0.05),
+            ],
+            7 => vec![
+                ocr_line("获得物品", 0.44, 0.22, 0.12, 0.05),
+                ocr_line("点击空白处关闭", 0.42, 0.82, 0.16, 0.04),
+            ],
+            _ => vec![
+                ocr_line("140/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("重新挑战", 0.56, 0.84, 0.12, 0.05),
+                ocr_line("退出副本", 0.30, 0.84, 0.12, 0.05),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+#[test]
+fn wuthering_farm_simulation_and_cultivation_preview() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+
+    // 1. 培养模式 previewOnly: true 在培养目标页严格只读零点击
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        let ocr = Arc::new(StaticOcr {
+            lines: vec![
+                ocr_line("培养目标", 0.18, 0.18, 0.10, 0.04),
+                ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
+                ocr_line("贝币", 0.42, 0.30, 0.10, 0.04),
+                ocr_line("前往", 0.84, 0.30, 0.08, 0.04),
+                ocr_line("战歌重奏材料", 0.42, 0.44, 0.14, 0.04),
+                ocr_line("剩余收取次数:0", 0.58, 0.44, 0.14, 0.04),
+                ocr_line("前往", 0.84, 0.44, 0.08, 0.04),
+            ],
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-cultivation-preview",
+                    "taskId": "cultivation",
+                    "enabled": true,
+                    "params": { "previewOnly": true }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "培养目标只读预览应成功，实际：{}", res.message);
+        assert!(
+            input_log.lock().unwrap().is_empty(),
+            "previewOnly: true 在培养目标页不得产生任何点击，实际：{:?}",
+            input_log.lock().unwrap()
+        );
+        assert!(res.message.contains("发现 2 项缺口"), "实际：{}", res.message);
+        assert!(res.message.contains("周本 0 次 1 项"), "实际：{}", res.message);
+    }
+
+    // 2. 模拟领域完成 1 轮核对回执并退出回到大世界
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        let ocr = Arc::new(SimulationReplayOcr {
+            input_log: Arc::clone(&input_log),
+        });
+        let req = make_request(
+            "lua-flow",
+            json!({
+                "taskRows": [{
+                    "id": "row-sim-1",
+                    "taskId": "farm-simulation",
+                    "enabled": true,
+                    "params": {
+                        "target": "贝币",
+                        "maxRuns": 1,
+                        "staminaLimit": 40,
+                        "reserveStamina": 0,
+                        "doubleClaim": false,
+                        "returnToWorld": true
+                    }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "模拟领域 1 轮应成功退出，实际：{}", res.message);
+        assert!(res.message.contains("共 1 轮"), "实际：{}", res.message);
+
+        let events = sink.events.lock().unwrap();
+        let mut vars = HashMap::new();
+        for ev in events.iter() {
+            if let LiveEvent::Var { key, value, .. } = ev {
+                vars.insert(key.clone(), value.clone());
+            }
+        }
+        assert_eq!(vars.get("farm_runs"), Some(&json!(1)));
+        assert_eq!(vars.get("stamina_used"), Some(&json!(40)));
+    }
+}
+
+#[test]
+fn wuthering_echo_merge_zero_submit_on_protected_items() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(StaticOcr {
+        lines: vec![
+            ocr_line("数据融合", 0.08, 0.06, 0.12, 0.04),
+            ocr_line("已弃置", 0.22, 0.14, 0.08, 0.04),
+            ocr_line("已锁定", 0.36, 0.34, 0.08, 0.04),
+            ocr_line("已装备", 0.50, 0.34, 0.08, 0.04),
+            ocr_line("批量放入", 0.72, 0.86, 0.10, 0.05),
+            ocr_line("确认融合", 0.84, 0.86, 0.10, 0.05),
+        ],
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-echo-merge",
+                "taskId": "merge-echo",
+                "enabled": true,
+                "params": { "maxBatches": 3 }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let outcome = run_package_task(&pkg, req);
+    match outcome {
+        Err(err) => {
+            let msg = err.to_string();
+            assert!(
+                msg.contains("声骸融合强保护触发"),
+                "应报强保护错误，实际：{msg}"
+            );
+        }
+        Ok(res) => {
+            assert!(!res.success, "检测到已锁定/已装备声骸必须失败中止");
+        }
+    }
+
+    assert!(
+        input_log.lock().unwrap().is_empty(),
+        "强保护触发时必须零提交零点击，实际录得：{:?}",
+        input_log.lock().unwrap()
+    );
+}
+
+/// 周常乐园满分跳过回放：大世界 -> F2 -> 点击「周期挑战」-> 读到 6000/6000 -> ESC 返回大世界。
+struct WeeklyGardenFullReplayOcr {
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+}
+
+impl WeeklyGardenFullReplayOcr {
+    fn current_stage(&self) -> usize {
+        let events = self.input_log.lock().unwrap();
+        let mut stage = 0usize; // 0: world, 1: guide_menu, 2: weekly_full, 3: world_done
+        for ev in events.iter() {
+            match (stage, ev) {
+                (0, InputEvent::Key { vk: 0x71, down: false }) => stage = 1, // F2
+                (
+                    1,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.20..=0.36).contains(x) && (0.08..=0.18).contains(y) => stage = 2,
+                (2, InputEvent::Key { vk: 0x1B, down: false }) => stage = 3, // ESC
+                _ => {}
+            }
+        }
+        stage
+    }
+}
+
+impl OcrRecognizer for WeeklyGardenFullReplayOcr {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        let lines = match self.current_stage() {
+            0 | 3 => vec![
+                ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+            ],
+            1 => vec![
+                ocr_line("索拉指南", 0.06, 0.06, 0.10, 0.04),
+                ocr_line("素材获取", 0.14, 0.11, 0.08, 0.04),
+                ocr_line("周期挑战", 0.24, 0.11, 0.08, 0.04),
+            ],
+            _ => vec![
+                ocr_line("周期挑战", 0.08, 0.06, 0.10, 0.04),
+                ocr_line("千道门扉的异想", 0.22, 0.24, 0.18, 0.04),
+                ocr_line("本周积分 6000/6000", 0.22, 0.34, 0.20, 0.04),
+                ocr_line("直接挑战", 0.82, 0.84, 0.10, 0.05),
+            ],
+        };
+        Ok(lines)
+    }
+}
+
+#[test]
+fn wuthering_weekly_garden_skips_when_full_score() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let ocr = Arc::new(WeeklyGardenFullReplayOcr {
+        input_log: Arc::clone(&input_log),
+    });
+
+    let req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-weekly-garden",
+                "taskId": "weekly-garden",
+                "enabled": true,
+                "params": {
+                    "claimWeeklyReward": false,
+                    "maxStages": 15,
+                    "returnToWorld": true
+                }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "周常乐园满分应正常跳过，实际：{}", res.message);
+    assert!(res.message.contains("6000/6000"), "实际：{}", res.message);
+
+    let progress = sink.progress.lock().unwrap();
+    assert!(
+        progress.iter().any(|p| matches!(
+            p,
+            Progress::Step {
+                id,
+                status: StepStatus::Skipped,
+                ..
+            } if id == "row-weekly-garden"
+        )),
+        "周常乐园满分步骤应上报 Skipped，实际：{progress:?}"
+    );
+
+    // 校验未点击「直接挑战」也未进入战斗（无中键锁敌、无 E/R/Q）
+    let events = input_log.lock().unwrap();
+    let clicked_challenge = events.iter().any(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                x,
+                y,
+                ..
+            } if *x >= 0.78 && *y >= 0.80
+        )
+    });
+    let combat_key = events.iter().any(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton {
+                button: MouseButton::Middle,
+                ..
+            } | InputEvent::Key {
+                vk: 0x45 | 0x52 | 0x51,
+                ..
+            }
+        )
+    });
+    assert!(!clicked_challenge, "满分时不得点击直接挑战：{events:?}");
+    assert!(!combat_key, "满分时不得进入战斗：{events:?}");
+}
+
+#[test]
+fn wuthering_resident_assist_stops_cleanly_on_cancel() {
+    let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let control = ExecutionControl::new();
+    let ocr = Arc::new(StaticOcr {
+        lines: vec![
+            ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+            ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+        ],
+    });
+
+    let mut req = make_request(
+        "lua-flow",
+        json!({
+            "taskRows": [{
+                "id": "row-resident",
+                "taskId": "resident-assist",
+                "enabled": true,
+                "params": {
+                    "autoCombat": true,
+                    "autoPickup": true,
+                    "autoSkipDialog": true,
+                    "autoMonthlyCard": true,
+                    "autoConfirmTravel": false,
+                    "pollIntervalMs": 80
+                }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        ocr,
+        Arc::clone(&sink),
+        false,
+    );
+    req.control = control.clone();
+
+    let handle = std::thread::spawn(move || run_package_task(&pkg, req));
+
+    // 等待常驻进入 watching 状态后发送取消信号
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        let entered = sink.events.lock().unwrap().iter().any(|ev| {
+            matches!(
+                ev,
+                LiveEvent::Var { key, value, .. }
+                    if key == "resident_state" && value == &json!("watching")
+            )
+        });
+        if entered {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+
+    control.cancel();
+    let outcome = handle.join().expect("常驻线程不应 panic");
+    match outcome {
+        Ok(res) => assert!(
+            res.success
+                || res.message.contains("取消")
+                || res.message.to_lowercase().contains("cancel"),
+            "常驻取消后应干净收口退出，实际：{}",
+            res.message
+        ),
+        Err(err) => assert!(
+            err.to_string().contains("取消") || err.to_string().to_lowercase().contains("cancel"),
+            "取消退出错误应为 Cancelled，实际：{err}"
+        ),
+    }
+
+    // 校验所有按下与抬起按键完全配对，无泄漏按键
+    let events = input_log.lock().unwrap();
+    let mut held_keys: HashMap<u16, i32> = HashMap::new();
+    let mut held_mouse = [0i32; 3]; // Left, Right, Middle
+    for ev in events.iter() {
+        match ev {
+            InputEvent::Key { vk, down } => {
+                *held_keys.entry(*vk).or_insert(0) += if *down { 1 } else { -1 };
+            }
+            InputEvent::MouseButton { button, down, .. } => {
+                let idx = match button {
+                    MouseButton::Left => 0,
+                    MouseButton::Right => 1,
+                    MouseButton::Middle => 2,
+                };
+                held_mouse[idx] += if *down { 1 } else { -1 };
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        held_keys.values().all(|&c| c == 0),
+        "取消后存在未释放键盘按键：{held_keys:?}"
+    );
+    assert!(
+        held_mouse.iter().all(|&c| c == 0),
+        "取消后存在未释放鼠标按键：{held_mouse:?}"
     );
 }

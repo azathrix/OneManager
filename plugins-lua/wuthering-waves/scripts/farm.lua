@@ -1,0 +1,1018 @@
+-- 鸣潮副本与养成刷取模块：通用副本框架、模拟领域、凝素领域、无音区与培养目标模式。
+
+local base = require("base")
+local ui = require("ui")
+
+local M = {}
+
+-- 索拉指南左侧栏图标坐标（1920x1080 归一化参考）
+local GUIDE_TAB_MATERIAL_X = 0.041
+local GUIDE_TAB_MATERIAL_Y = 0.295
+
+-- 素材获取页左侧类别兜底纵坐标（参考 BaseWWTask.open_boss_book）
+local CATEGORY_FALLBACK_X = 0.24
+local CATEGORY_FALLBACK_Y = {
+  cultivation = 0.21,
+  moni = 0.30,
+  ningsu = 0.40,
+  qiangdi = 0.49,
+  zhange = 0.61,
+  wuyin = 0.73,
+  canxiang = 0.83,
+}
+
+-- 副本结算与领奖界面关键词
+local SETTLE_KEYWORDS = {
+  "重新挑战",
+  "再次挑战",
+  "领取奖励",
+  "退出副本",
+  "挑战成功",
+  "消耗结晶波片",
+  "单倍领取",
+  "双倍领取",
+  "挑战失败",
+}
+
+local RECHALLENGE_KEYWORDS = {
+  "重新挑战",
+  "再次挑战",
+  "重新挑戰",
+  "再次挑戰",
+}
+
+local EXIT_DOMAIN_KEYWORDS = {
+  "退出副本",
+  "离开副本",
+  "退出",
+}
+
+local ENTER_CHALLENGE_KEYWORDS = {
+  "单人挑战",
+  "开启挑战",
+  "开始挑战",
+  "进入副本",
+}
+
+local TRAVEL_KEYWORDS = {
+  "快速旅行",
+  "传送",
+  "傳送",
+}
+
+local PROCEED_KEYWORDS = {
+  "直接挑战",
+  "前往",
+  "追踪",
+}
+
+local SIMULATION_TARGET_MAP = {
+  ["贝币"] = "贝币",
+  ["shell"] = "贝币",
+  ["credit"] = "贝币",
+  ["共鸣者经验"] = "共鸣者经验",
+  ["角色经验"] = "共鸣者经验",
+  ["resonator"] = "共鸣者经验",
+  ["武器经验"] = "武器经验",
+  ["weapon"] = "武器经验",
+}
+
+-- 延迟加载战斗模块，保持与 combat.lua 松耦合。
+local function load_combat()
+  local ok, mod = pcall(require, "combat")
+  if ok and type(mod) == "table" and type(mod.run_fight) == "function" then
+    return mod
+  end
+  return nil
+end
+
+-- 防误触检查：遇到星声消耗、充值、补充结晶等高危提示立即中断。
+local function check_danger(lines)
+  local danger = ui.detect_danger_prompt(lines)
+  if danger ~= nil then
+    error("检测到高风险或消耗提示（" .. tostring(danger) .. "），为防误触已立即停止。")
+  end
+end
+
+local function is_fast_mode(cfg)
+  return (cfg and cfg.step_timeout_ms or 12000) < 5000
+end
+
+local function wait_short(cfg, normal_ms)
+  local ms = is_fast_mode(cfg) and cfg.sample_interval_ms or normal_ms
+  om.task.sleep(ms)
+end
+
+local function box_center_y(box)
+  return (tonumber(box.y) or 0) + (tonumber(box.h) or 0) * 0.5
+end
+
+local function box_center_x(box)
+  return (tonumber(box.x) or 0) + (tonumber(box.w) or 0) * 0.5
+end
+
+local function normalize_keywords(kw)
+  if type(kw) == "table" then
+    return kw
+  end
+  if type(kw) == "string" and kw ~= "" then
+    return { kw }
+  end
+  return {}
+end
+
+--- 判断 OCR 行中是否存在副本结算信号。
+function M.is_domain_settled(snap)
+  if type(snap) ~= "table" or type(snap.lines) ~= "table" then
+    return false
+  end
+  if snap.scene == "reward_popup" then
+    return true
+  end
+  return ui.has_any_text(snap.lines, SETTLE_KEYWORDS, false)
+end
+
+--- 从顶部体力条 OCR 文本提取当前波片与上限（仅扫描顶部区域，避免正文数字干扰）。
+function M.read_stamina(lines)
+  if type(lines) ~= "table" then
+    return nil, nil
+  end
+  -- 第一轮：优先精确匹配 "/240"
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local y = tonumber(line.y) or 1
+      local x = tonumber(line.x) or 0
+      if y <= 0.14 and x >= 0.40 then
+        local c = ui.compact(line.text)
+        local cur = c:match("(%d+)/240")
+        if cur ~= nil then
+          return tonumber(cur), 240
+        end
+      end
+    end
+  end
+  -- 第二轮：兼容其他上限或 OCR 偏差，限定上限区间 [60, 480]
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local y = tonumber(line.y) or 1
+      local x = tonumber(line.x) or 0
+      if y <= 0.14 and x >= 0.40 then
+        local c = ui.compact(line.text)
+        local cur, cap = c:match("(%d+)/(%d+)")
+        if cur ~= nil and cap ~= nil then
+          local cur_n = tonumber(cur)
+          local cap_n = tonumber(cap)
+          if cur_n ~= nil and cap_n ~= nil and cap_n >= 60 and cap_n <= 480 then
+            return cur_n, cap_n
+          end
+        end
+      end
+    end
+  end
+  return nil, nil
+end
+
+--- 打开索拉指南「素材获取」页并切换到指定左侧类别。
+-- cat_keyword: 字符串或关键词数组（如 "模拟领域" / "凝素领域" / "无音清剿"）
+-- fallback_y: 未识别到文字时的兜底纵坐标（0~1）
+function M.open_material_category(cat_keyword, fallback_y, cfg)
+  cfg = cfg or base.read_settings()
+  local keywords = normalize_keywords(cat_keyword)
+
+  om.task.progress("打开索拉指南素材获取页")
+  local snap = base.open_f2_book("material", cfg)
+  check_danger(snap.lines)
+
+  -- 若当前仍停留在活跃度页或尚未看到素材获取类别，点击左侧素材获取图标页签。
+  local material_hints = { "培养目标", "模拟领域", "凝素领域", "讨伐强敌", "战歌重奏", "无音清剿", "残象聚落" }
+  if snap.scene == "daily_activity" or not ui.has_any_text(snap.lines, material_hints, false) then
+    local mat_tab = ui.find_text(snap.lines, { "素材获取", "周期挑战", "残象" }, false)
+    if mat_tab and ui.compact(mat_tab.text):find("素材获取", 1, true) then
+      om.task.log("info", "点击索拉指南「素材获取」文字页签")
+      om.input.click_box(mat_tab)
+    else
+      om.task.log("info", "点击索拉指南侧栏图标 2（素材获取）")
+      local ok_box, tab_box = pcall(om.asset.box, "guide_tab_material")
+      if ok_box and tab_box ~= nil then
+        om.input.click_box(tab_box)
+      else
+        om.input.click(GUIDE_TAB_MATERIAL_X, GUIDE_TAB_MATERIAL_Y)
+      end
+    end
+    wait_short(cfg, 800)
+    snap = ui.capture_and_inspect()
+    check_danger(snap.lines)
+  end
+
+  -- 在左侧类别区（x <= 0.36）通过 OCR 定位目标类别，未命中则回退坐标点击。
+  local target_btn = nil
+  if #keywords > 0 and type(snap.lines) == "table" then
+    for _, line in ipairs(snap.lines) do
+      if type(line) == "table" and box_center_x(line) <= 0.36 and ui.has_any_text({ line }, keywords, false) then
+        target_btn = line
+        break
+      end
+    end
+  end
+
+  if target_btn ~= nil then
+    om.task.progress("切换到类别：" .. tostring(target_btn.text))
+    om.task.log("info", "OCR 定位到素材类别「" .. tostring(target_btn.text) .. "」，点击切换")
+    om.input.click_box(target_btn)
+  elseif type(fallback_y) == "number" then
+    om.task.progress("按预设坐标切换素材类别")
+    om.task.log("info", string.format("未识别到类别文字，回退点击坐标 (%.3f, %.3f)", CATEGORY_FALLBACK_X, fallback_y))
+    om.input.click(CATEGORY_FALLBACK_X, fallback_y)
+  else
+    error("无法定位素材获取类别：" .. table.concat(keywords, "/"))
+  end
+
+  wait_short(cfg, 900)
+  local after = ui.capture_and_inspect()
+  check_danger(after.lines)
+  return after
+end
+
+--- 在当前列表中查找同行右侧的「直接挑战」/「前往」按钮。
+local function find_row_proceed_button(lines, row_y)
+  if type(lines) ~= "table" then
+    return nil
+  end
+  local best = nil
+  local best_dy = 1.0
+  for _, line in ipairs(lines) do
+    if type(line) == "table" and box_center_x(line) >= 0.70 and ui.has_any_text({ line }, PROCEED_KEYWORDS, false) then
+      local dy = math.abs(box_center_y(line) - row_y)
+      if dy <= 0.085 and dy < best_dy then
+        best = line
+        best_dy = dy
+      end
+    end
+  end
+  return best
+end
+
+--- 处理点击「前往/直接挑战」后的地图传送与进本/编队界面确认。
+function M.handle_travel_and_enter(cfg, opts)
+  cfg = cfg or base.read_settings()
+  opts = type(opts) == "table" and opts or {}
+  local timeout_ms = tonumber(opts.timeout_ms) or math.max(cfg.step_timeout_ms * 2, 20000)
+  local allow_world_arrival = opts.allow_world_arrival ~= false
+  local last_click_at = -1
+  local clicked_travel = false
+  local clicked_challenge = false
+
+  local ok, result = om.task.wait_until(function()
+    local cur = ui.capture_and_inspect()
+    check_danger(cur.lines)
+    om.task.watch("scene", cur.scene, "当前画面")
+
+    if cur.scene == "monthly_card" then
+      base.handle_monthly_card(cur, cfg)
+      return false
+    end
+
+    local now = os.clock()
+    local cooldown = is_fast_mode(cfg) and (cfg.sample_interval_ms / 1000) or 1.2
+
+    -- 1. 已进入大世界或副本场地（优先判定落地，避免把场地内的「开启挑战」F 键提示误当编队按钮点击）
+    if allow_world_arrival and base.in_team_and_world(cur) then
+      return {
+        entered = true,
+        clicked_travel = clicked_travel,
+        clicked_challenge = clicked_challenge,
+        snap = cur,
+      }
+    end
+
+    -- 2. 检测地图传送按钮（「快速旅行」/「传送」）
+    local travel_btn = ui.find_text(cur.lines, TRAVEL_KEYWORDS, false)
+    if travel_btn ~= nil then
+      if last_click_at < 0 or (now - last_click_at) >= cooldown then
+        om.task.progress("点击快速旅行传送")
+        om.task.log("info", "检测到传送按钮「" .. tostring(travel_btn.text) .. "」，点击传送")
+        om.input.click_box(travel_btn)
+        clicked_travel = true
+        last_click_at = os.clock()
+      end
+      return false
+    end
+
+    -- 3. 检测进本 / 编队界面的挑战确认按钮
+    local challenge_btn = ui.find_text(cur.lines, ENTER_CHALLENGE_KEYWORDS, false)
+    if challenge_btn ~= nil then
+      if last_click_at < 0 or (now - last_click_at) >= cooldown then
+        om.task.progress("确认进入挑战")
+        om.task.log("info", "检测到挑战按钮「" .. tostring(challenge_btn.text) .. "」，点击进入")
+        om.input.click_box(challenge_btn)
+        clicked_challenge = true
+        last_click_at = os.clock()
+      end
+      return false
+    end
+
+    -- 4. 检测传送/进本二次确认弹窗（仅在非危险提示下点击「确认」/「确定」）
+    if (clicked_travel or clicked_challenge)
+      and ui.has_any_text(cur.lines, { "确认", "确定" }, true)
+      and not ui.has_any_text(cur.lines, { "消耗", "购买", "退出" }, false)
+    then
+      local confirm_btn = ui.find_text(cur.lines, { "确认", "确定" }, true)
+      if confirm_btn ~= nil and (last_click_at < 0 or (now - last_click_at) >= cooldown) then
+        om.task.log("info", "检测到转场确认弹窗，点击「" .. tostring(confirm_btn.text) .. "」")
+        om.input.click_box(confirm_btn)
+        last_click_at = os.clock()
+        return false
+      end
+    end
+
+    return false
+  end, {
+    timeout_ms = timeout_ms,
+    interval_ms = cfg.sample_interval_ms,
+    stable_frames = 2,
+  })
+
+  if not ok or type(result) ~= "table" then
+    error("等待传送或进入挑战场景超时，未能确认落地。")
+  end
+  return result
+end
+
+--- 在右侧列表中按目标名称翻页查找并点击同行「直接挑战」或「前往」，随后完成传送/进本。
+-- target_name: 留空或 nil 时选择当前列表首项
+-- max_scrolls: 最大翻页次数（默认 6）
+function M.find_and_enter_target(target_name, max_scrolls, cfg)
+  cfg = cfg or base.read_settings()
+  local scrolls = base.clamp_int(max_scrolls, 6, 0, 20)
+  local want = type(target_name) == "string" and ui.compact(target_name) or ""
+
+  for page = 0, scrolls do
+    om.task.check_cancelled()
+    local snap = ui.capture_and_inspect()
+    check_danger(snap.lines)
+
+    if want == "" then
+      -- 未指定目标名时，优先点击右侧列表第一个「直接挑战」/「前往」按钮。
+      local first_btn = nil
+      for _, line in ipairs(snap.lines or {}) do
+        if type(line) == "table" and box_center_x(line) >= 0.70 and box_center_y(line) >= 0.18
+          and ui.has_any_text({ line }, PROCEED_KEYWORDS, false)
+        then
+          if first_btn == nil or box_center_y(line) < box_center_y(first_btn) then
+            first_btn = line
+          end
+        end
+      end
+      if first_btn ~= nil then
+        om.task.progress("选择首项目标进入")
+        om.task.log("info", "点击首项操作按钮「" .. tostring(first_btn.text) .. "」")
+        om.input.click_box(first_btn)
+      else
+        om.task.log("info", "未识别到首项按钮文字，回退点击右侧首行操作位 (0.935, 0.300)")
+        om.input.click(0.935, 0.300)
+      end
+      wait_short(cfg, 800)
+      return M.handle_travel_and_enter(cfg)
+    end
+
+    -- 在右侧列表区域（x >= 0.34, y >= 0.16）查找目标名称。
+    local matched_row = nil
+    for _, line in ipairs(snap.lines or {}) do
+      if type(line) == "table" and box_center_x(line) >= 0.34 and box_center_y(line) >= 0.16 then
+        local c = ui.compact(line.text)
+        if c:find(want, 1, true) ~= nil then
+          matched_row = line
+          break
+        end
+      end
+    end
+
+    if matched_row ~= nil then
+      local row_y = box_center_y(matched_row)
+      local proceed_btn = find_row_proceed_button(snap.lines, row_y)
+      om.task.progress("进入目标：" .. tostring(matched_row.text))
+      if proceed_btn ~= nil then
+        om.task.log("info", string.format("命中目标「%s」，点击同行「%s」", matched_row.text, proceed_btn.text))
+        om.input.click_box(proceed_btn)
+      else
+        om.task.log("info", string.format("命中目标「%s」，回退点击同行右侧操作位 (0.935, %.3f)", matched_row.text, row_y))
+        om.input.click(0.935, row_y)
+      end
+      wait_short(cfg, 800)
+      return M.handle_travel_and_enter(cfg)
+    end
+
+    if page < scrolls then
+      om.task.progress(string.format("翻页查找目标（%d/%d）", page + 1, scrolls))
+      om.input.scroll(0.66, 0.55, -5)
+      wait_short(cfg, 650)
+    end
+  end
+
+  error("在列表中翻页后仍未找到目标：" .. tostring(target_name))
+end
+
+--- 检查并触发开战交互（F 键）；必要时小步前移寻找交互提示。
+local function try_trigger_challenge_start(cfg)
+  for attempt = 1, 3 do
+    om.task.check_cancelled()
+    local snap = ui.capture_and_inspect()
+    check_danger(snap.lines)
+    if ui.has_any_text(snap.lines, { "开启挑战", "开始挑战", "启动" }, false) then
+      om.task.progress("触发开启挑战交互")
+      om.task.log("info", "检测到开启挑战交互提示，按 " .. (cfg.interact_key or "F") .. " 开战")
+      om.input.key_press(cfg.interact_key or "F")
+      wait_short(cfg, 800)
+      return true
+    end
+    if attempt < 3 then
+      om.input.hold_key("W", is_fast_mode(cfg) and 180 or 650)
+      wait_short(cfg, 300)
+    end
+  end
+  return false
+end
+
+--- 领取副本奖励并严格核对回执；无法核实回执时返回 unknown 停止不重放。
+local function claim_domain_reward(opts, cfg)
+  local double_claim = opts.double_claim == true
+  local snap = ui.capture_and_inspect()
+  check_danger(snap.lines)
+
+  -- 若当前还在场地中未打开领奖框，尝试靠近并按 F 领取奖励。
+  if not ui.has_any_text(snap.lines, { "单倍领取", "双倍领取", "领取奖励", "消耗结晶波片", "领取" }, false)
+    and snap.scene ~= "reward_popup"
+  then
+    for attempt = 1, 3 do
+      om.task.check_cancelled()
+      if ui.has_any_text(snap.lines, { "领取", "奖励", "吸收" }, false) then
+        om.task.log("info", "检测到领奖交互提示，按 " .. (cfg.interact_key or "F") .. " 打开领奖界面")
+        om.input.key_press(cfg.interact_key or "F")
+        wait_short(cfg, 900)
+        snap = ui.capture_and_inspect()
+        check_danger(snap.lines)
+        break
+      end
+      if attempt < 3 then
+        om.input.hold_key("W", is_fast_mode(cfg) and 180 or 600)
+        wait_short(cfg, 300)
+        snap = ui.capture_and_inspect()
+        check_danger(snap.lines)
+      end
+    end
+  end
+
+  if snap.scene == "reward_popup" then
+    om.task.log("info", "已处于奖励弹窗界面，直接确认关闭")
+    local dismissed = ui.dismiss_reward_popup(cfg.back_key, {
+      timeout_ms = cfg.step_timeout_ms,
+      interval_ms = cfg.sample_interval_ms,
+    })
+    if not dismissed then
+      return { status = "unknown", message = "奖励弹窗未能关闭，无法确认后续状态，已停止不重放" }
+    end
+    return { status = "ok", stamina_after = nil }
+  end
+
+  local before_stamina = M.read_stamina(snap.lines)
+  local claim_btn = nil
+  if double_claim then
+    claim_btn = ui.find_text(snap.lines, { "双倍领取", "雙倍領取" }, false)
+  end
+  if claim_btn == nil then
+    claim_btn = ui.find_text(snap.lines, { "单倍领取", "單倍領取", "领取奖励", "领取", "确认" }, false)
+  end
+
+  if claim_btn == nil then
+    return {
+      status = "unknown",
+      message = "战斗结束后未定位到领奖按钮，为避免波片状态不明已停止",
+    }
+  end
+
+  -- 二次防误触：禁止在补充结晶/消耗星声弹窗中点击确认。
+  check_danger(snap.lines)
+  om.task.progress("点击领取副本奖励：" .. tostring(claim_btn.text))
+  om.task.log("info", string.format("点击「%s」（领奖前波片=%s，双倍=%s）",
+    tostring(claim_btn.text), tostring(before_stamina or "未知"), tostring(double_claim)))
+  om.input.click_box(claim_btn)
+
+  -- 核对回执：出现奖励弹窗、波片扣减，或领奖按钮消失且进入重新挑战/退出副本状态。
+  local got_receipt, receipt = om.task.wait_until(function()
+    local cur = ui.capture_and_inspect()
+    check_danger(cur.lines)
+    if cur.scene == "reward_popup" then
+      return { kind = "popup", snap = cur }
+    end
+    local after_stamina = M.read_stamina(cur.lines)
+    if before_stamina ~= nil and after_stamina ~= nil and after_stamina < before_stamina then
+      return { kind = "stamina_deducted", snap = cur, stamina_after = after_stamina }
+    end
+    local has_post = ui.has_any_text(cur.lines, RECHALLENGE_KEYWORDS, false)
+      or ui.has_any_text(cur.lines, EXIT_DOMAIN_KEYWORDS, false)
+    local still_has_claim = ui.has_any_text(cur.lines, { "单倍领取", "双倍领取", "领取奖励" }, false)
+    if has_post and not still_has_claim then
+      return { kind = "settled_panel", snap = cur, stamina_after = after_stamina }
+    end
+    return false
+  end, {
+    timeout_ms = cfg.step_timeout_ms,
+    interval_ms = cfg.sample_interval_ms,
+    stable_frames = 1,
+  })
+
+  if not got_receipt or type(receipt) ~= "table" then
+    return {
+      status = "unknown",
+      message = "已点击副本领奖但未能核实奖励弹窗或波片扣减回执，为防重复消耗已停止",
+    }
+  end
+
+  if receipt.kind == "popup" then
+    om.task.log("info", "核实到奖励弹窗回执，关闭弹窗")
+    local dismissed = ui.dismiss_reward_popup(cfg.back_key, {
+      timeout_ms = cfg.step_timeout_ms,
+      interval_ms = cfg.sample_interval_ms,
+    })
+    if not dismissed then
+      return {
+        status = "unknown",
+        message = "收到领奖弹窗但未能关闭，无法确认副本结算状态，已停止",
+      }
+    end
+  end
+
+  return {
+    status = "ok",
+    stamina_after = receipt.stamina_after,
+  }
+end
+
+--- 通用副本循环：波片预算校验 -> 开战 -> 战斗 -> 领奖回执核对 -> 重新挑战或退出副本。
+-- opts: { maxRuns?, staminaLimit?, reserveStamina?, costPerRun?, doubleClaim?, returnToWorld?, domainLabel? }
+function M.run_domain_loop(opts, cfg)
+  opts = type(opts) == "table" and opts or {}
+  cfg = cfg or base.read_settings()
+
+  local combat = load_combat()
+  if combat == nil then
+    error("战斗模块 combat.lua 不可用或未导出 run_fight，无法执行副本战斗循环。")
+  end
+
+  local max_runs = base.clamp_int(opts.maxRuns, 1, 1, 50)
+  local stamina_limit = base.clamp_int(opts.staminaLimit, 0, 0, 2400)
+  local reserve_stamina = base.clamp_int(opts.reserveStamina, 0, 0, 240)
+  local cost_per_run = base.clamp_int(opts.costPerRun, 40, 20, 120)
+  local double_claim = opts.doubleClaim == true
+  local return_to_world = opts.returnToWorld ~= false
+  local single_cost = double_claim and (cost_per_run * 2) or cost_per_run
+  local label = type(opts.domainLabel) == "string" and opts.domainLabel or "副本"
+
+  local runs_done = 0
+  local stamina_used = 0
+  local stop_reason = "完成预设轮次"
+
+  om.task.watch("farm_runs", 0, "已完成轮次")
+  om.task.watch("stamina_used", 0, "已用波片")
+
+  for round = 1, max_runs do
+    om.task.check_cancelled()
+
+    -- 1. 核对波片预算（上限与保留量）
+    if stamina_limit > 0 and (stamina_used + single_cost) > stamina_limit then
+      stop_reason = string.format("已达本次波片上限（%d/%d）", stamina_used, stamina_limit)
+      om.task.log("info", stop_reason)
+      break
+    end
+
+    local pre_snap = ui.capture_and_inspect()
+    check_danger(pre_snap.lines)
+    local cur_stamina = M.read_stamina(pre_snap.lines)
+    if cur_stamina ~= nil then
+      om.task.watch("stamina_current", cur_stamina, "当前波片")
+      if cur_stamina < single_cost or (cur_stamina - single_cost) < reserve_stamina then
+        stop_reason = string.format(
+          "当前波片 %d 不足以支付单次消耗 %d 且保留 %d，停止刷取",
+          cur_stamina,
+          single_cost,
+          reserve_stamina
+        )
+        om.task.log("info", stop_reason)
+        break
+      end
+    end
+
+    -- 2. 检查是否到达开战位置并触发 F 交互
+    om.task.progress(string.format("%s 第 %d/%d 轮：准备开战", label, round, max_runs))
+    try_trigger_challenge_start(cfg)
+
+    -- 3. 执行自动战斗直到副本结算
+    om.task.progress(string.format("%s 第 %d/%d 轮：战斗中", label, round, max_runs))
+    local fight_res = combat.run_fight({
+      max_duration_ms = 180000,
+      auto_lock = true,
+      stop_when = function(_frame, lines)
+        if type(lines) == "table" then
+          return M.is_domain_settled({ scene = ui.classify_scene(lines), lines = lines })
+        end
+        return M.is_domain_settled(ui.capture_and_inspect())
+      end,
+    })
+
+    local post_fight = ui.capture_and_inspect()
+    check_danger(post_fight.lines)
+    if ui.has_any_text(post_fight.lines, { "挑战失败", "挑戰失敗" }, false) then
+      error(string.format("%s 第 %d 轮挑战失败，已停止后续刷取。", label, round))
+    end
+    if type(fight_res) == "table" and fight_res.finished == false and not M.is_domain_settled(post_fight) then
+      error(string.format("%s 第 %d 轮战斗超时或异常中断（原因：%s）。", label, round, tostring(fight_res.reason or "未知")))
+    end
+
+    -- 4. 领取奖励并核对回执
+    local claim_res = claim_domain_reward({ double_claim = double_claim }, cfg)
+    if claim_res.status == "unknown" then
+      return {
+        status = "unknown",
+        runs_done = runs_done,
+        stamina_used = stamina_used,
+        message = claim_res.message,
+      }
+    end
+
+    runs_done = runs_done + 1
+    stamina_used = stamina_used + single_cost
+    om.task.watch("farm_runs", runs_done, "已完成轮次")
+    om.task.watch("stamina_used", stamina_used, "已用波片")
+    if claim_res.stamina_after ~= nil then
+      om.task.watch("stamina_current", claim_res.stamina_after, "当前波片")
+    end
+
+    -- 5. 判断是否继续下一轮
+    local can_continue = round < max_runs
+    if can_continue and stamina_limit > 0 and (stamina_used + single_cost) > stamina_limit then
+      can_continue = false
+      stop_reason = string.format("已达本次波片上限（%d/%d）", stamina_used, stamina_limit)
+    end
+    if can_continue and claim_res.stamina_after ~= nil then
+      if claim_res.stamina_after < single_cost or (claim_res.stamina_after - single_cost) < reserve_stamina then
+        can_continue = false
+        stop_reason = string.format("剩余波片 %d 不足下一轮消耗或保留要求", claim_res.stamina_after)
+      end
+    end
+
+    if can_continue then
+      local after_claim = ui.capture_and_inspect()
+      check_danger(after_claim.lines)
+      local rech_btn = ui.find_text(after_claim.lines, RECHALLENGE_KEYWORDS, false)
+      if rech_btn ~= nil then
+        om.task.progress(string.format("%s 点击重新挑战", label))
+        om.task.log("info", "点击「" .. tostring(rech_btn.text) .. "」继续下一轮")
+        om.input.click_box(rech_btn)
+        wait_short(cfg, 1800)
+      else
+        stop_reason = "未识别到重新挑战按钮，结束循环"
+        om.task.log("warn", stop_reason)
+        break
+      end
+    end
+  end
+
+  -- 6. 退出副本并返回大世界
+  if return_to_world then
+    local end_snap = ui.capture_and_inspect()
+    local exit_btn = ui.find_text(end_snap.lines, EXIT_DOMAIN_KEYWORDS, false)
+    if exit_btn ~= nil then
+      om.task.progress("点击退出副本")
+      om.task.log("info", "点击「" .. tostring(exit_btn.text) .. "」返回大世界")
+      om.input.click_box(exit_btn)
+      wait_short(cfg, 1200)
+    end
+    base.ensure_main({ esc = true, max_esc_attempts = 6 }, cfg)
+  end
+
+  return {
+    status = "success",
+    runs_done = runs_done,
+    stamina_used = stamina_used,
+    message = string.format("%s完成：共 %d 轮，消耗波片约 %d（%s）", label, runs_done, stamina_used, stop_reason),
+  }
+end
+
+--- 统一的任务步骤包装器（处理 cancelled / failed / unknown / skipped / success）。
+local function run_step_wrapper(step_id, title, fn)
+  om.task.step_begin(step_id, title)
+  local ok, outcome = pcall(fn)
+  if not ok then
+    if om.error_kind(outcome) == "cancelled" then
+      om.task.step_end(step_id, "cancelled", "任务已取消")
+      error(outcome)
+    end
+    local msg = tostring(outcome)
+    om.task.step_end(step_id, "failed", msg)
+    error(outcome)
+  end
+
+  if type(outcome) ~= "table" then
+    om.task.step_end(step_id, "success", "执行完成")
+    return { success = true, message = "执行完成" }
+  end
+
+  if outcome.status == "unknown" then
+    om.task.mark_unknown(outcome.message)
+    return {
+      success = false,
+      retryable = false,
+      message = outcome.message,
+    }
+  end
+
+  if outcome.status == "skipped" then
+    om.task.step_end(step_id, "skipped", outcome.message)
+    return {
+      success = true,
+      message = outcome.message,
+    }
+  end
+
+  om.task.step_end(step_id, "success", outcome.message)
+  return {
+    success = true,
+    message = outcome.message,
+  }
+end
+
+--- 导出任务：模拟领域刷取（贝币 / 共鸣者经验 / 武器经验）。
+function M.run_farm_simulation(step_id, params)
+  params = type(params) == "table" and params or {}
+  local cfg = base.read_settings()
+
+  return run_step_wrapper(step_id, "进入模拟领域刷取", function()
+    local ready = om.window.ensure_ready()
+    base.require_input_ready(ready)
+
+    local raw_target = type(params.target) == "string" and params.target or "贝币"
+    local mapped = SIMULATION_TARGET_MAP[raw_target] or SIMULATION_TARGET_MAP[string.lower(raw_target)] or raw_target
+
+    M.open_material_category({ "模拟领域", "模擬領域" }, CATEGORY_FALLBACK_Y.moni, cfg)
+    M.find_and_enter_target(mapped, 4, cfg)
+
+    return M.run_domain_loop({
+      maxRuns = params.maxRuns,
+      staminaLimit = params.staminaLimit,
+      reserveStamina = params.reserveStamina,
+      costPerRun = 40,
+      doubleClaim = params.doubleClaim == true,
+      returnToWorld = params.returnToWorld ~= false,
+      domainLabel = "模拟领域(" .. mapped .. ")",
+    }, cfg)
+  end)
+end
+
+--- 导出任务：凝素领域刷取（按材料/副本名）。
+function M.run_farm_forgery(step_id, params)
+  params = type(params) == "table" and params or {}
+  local cfg = base.read_settings()
+
+  return run_step_wrapper(step_id, "进入凝素领域刷取", function()
+    local ready = om.window.ensure_ready()
+    base.require_input_ready(ready)
+
+    local target_name = type(params.targetName) == "string" and params.targetName or ""
+    M.open_material_category({ "凝素领域", "凝素領域" }, CATEGORY_FALLBACK_Y.ningsu, cfg)
+    M.find_and_enter_target(target_name, 8, cfg)
+
+    return M.run_domain_loop({
+      maxRuns = params.maxRuns,
+      staminaLimit = params.staminaLimit,
+      reserveStamina = params.reserveStamina,
+      costPerRun = 40,
+      doubleClaim = params.doubleClaim == true,
+      returnToWorld = params.returnToWorld ~= false,
+      domainLabel = target_name ~= "" and ("凝素领域(" .. target_name .. ")") or "凝素领域",
+    }, cfg)
+  end)
+end
+
+--- 导出任务：无音清剿（无音区）刷取（按套装/区域名）。
+function M.run_farm_tacet(step_id, params)
+  params = type(params) == "table" and params or {}
+  local cfg = base.read_settings()
+
+  return run_step_wrapper(step_id, "进入无音区刷取", function()
+    local ready = om.window.ensure_ready()
+    base.require_input_ready(ready)
+
+    local target_name = type(params.targetName) == "string" and params.targetName or ""
+    M.open_material_category({ "无音清剿", "無音清剿" }, CATEGORY_FALLBACK_Y.wuyin, cfg)
+    M.find_and_enter_target(target_name, 10, cfg)
+
+    return M.run_domain_loop({
+      maxRuns = params.maxRuns,
+      staminaLimit = params.staminaLimit,
+      reserveStamina = params.reserveStamina,
+      costPerRun = 60,
+      doubleClaim = params.doubleClaim == true,
+      returnToWorld = params.returnToWorld ~= false,
+      domainLabel = target_name ~= "" and ("无音区(" .. target_name .. ")") or "无音区",
+    }, cfg)
+  end)
+end
+
+--- 判断某行附近是否标注周本剩余收取次数为 0。
+local function is_weekly_exhausted_row(lines, row_y)
+  for _, line in ipairs(lines or {}) do
+    if type(line) == "table" and math.abs(box_center_y(line) - row_y) <= 0.085 then
+      local c = ui.compact(line.text)
+      if c:find("剩余收取次数:0", 1, true)
+        or c:find("剩余收取次数：0", 1, true)
+        or c:find("剩余次数0", 1, true)
+        or c:find("剩余次数:0", 1, true)
+        or c:match("0/3$") ~= nil
+      then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+--- 解析培养目标页当前可见的材料缺口与可点击入口。
+local function parse_cultivation_entries(lines)
+  local entries = {}
+  if type(lines) ~= "table" then
+    return entries
+  end
+
+  local buttons = {}
+  for _, line in ipairs(lines) do
+    if type(line) == "table" and box_center_x(line) >= 0.65 and box_center_y(line) >= 0.18
+      and ui.has_any_text({ line }, PROCEED_KEYWORDS, false)
+    then
+      buttons[#buttons + 1] = line
+    end
+  end
+
+  table.sort(buttons, function(a, b)
+    return box_center_y(a) < box_center_y(b)
+  end)
+
+  for _, btn in ipairs(buttons) do
+    local y = box_center_y(btn)
+    local parts = {}
+    for _, line in ipairs(lines) do
+      if type(line) == "table" and line ~= btn and box_center_x(line) >= 0.34 and box_center_x(line) < 0.72
+        and math.abs(box_center_y(line) - y) <= 0.075
+      then
+        parts[#parts + 1] = tostring(line.text or "")
+      end
+    end
+    local title = table.concat(parts, " ")
+    if title == "" then
+      title = "培养材料"
+    end
+    entries[#entries + 1] = {
+      title = title,
+      button = btn,
+      row_y = y,
+      weekly_exhausted = is_weekly_exhausted_row(lines, y),
+    }
+  end
+
+  return entries
+end
+
+--- 导出任务：培养模式（读取「培养目标」缺口；previewOnly 仅上报缺口，否则依次刷取并跳过周本 0 次项）。
+function M.run_cultivation(step_id, params)
+  params = type(params) == "table" and params or {}
+  local cfg = base.read_settings()
+  local preview_only = params.previewOnly == true
+  local max_runs = base.clamp_int(params.maxRuns, 3, 1, 30)
+  local stamina_limit = base.clamp_int(params.staminaLimit, 0, 0, 2400)
+  local reserve_stamina = base.clamp_int(params.reserveStamina, 0, 0, 240)
+  local double_claim = params.doubleClaim == true
+
+  return run_step_wrapper(step_id, preview_only and "只读检查培养目标缺口" or "执行培养目标刷取", function()
+    local ready = om.window.ensure_ready()
+    if not preview_only then
+      base.require_input_ready(ready)
+    end
+
+    local snap = nil
+    if preview_only then
+      local cur = ui.capture_and_inspect()
+      if ui.has_any_text(cur.lines, { "培养目标", "培養目標", "养成指南", "所需材料" }, false) then
+        snap = cur
+      end
+    end
+    if snap == nil then
+      base.require_input_ready(ready)
+      snap = M.open_material_category({ "培养目标", "培養目標", "养成指南" }, CATEGORY_FALLBACK_Y.cultivation, cfg)
+    end
+    local entries = parse_cultivation_entries(snap.lines)
+    local cur_stamina = M.read_stamina(snap.lines)
+    if cur_stamina ~= nil then
+      om.task.watch("stamina_current", cur_stamina, "当前波片")
+    end
+
+    local gap_names = {}
+    local available = {}
+    local skipped_weekly = 0
+    for _, e in ipairs(entries) do
+      if e.weekly_exhausted then
+        skipped_weekly = skipped_weekly + 1
+        gap_names[#gap_names + 1] = e.title .. "(周本次数已尽)"
+      else
+        available[#available + 1] = e
+        gap_names[#gap_names + 1] = e.title
+      end
+    end
+
+    om.task.watch("cultivation_gaps", #entries, "培养缺口项数")
+    if preview_only then
+      local summary = #entries == 0
+        and "培养目标预览：当前未检测到待刷取材料缺口"
+        or string.format("培养目标预览：发现 %d 项缺口（跳过周本 0 次 %d 项）：%s",
+          #entries, skipped_weekly, table.concat(gap_names, "；"))
+      om.task.log("info", summary)
+      return {
+        status = "success",
+        message = summary,
+      }
+    end
+
+    if #available == 0 then
+      return {
+        status = "skipped",
+        message = string.format("培养目标无可刷取项（检测到 %d 项，其中周本次数已尽 %d 项），已跳过", #entries, skipped_weekly),
+      }
+    end
+
+    local total_runs = 0
+    local total_stamina = 0
+    for idx, item in ipairs(available) do
+      om.task.check_cancelled()
+      local remain_runs = max_runs - total_runs
+      if remain_runs <= 0 then
+        break
+      end
+      local remain_stamina_limit = 0
+      if stamina_limit > 0 then
+        remain_stamina_limit = stamina_limit - total_stamina
+        if remain_stamina_limit < 40 then
+          break
+        end
+      end
+
+      -- 非首个目标需重新回到索拉指南培养目标页定位入口。
+      local target_btn = item.button
+      if idx > 1 then
+        local re_snap = M.open_material_category({ "培养目标", "培養目標", "养成指南" }, CATEGORY_FALLBACK_Y.cultivation, cfg)
+        local fresh = parse_cultivation_entries(re_snap.lines)
+        target_btn = nil
+        for _, f in ipairs(fresh) do
+          if not f.weekly_exhausted then
+            target_btn = f.button
+            break
+          end
+        end
+        if target_btn == nil then
+          break
+        end
+      end
+
+      om.task.progress("培养模式进入：" .. item.title)
+      om.task.log("info", "点击培养目标入口「" .. item.title .. "」")
+      om.input.click_box(target_btn)
+      wait_short(cfg, 800)
+      M.handle_travel_and_enter(cfg)
+
+      local loop_res = M.run_domain_loop({
+        maxRuns = remain_runs,
+        staminaLimit = remain_stamina_limit,
+        reserveStamina = reserve_stamina,
+        costPerRun = 40,
+        doubleClaim = double_claim,
+        returnToWorld = true,
+        domainLabel = "培养(" .. item.title .. ")",
+      }, cfg)
+
+      if loop_res.status == "unknown" then
+        return loop_res
+      end
+      total_runs = total_runs + (loop_res.runs_done or 0)
+      total_stamina = total_stamina + (loop_res.stamina_used or 0)
+    end
+
+    return {
+      status = "success",
+      message = string.format(
+        "培养目标刷取完成：共 %d 轮，消耗波片约 %d（跳过周本 0 次 %d 项）",
+        total_runs,
+        total_stamina,
+        skipped_weekly
+      ),
+    }
+  end)
+end
+
+return M

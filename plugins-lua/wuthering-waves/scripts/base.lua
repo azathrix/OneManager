@@ -45,6 +45,13 @@ local function is_fast_mode(cfg)
   return (cfg and cfg.step_timeout_ms or 12000) < 5000
 end
 
+local function read_key_setting(s, key, fallback)
+  if type(s) == "table" and type(s[key]) == "string" and s[key] ~= "" then
+    return s[key]
+  end
+  return fallback
+end
+
 --- 统一读取插件设置。
 function M.read_settings()
   local s = om.task.settings()
@@ -53,8 +60,16 @@ function M.read_settings()
   end
   return {
     sample_interval_ms = M.clamp_int(s.sampleIntervalMs, 500, 10, 3000),
-    guide_key = (type(s.guideKey) == "string" and s.guideKey ~= "") and s.guideKey or "F2",
-    back_key = (type(s.backKey) == "string" and s.backKey ~= "") and s.backKey or "ESC",
+    guide_key = read_key_setting(s, "guideKey", "F2"),
+    back_key = read_key_setting(s, "backKey", "ESC"),
+    radio_key = read_key_setting(s, "radioKey", "F4"),
+    skill_key = read_key_setting(s, "skillKey", "E"),
+    liberation_key = read_key_setting(s, "liberationKey", "R"),
+    echo_key = read_key_setting(s, "echoKey", "Q"),
+    interact_key = read_key_setting(s, "interactKey", "F"),
+    dodge_key = read_key_setting(s, "dodgeKey", "LSHIFT"),
+    jump_key = read_key_setting(s, "jumpKey", "SPACE"),
+    bag_key = read_key_setting(s, "bagKey", "B"),
     step_timeout_ms = M.clamp_int(s.stepTimeoutMs, 12000, 100, 60000),
     login_timeout_ms = M.clamp_int(s.loginTimeoutMs, 120000, 1000, 600000),
   }
@@ -307,9 +322,43 @@ function M.ensure_main(opts, cfg)
   return stable_snap
 end
 
---- 打开索拉指南并按需切换到目标页签（如 "activity"）；按 F2 无响应时自动 Alt+点击右上角指南图标。
+local MATERIAL_PAGE_HINTS = {
+  "培养目标",
+  "模拟领域",
+  "凝素领域",
+  "讨伐强敌",
+  "战歌重奏",
+  "无音清剿",
+  "残象聚落",
+}
+
+local WEEKLY_PAGE_HINTS = {
+  "千道门扉",
+  "千道门扉的异想",
+  "冥歌海墟",
+  "逆境深塔",
+}
+
+local function is_on_guide_tab(snap, tab)
+  if type(snap) ~= "table" then
+    return false
+  end
+  if tab == "activity" then
+    return snap.scene == "daily_activity"
+  end
+  if tab == "material" then
+    return snap.scene == "guide_menu" and ui.has_any_text(snap.lines, MATERIAL_PAGE_HINTS, false)
+  end
+  if tab == "weekly" or tab == "periodic" then
+    return snap.scene == "guide_menu" and ui.has_any_text(snap.lines, WEEKLY_PAGE_HINTS, false)
+  end
+  return snap.scene == "guide_menu" or snap.scene == "daily_activity"
+end
+
+--- 打开索拉指南并按需切换到目标页签（"activity" / "material" / "weekly"）；按 F2 无响应时自动 Alt+点击右上角指南图标。
 function M.open_f2_book(target_tab, cfg)
   cfg = cfg or M.read_settings()
+  local normalized_tab = target_tab == "periodic" and "weekly" or target_tab
 
   local snap = M.ensure_main({
     esc = true,
@@ -357,7 +406,11 @@ function M.open_f2_book(target_tab, cfg)
     end
   end
 
-  if snap.scene == "guide_menu" and target_tab == "activity" then
+  if normalized_tab == nil or normalized_tab == "" or is_on_guide_tab(snap, normalized_tab) then
+    return snap
+  end
+
+  if normalized_tab == "activity" then
     local tab = ui.find_text(snap.lines, { "活跃度", "日常活跃度", "活跃任务" }, false)
     om.task.progress("切换至活跃度页")
     if tab then
@@ -378,6 +431,64 @@ function M.open_f2_book(target_tab, cfg)
     om.task.watch("scene", snap.scene, "当前画面")
     if not entered then
       error("点击活跃度入口后超时未进入活跃度页。")
+    end
+  elseif normalized_tab == "material" then
+    local tab = ui.find_text(snap.lines, { "素材获取", "素材獲取" }, false)
+    om.task.progress("切换至素材获取页")
+    if tab then
+      om.task.log("info", "点击索拉指南中的「素材获取」文字入口")
+      om.input.click_box(tab)
+    else
+      om.task.log("info", "索拉指南为图标侧栏，点击「素材获取」图标页签")
+      om.input.click_box(om.asset.box("guide_tab_material"))
+    end
+
+    local entered, next_snap = om.task.wait_until(function()
+      local cur = ui.capture_and_inspect()
+      if is_on_guide_tab(cur, "material") then
+        return cur
+      end
+      return false
+    end, {
+      timeout_ms = cfg.step_timeout_ms,
+      interval_ms = cfg.sample_interval_ms,
+      stable_frames = 2,
+    })
+    if entered and type(next_snap) == "table" then
+      snap = next_snap
+      om.task.watch("scene", snap.scene, "当前画面")
+    else
+      snap = ui.capture_and_inspect()
+      om.task.watch("scene", snap.scene, "当前画面")
+    end
+  elseif normalized_tab == "weekly" then
+    local tab = ui.find_text(snap.lines, { "周期挑战", "週期挑戰" }, false)
+    om.task.progress("切换至周期挑战页")
+    if tab then
+      om.task.log("info", "点击索拉指南中的「周期挑战」文字入口")
+      om.input.click_box(tab)
+    else
+      om.task.log("info", "索拉指南为图标侧栏，点击「周期挑战」图标页签")
+      om.input.click_box(om.asset.box("guide_tab_weekly"))
+    end
+
+    local entered, next_snap = om.task.wait_until(function()
+      local cur = ui.capture_and_inspect()
+      if is_on_guide_tab(cur, "weekly") then
+        return cur
+      end
+      return false
+    end, {
+      timeout_ms = cfg.step_timeout_ms,
+      interval_ms = cfg.sample_interval_ms,
+      stable_frames = 2,
+    })
+    if entered and type(next_snap) == "table" then
+      snap = next_snap
+      om.task.watch("scene", snap.scene, "当前画面")
+    else
+      snap = ui.capture_and_inspect()
+      om.task.watch("scene", snap.scene, "当前画面")
     end
   end
 

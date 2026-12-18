@@ -2,20 +2,20 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "minEngineVersion": "0.4.0",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.3：公共底座、自动登录、画面检查、日常活跃度领奖与返回大世界）。",
-  "releaseNotes": "0.4.4 接入实机采集的大世界队标模板（char_2_badge / char_3_badge，实机置信度 0.999），同帧完成模板与 OCR 联合判定。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.5：基础登录与日常福利、智能/自定义战斗、材料培养刷取、声骸刷取与弃置融合强保护、周常挑战与常驻辅助）。",
+  "releaseNotes": "0.4.5 完整接入福利领取、22 角色智能/自定义战斗、模拟/凝素/无音区/培养目标刷取、残象聚落与 4C/声骸融合强保护、周常乐园与冥歌海墟、常驻辅助共 18 项任务与 7 套预设。",
   "capabilities": {
     "capture": ["wgc", "print_window"],
     "recommendedCapture": "wgc",
     "input": ["window_message", "foreground_send_input"],
     "recommendedInput": "window_message",
     "launchOnDemand": true,
-    "resident": false
+    "resident": true
   },
   "client": {
     "mode": "win32",
@@ -74,21 +74,8 @@
         "max": 3000,
         "step": 50,
         "unit": "ms",
+        "group": "识别与超时",
         "help": "画面稳定性复核与轮询识别的时间间隔。"
-      },
-      {
-        "key": "guideKey",
-        "label": "索拉指南快捷键",
-        "type": "hotkey",
-        "default": "F2",
-        "help": "在大世界打开索拉指南的快捷键。"
-      },
-      {
-        "key": "backKey",
-        "label": "返回/退出菜单键",
-        "type": "hotkey",
-        "default": "ESC",
-        "help": "关闭弹窗或退出当前菜单界面的快捷键。"
       },
       {
         "key": "stepTimeoutMs",
@@ -99,6 +86,7 @@
         "max": 60000,
         "step": 500,
         "unit": "ms",
+        "group": "识别与超时",
         "help": "页面切换或领取回执的最大等待时长。"
       },
       {
@@ -110,7 +98,190 @@
         "max": 600000,
         "step": 5000,
         "unit": "ms",
+        "group": "识别与超时",
         "help": "冷启动等待加载、自动登录并进入大世界的最大等待时长。"
+      },
+      {
+        "key": "guideKey",
+        "label": "索拉指南快捷键",
+        "type": "hotkey",
+        "default": "F2",
+        "group": "游戏热键",
+        "help": "在大世界打开索拉指南的快捷键。"
+      },
+      {
+        "key": "backKey",
+        "label": "返回/退出菜单键",
+        "type": "hotkey",
+        "default": "ESC",
+        "group": "游戏热键",
+        "help": "关闭弹窗或退出当前菜单界面的快捷键。"
+      },
+      {
+        "key": "radioKey",
+        "label": "先约电台快捷键",
+        "type": "hotkey",
+        "default": "F4",
+        "group": "游戏热键",
+        "help": "在大世界打开先约电台的快捷键。"
+      },
+      {
+        "key": "skillKey",
+        "label": "共鸣技能键",
+        "type": "hotkey",
+        "default": "E",
+        "group": "游戏热键",
+        "help": "战斗中施放共鸣技能的按键。"
+      },
+      {
+        "key": "liberationKey",
+        "label": "共鸣解放键",
+        "type": "hotkey",
+        "default": "R",
+        "group": "游戏热键",
+        "help": "战斗中施放共鸣解放的按键。"
+      },
+      {
+        "key": "echoKey",
+        "label": "声骸技能键",
+        "type": "hotkey",
+        "default": "Q",
+        "group": "游戏热键",
+        "help": "战斗中施放声骸技能的按键。"
+      },
+      {
+        "key": "interactKey",
+        "label": "交互键",
+        "type": "hotkey",
+        "default": "F",
+        "group": "游戏热键",
+        "help": "拾取、吸收声骸与开启副本挑战的交互按键。"
+      },
+      {
+        "key": "bagKey",
+        "label": "背包快捷键",
+        "type": "hotkey",
+        "default": "B",
+        "group": "游戏热键",
+        "help": "在大世界打开背包的快捷键。"
+      },
+      {
+        "key": "combatMode",
+        "label": "战斗轮换模式",
+        "type": "select",
+        "default": "smart",
+        "group": "队伍与战斗",
+        "help": "smart 按编队角色专属策略轮换；custom 按下方自定义战斗轴执行。",
+        "options": [
+          { "value": "smart", "label": "智能角色轮换 (smart)" },
+          { "value": "custom", "label": "自定义战斗轴 (custom)" }
+        ]
+      },
+      {
+        "key": "slot1",
+        "label": "1 号位角色",
+        "type": "select",
+        "default": "generic",
+        "group": "队伍与战斗",
+        "help": "智能轮换模式下 1 号位角色策略。",
+        "options": [
+          { "value": "generic", "label": "通用角色" },
+          { "value": "verina", "label": "维里奈" },
+          { "value": "shorekeeper", "label": "守岸人" },
+          { "value": "baizhi", "label": "白芷" },
+          { "value": "brant", "label": "布兰特" },
+          { "value": "cantarella", "label": "坎特蕾拉" },
+          { "value": "sanhua", "label": "散华" },
+          { "value": "yinlin", "label": "吟霖" },
+          { "value": "zhezhi", "label": "折枝" },
+          { "value": "mortefi", "label": "莫特斐" },
+          { "value": "roccia", "label": "洛可可" },
+          { "value": "phoebe", "label": "菲比" },
+          { "value": "encore", "label": "安可" },
+          { "value": "jinhsi", "label": "今汐" },
+          { "value": "jiyan", "label": "忌炎" },
+          { "value": "camellya", "label": "椿" },
+          { "value": "carlotta", "label": "珂莱塔" },
+          { "value": "changli", "label": "长离" },
+          { "value": "xiangliyao", "label": "相里要" },
+          { "value": "zani", "label": "赞妮" },
+          { "value": "cartethyia", "label": "卡提希娅" },
+          { "value": "rover", "label": "漂泊者" }
+        ]
+      },
+      {
+        "key": "slot2",
+        "label": "2 号位角色",
+        "type": "select",
+        "default": "sanhua",
+        "group": "队伍与战斗",
+        "help": "智能轮换模式下 2 号位角色策略。",
+        "options": [
+          { "value": "generic", "label": "通用角色" },
+          { "value": "verina", "label": "维里奈" },
+          { "value": "shorekeeper", "label": "守岸人" },
+          { "value": "baizhi", "label": "白芷" },
+          { "value": "brant", "label": "布兰特" },
+          { "value": "cantarella", "label": "坎特蕾拉" },
+          { "value": "sanhua", "label": "散华" },
+          { "value": "yinlin", "label": "吟霖" },
+          { "value": "zhezhi", "label": "折枝" },
+          { "value": "mortefi", "label": "莫特斐" },
+          { "value": "roccia", "label": "洛可可" },
+          { "value": "phoebe", "label": "菲比" },
+          { "value": "encore", "label": "安可" },
+          { "value": "jinhsi", "label": "今汐" },
+          { "value": "jiyan", "label": "忌炎" },
+          { "value": "camellya", "label": "椿" },
+          { "value": "carlotta", "label": "珂莱塔" },
+          { "value": "changli", "label": "长离" },
+          { "value": "xiangliyao", "label": "相里要" },
+          { "value": "zani", "label": "赞妮" },
+          { "value": "cartethyia", "label": "卡提希娅" },
+          { "value": "rover", "label": "漂泊者" }
+        ]
+      },
+      {
+        "key": "slot3",
+        "label": "3 号位角色",
+        "type": "select",
+        "default": "verina",
+        "group": "队伍与战斗",
+        "help": "智能轮换模式下 3 号位角色策略。",
+        "options": [
+          { "value": "generic", "label": "通用角色" },
+          { "value": "verina", "label": "维里奈" },
+          { "value": "shorekeeper", "label": "守岸人" },
+          { "value": "baizhi", "label": "白芷" },
+          { "value": "brant", "label": "布兰特" },
+          { "value": "cantarella", "label": "坎特蕾拉" },
+          { "value": "sanhua", "label": "散华" },
+          { "value": "yinlin", "label": "吟霖" },
+          { "value": "zhezhi", "label": "折枝" },
+          { "value": "mortefi", "label": "莫特斐" },
+          { "value": "roccia", "label": "洛可可" },
+          { "value": "phoebe", "label": "菲比" },
+          { "value": "encore", "label": "安可" },
+          { "value": "jinhsi", "label": "今汐" },
+          { "value": "jiyan", "label": "忌炎" },
+          { "value": "camellya", "label": "椿" },
+          { "value": "carlotta", "label": "珂莱塔" },
+          { "value": "changli", "label": "长离" },
+          { "value": "xiangliyao", "label": "相里要" },
+          { "value": "zani", "label": "赞妮" },
+          { "value": "cartethyia", "label": "卡提希娅" },
+          { "value": "rover", "label": "漂泊者" }
+        ]
+      },
+      {
+        "key": "customAxis",
+        "label": "自定义战斗轴",
+        "type": "string",
+        "default": "3:E,Q,R; 2:E,R,H700,Q; 1:R,E,A4,H700,Q",
+        "multiline": true,
+        "group": "队伍与战斗",
+        "placeholder": "示例：3:E,Q,R; 2:E,R,H700,Q; 1:R,E,A4,Q",
+        "help": "支持指令 E / EH<ms> / R / Q / A[n] / H[ms] / D / J / W<ms>，按分号或换行分段；解析失败自动回退智能轮换。"
       }
     ]
   },
@@ -118,7 +289,7 @@
     {
       "id": "check-window",
       "name": "只读检查画面",
-      "category": "诊断与只读",
+      "category": "基础",
       "description": "只读截取游戏画面并识别当前页面与活跃度状态，不发送任何键鼠输入。",
       "retryable": false,
       "needsGame": true,
@@ -132,7 +303,7 @@
     {
       "id": "auto-login",
       "name": "自动登录进大世界",
-      "category": "启动与登录",
+      "category": "基础",
       "description": "等待客户端加载、自动处理隐私协议与登录界面并关闭月卡弹窗，直到进入大世界。",
       "retryable": false,
       "needsGame": true,
@@ -144,9 +315,36 @@
       "defaults": {}
     },
     {
+      "id": "return-world",
+      "name": "返回大世界",
+      "category": "基础",
+      "description": "持续按返回键关闭菜单与弹窗并确认回到大世界，遇到退出游戏弹窗自动取消。",
+      "retryable": true,
+      "needsGame": true,
+      "resident": false,
+      "page": "菜单 / 索拉指南 / 弹窗",
+      "effects": "按返回键退出菜单并确认回到大世界",
+      "limits": "遇到退出游戏弹窗会自动取消返回，最多尝试 5 次",
+      "paramsSchema": [
+        {
+          "key": "maxAttempts",
+          "label": "最大尝试次数",
+          "type": "integer",
+          "default": 5,
+          "min": 1,
+          "max": 10,
+          "step": 1,
+          "help": "尝试按返回键退出界面的最大次数。"
+        }
+      ],
+      "defaults": {
+        "maxAttempts": 5
+      }
+    },
+    {
       "id": "claim-daily",
       "name": "领取日常活跃度奖励",
-      "category": "日常",
+      "category": "日常与福利",
       "description": "打开索拉指南进入活跃度页，仅领取已达成的日常任务与活跃度里程碑奖励。",
       "retryable": false,
       "needsGame": true,
@@ -184,30 +382,723 @@
       }
     },
     {
-      "id": "return-world",
-      "name": "返回大世界",
-      "category": "导航与恢复",
-      "description": "持续按返回键关闭菜单与弹窗并确认回到大世界，遇到退出游戏弹窗自动取消。",
-      "retryable": true,
+      "id": "claim-mail",
+      "name": "领取邮件附件",
+      "category": "日常与福利",
+      "description": "打开终端菜单进入邮件界面，领取可领附件并核对回执后返回大世界。",
+      "retryable": false,
       "needsGame": true,
       "resident": false,
-      "page": "菜单 / 索拉指南 / 弹窗",
-      "effects": "按返回键退出菜单并确认回到大世界",
-      "limits": "遇到退出游戏弹窗会自动取消返回，最多尝试 5 次",
+      "page": "大世界 / 终端菜单 / 邮件页",
+      "effects": "进入邮件页点击一键/全部领取并核对奖励弹窗或状态变化回执",
+      "limits": "结果不明时停止不重放；遇到消费/商城提示立即中断",
       "paramsSchema": [
         {
-          "key": "maxAttempts",
-          "label": "最大尝试次数",
-          "type": "integer",
-          "default": 5,
-          "min": 1,
-          "max": 10,
-          "step": 1,
-          "help": "尝试按返回键退出界面的最大次数。"
+          "key": "claimAll",
+          "label": "使用全部领取按钮",
+          "type": "boolean",
+          "default": true,
+          "help": "优先点击「全部领取/一键领取」，关闭时仅尝试单封领取。"
+        },
+        {
+          "key": "returnToWorld",
+          "label": "完成后返回大世界",
+          "type": "boolean",
+          "default": true,
+          "help": "领取或跳过完成后自动退出菜单回到大世界。"
         }
       ],
       "defaults": {
-        "maxAttempts": 5
+        "claimAll": true,
+        "returnToWorld": true
+      }
+    },
+    {
+      "id": "claim-radio",
+      "name": "领取先约电台免费奖励",
+      "category": "日常与福利",
+      "description": "打开先约电台依次领取电台任务与基础免费奖励，严禁点击解锁或购买按钮。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "大世界 / 先约电台",
+      "effects": "按电台快捷键或 Alt+点击进入先约电台，领取任务与基础免费奖励并核对回执",
+      "limits": "严禁点击任何解锁、购买、升级或寰宇频道按钮；无可领项自动跳过",
+      "paramsSchema": [
+        {
+          "key": "returnToWorld",
+          "label": "完成后返回大世界",
+          "type": "boolean",
+          "default": true,
+          "help": "领取或跳过完成后自动退出界面回到大世界。"
+        }
+      ],
+      "defaults": {
+        "returnToWorld": true
+      }
+    },
+    {
+      "id": "skip-dialog",
+      "name": "跳过剧情对话",
+      "category": "日常与福利",
+      "description": "持续识别左上角跳过按钮、确认弹窗与对话分支选项并自动推进，回到大世界提前结束。",
+      "retryable": true,
+      "needsGame": true,
+      "resident": false,
+      "page": "剧情对话 / 过场界面",
+      "effects": "点击跳过与确认按钮、选择分支或按空格推进对话，连续两帧回到大世界即停止",
+      "limits": "达到最大运行时长后自动结束",
+      "paramsSchema": [
+        {
+          "key": "durationSec",
+          "label": "最长持续时间",
+          "type": "integer",
+          "default": 30,
+          "min": 3,
+          "max": 300,
+          "step": 5,
+          "unit": "秒",
+          "help": "跳过对话轮询的最大持续时长。"
+        }
+      ],
+      "defaults": {
+        "durationSec": 30
+      }
+    },
+    {
+      "id": "farm-simulation",
+      "name": "刷取模拟领域",
+      "category": "材料与培养",
+      "description": "通过索拉指南进入模拟领域刷取贝币、共鸣者经验或武器经验，支持波片上限与保留量控制。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "大世界 / 索拉指南 / 模拟领域",
+      "effects": "传送进本自动战斗并领取奖励，严格核对奖励弹窗或波片扣减回执",
+      "limits": "单次消耗 40 波片（双倍 80）；遇补充结晶/消耗星声立即停止",
+      "paramsSchema": [
+        {
+          "key": "target",
+          "label": "刷取目标",
+          "type": "select",
+          "default": "贝币",
+          "help": "选择模拟领域内的产出目标。",
+          "options": [
+            { "value": "贝币", "label": "贝币" },
+            { "value": "共鸣者经验", "label": "共鸣者经验" },
+            { "value": "武器经验", "label": "武器经验" }
+          ]
+        },
+        {
+          "key": "maxRuns",
+          "label": "最大刷取轮次",
+          "type": "integer",
+          "default": 1,
+          "min": 1,
+          "max": 50,
+          "step": 1,
+          "help": "本次最多刷取的副本轮数。"
+        },
+        {
+          "key": "staminaLimit",
+          "label": "波片消耗上限",
+          "type": "integer",
+          "default": 40,
+          "min": 0,
+          "max": 2400,
+          "step": 20,
+          "help": "0 表示不限制，仅受轮次和当前波片制约。"
+        },
+        {
+          "key": "reserveStamina",
+          "label": "保留波片数",
+          "type": "integer",
+          "default": 0,
+          "min": 0,
+          "max": 240,
+          "step": 10,
+          "help": "剩余波片低于该值时停止继续刷取。"
+        },
+        {
+          "key": "doubleClaim",
+          "label": "使用双倍领取",
+          "type": "boolean",
+          "default": false,
+          "help": "勾选时优先点击双倍领取（消耗双倍波片）。"
+        },
+        {
+          "key": "returnToWorld",
+          "label": "完成后返回大世界",
+          "type": "boolean",
+          "default": true,
+          "help": "刷取结束后点击退出副本并返回大世界。"
+        }
+      ],
+      "defaults": {
+        "target": "贝币",
+        "maxRuns": 1,
+        "staminaLimit": 40,
+        "reserveStamina": 0,
+        "doubleClaim": false,
+        "returnToWorld": true
+      }
+    },
+    {
+      "id": "farm-forgery",
+      "name": "刷取凝素领域",
+      "category": "材料与培养",
+      "description": "通过索拉指南进入凝素领域，按材料或副本名称查找并自动战斗领奖。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "大世界 / 索拉指南 / 凝素领域",
+      "effects": "翻页定位凝素领域目标并自动刷取，核对领奖回执后退出",
+      "limits": "单次消耗 40 波片（双倍 80）；目标留空时选择列表首项",
+      "paramsSchema": [
+        {
+          "key": "targetName",
+          "label": "目标名称",
+          "type": "string",
+          "default": "",
+          "placeholder": "留空选首项，如：海蚀废墟 / 声律核",
+          "help": "按 OCR 关键词匹配凝素领域列表中的目标行。"
+        },
+        {
+          "key": "maxRuns",
+          "label": "最大刷取轮次",
+          "type": "integer",
+          "default": 1,
+          "min": 1,
+          "max": 50,
+          "step": 1,
+          "help": "本次最多刷取的副本轮数。"
+        },
+        {
+          "key": "staminaLimit",
+          "label": "波片消耗上限",
+          "type": "integer",
+          "default": 40,
+          "min": 0,
+          "max": 2400,
+          "step": 20,
+          "help": "0 表示不限制。"
+        },
+        {
+          "key": "reserveStamina",
+          "label": "保留波片数",
+          "type": "integer",
+          "default": 0,
+          "min": 0,
+          "max": 240,
+          "step": 10,
+          "help": "剩余波片低于该值时停止刷取。"
+        },
+        {
+          "key": "doubleClaim",
+          "label": "使用双倍领取",
+          "type": "boolean",
+          "default": false,
+          "help": "勾选时优先点击双倍领取。"
+        },
+        {
+          "key": "returnToWorld",
+          "label": "完成后返回大世界",
+          "type": "boolean",
+          "default": true,
+          "help": "刷取结束后退出副本并返回大世界。"
+        }
+      ],
+      "defaults": {
+        "targetName": "",
+        "maxRuns": 1,
+        "staminaLimit": 40,
+        "reserveStamina": 0,
+        "doubleClaim": false,
+        "returnToWorld": true
+      }
+    },
+    {
+      "id": "farm-tacet",
+      "name": "刷取无音清剿（无音区）",
+      "category": "材料与培养",
+      "description": "通过索拉指南进入无音清剿，按套装或区域名定位无音区自动战斗并领奖。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "大世界 / 索拉指南 / 无音清剿",
+      "effects": "传送到指定无音区自动战斗并领取奖励，核对领奖回执后退出",
+      "limits": "单次消耗 60 波片（双倍 120）；目标留空时选择列表首项",
+      "paramsSchema": [
+        {
+          "key": "targetName",
+          "label": "套装或区域名",
+          "type": "string",
+          "default": "",
+          "placeholder": "留空选首项，如：浮星祛暗 / 暗夜",
+          "help": "按 OCR 关键词匹配无音清剿列表中的目标行。"
+        },
+        {
+          "key": "maxRuns",
+          "label": "最大刷取轮次",
+          "type": "integer",
+          "default": 1,
+          "min": 1,
+          "max": 50,
+          "step": 1,
+          "help": "本次最多刷取的无音区轮数。"
+        },
+        {
+          "key": "staminaLimit",
+          "label": "波片消耗上限",
+          "type": "integer",
+          "default": 60,
+          "min": 0,
+          "max": 2400,
+          "step": 60,
+          "help": "0 表示不限制。"
+        },
+        {
+          "key": "reserveStamina",
+          "label": "保留波片数",
+          "type": "integer",
+          "default": 0,
+          "min": 0,
+          "max": 240,
+          "step": 10,
+          "help": "剩余波片低于该值时停止刷取。"
+        },
+        {
+          "key": "doubleClaim",
+          "label": "使用双倍领取",
+          "type": "boolean",
+          "default": false,
+          "help": "勾选时优先点击双倍领取。"
+        },
+        {
+          "key": "returnToWorld",
+          "label": "完成后返回大世界",
+          "type": "boolean",
+          "default": true,
+          "help": "刷取结束后返回大世界。"
+        }
+      ],
+      "defaults": {
+        "targetName": "",
+        "maxRuns": 1,
+        "staminaLimit": 60,
+        "reserveStamina": 0,
+        "doubleClaim": false,
+        "returnToWorld": true
+      }
+    },
+    {
+      "id": "cultivation",
+      "name": "培养目标缺口预览/刷取",
+      "category": "材料与培养",
+      "description": "读取索拉指南「培养目标」中的材料缺口；开启只读预览时仅上报缺口不消耗波片，关闭时依次刷取并自动跳过周本 0 次项。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "索拉指南 / 培养目标",
+      "effects": "预览模式仅上报材料缺口与周本状态；刷取模式按缺口逐项消耗波片刷取",
+      "limits": "已在培养目标页且开启只读预览时不发送任何点击；周本剩余次数为 0 自动跳过",
+      "paramsSchema": [
+        {
+          "key": "previewOnly",
+          "label": "仅只读预览缺口",
+          "type": "boolean",
+          "default": true,
+          "help": "开启时仅识别并汇报材料缺口，不进入副本也不消耗波片。"
+        },
+        {
+          "key": "maxRuns",
+          "label": "最大总轮次",
+          "type": "integer",
+          "default": 3,
+          "min": 1,
+          "max": 30,
+          "step": 1,
+          "help": "非预览模式下本次最多刷取的总轮数。"
+        },
+        {
+          "key": "staminaLimit",
+          "label": "波片消耗上限",
+          "type": "integer",
+          "default": 120,
+          "min": 0,
+          "max": 2400,
+          "step": 20,
+          "help": "0 表示不限制。"
+        },
+        {
+          "key": "reserveStamina",
+          "label": "保留波片数",
+          "type": "integer",
+          "default": 0,
+          "min": 0,
+          "max": 240,
+          "step": 10,
+          "help": "剩余波片低于该值时停止刷取。"
+        },
+        {
+          "key": "doubleClaim",
+          "label": "使用双倍领取",
+          "type": "boolean",
+          "default": false,
+          "help": "刷取副本时优先使用双倍领取。"
+        }
+      ],
+      "defaults": {
+        "previewOnly": true,
+        "maxRuns": 3,
+        "staminaLimit": 120,
+        "reserveStamina": 0,
+        "doubleClaim": false
+      }
+    },
+    {
+      "id": "combat",
+      "name": "自动战斗",
+      "category": "战斗",
+      "description": "在当前交战画面执行智能角色轮换或自定义战斗轴，检测到副本结算/脱战或超时后自动停止。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "战斗场地 / 副本内",
+      "effects": "按队伍配置或自定义轴发送技能/普攻/切人输入，直到结算或脱战",
+      "limits": "全部长按均受取消守卫保护，停止或取消时自动抬键",
+      "paramsSchema": [
+        {
+          "key": "mode",
+          "label": "战斗模式",
+          "type": "select",
+          "default": "smart",
+          "help": "覆盖全局战斗模式；smart 为智能角色轮换，custom 为自定义轴。",
+          "options": [
+            { "value": "smart", "label": "智能角色轮换 (smart)" },
+            { "value": "custom", "label": "自定义战斗轴 (custom)" }
+          ]
+        },
+        {
+          "key": "maxDurationSec",
+          "label": "最长战斗时长",
+          "type": "integer",
+          "default": 120,
+          "min": 5,
+          "max": 1800,
+          "step": 10,
+          "unit": "秒",
+          "help": "超过该时长仍未脱战则自动停止。"
+        },
+        {
+          "key": "autoLock",
+          "label": "入场中键锁敌",
+          "type": "boolean",
+          "default": true,
+          "help": "战斗开始时发送鼠标中键锁定目标。"
+        },
+        {
+          "key": "customAxis",
+          "label": "本次自定义轴（可选）",
+          "type": "string",
+          "default": "",
+          "multiline": true,
+          "placeholder": "留空使用插件设置中的自定义战斗轴",
+          "help": "仅在 custom 模式下生效，留空则沿用插件设置。"
+        },
+        {
+          "key": "idleFramesLimit",
+          "label": "大世界静帧脱战阈值",
+          "type": "integer",
+          "default": 0,
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "help": "连续若干次采样 OCR 无变化时自动判定脱战；0 表示关闭。"
+        }
+      ],
+      "defaults": {
+        "mode": "smart",
+        "maxDurationSec": 120,
+        "autoLock": true,
+        "customAxis": "",
+        "idleFramesLimit": 0
+      }
+    },
+    {
+      "id": "farm-nightmare",
+      "name": "清理梦魇/残象聚落",
+      "category": "声骸",
+      "description": "扫描索拉指南「残象聚落」未完成目标，自动传送战斗并吸收掉落声骸（不消耗波片）。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "大世界 / 索拉指南 / 残象聚落",
+      "effects": "最多扫描两页残象聚落，逐一传送战斗并按交互键吸收声骸",
+      "limits": "全程零波片消耗；全部已完成时自动跳过",
+      "paramsSchema": [
+        {
+          "key": "targetName",
+          "label": "指定聚落名称（可选）",
+          "type": "string",
+          "default": "",
+          "placeholder": "留空按序清理所有未完成聚落",
+          "help": "指定名称时仅清理匹配聚落一次。"
+        },
+        {
+          "key": "maxRuns",
+          "label": "最大清理数量",
+          "type": "integer",
+          "default": 5,
+          "min": 1,
+          "max": 20,
+          "step": 1,
+          "help": "本次最多清理的残象聚落处数。"
+        }
+      ],
+      "defaults": {
+        "targetName": "",
+        "maxRuns": 5
+      }
+    },
+    {
+      "id": "farm-4c",
+      "name": "刷取 4C 首领声骸",
+      "category": "声骸",
+      "description": "从讨伐强敌或战歌重奏定位 4C 首领循环击杀并吸收声骸，严禁消耗波片领取奖励。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "大世界 / 索拉指南 / 讨伐强敌或战歌重奏",
+      "effects": "循环击杀目标首领并按交互键吸收掉落声骸，遇波片领奖弹窗自动取消关闭",
+      "limits": "全程零波片消耗；不领取消耗波片的讨伐奖励",
+      "paramsSchema": [
+        {
+          "key": "category",
+          "label": "首领来源类别",
+          "type": "select",
+          "default": "讨伐强敌",
+          "help": "选择从讨伐强敌还是战歌重奏查找首领。",
+          "options": [
+            { "value": "讨伐强敌", "label": "讨伐强敌" },
+            { "value": "战歌重奏", "label": "战歌重奏" }
+          ]
+        },
+        {
+          "key": "bossName",
+          "label": "首领名称（可选）",
+          "type": "string",
+          "default": "",
+          "placeholder": "留空选列表首项，如：无冠者 / 朔雷之鳞",
+          "help": "按 OCR 关键词匹配目标首领。"
+        },
+        {
+          "key": "maxRuns",
+          "label": "最大击杀轮次",
+          "type": "integer",
+          "default": 5,
+          "min": 1,
+          "max": 50,
+          "step": 1,
+          "help": "本次最多击杀的轮数。"
+        }
+      ],
+      "defaults": {
+        "category": "讨伐强敌",
+        "bossName": "",
+        "maxRuns": 5
+      }
+    },
+    {
+      "id": "merge-echo",
+      "name": "声骸弃置融合（强保护）",
+      "category": "声骸",
+      "description": "进入声骸数据融合界面，强制校验「已弃置」筛选生效且无锁定/已装备冲突后再批量融合。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "大世界 / 背包 / 声骸数据融合",
+      "effects": "仅在确认「已弃置」筛选生效且无保护冲突时批量放入并融合，核对弹窗回执",
+      "limits": "检测到「已锁定」「已装备」「未弃置」或无法确认弃置筛选时零提交直接报错停止",
+      "paramsSchema": [
+        {
+          "key": "maxBatches",
+          "label": "最大融合批数",
+          "type": "integer",
+          "default": 5,
+          "min": 1,
+          "max": 50,
+          "step": 1,
+          "help": "本次最多安全融合的批次数量。"
+        }
+      ],
+      "defaults": {
+        "maxBatches": 5
+      }
+    },
+    {
+      "id": "weekly-garden",
+      "name": "周常乐园（千道门扉的异想）",
+      "category": "周常",
+      "description": "进入周期挑战检查千道门扉的异想周积分，满分自动跳过；未满分自动推进关卡与隐喻选择。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "大世界 / 索拉指南 / 周期挑战",
+      "effects": "读取周积分并在未满分时推进战斗与隐喻选择；默认不自动领取周奖励",
+      "limits": "积分已满（如 6000/6000）时跳过战斗；仅显式开启开关才领取周常积分奖励",
+      "paramsSchema": [
+        {
+          "key": "claimWeeklyReward",
+          "label": "领取周常积分奖励",
+          "type": "boolean",
+          "default": false,
+          "help": "默认关闭；开启后会在积分达标时领取周常积分奖励并核对回执。"
+        },
+        {
+          "key": "maxStages",
+          "label": "单次最大推进关卡数",
+          "type": "integer",
+          "default": 15,
+          "min": 1,
+          "max": 30,
+          "step": 1,
+          "help": "防止异常循环的单次最大关卡推进上限。"
+        },
+        {
+          "key": "returnToWorld",
+          "label": "完成后返回大世界",
+          "type": "boolean",
+          "default": true,
+          "help": "完成或跳过后自动返回大世界。"
+        }
+      ],
+      "defaults": {
+        "claimWeeklyReward": false,
+        "maxStages": 15,
+        "returnToWorld": true
+      }
+    },
+    {
+      "id": "weekly-wastes",
+      "name": "冥歌海墟",
+      "category": "周常",
+      "description": "识别冥歌海墟上下半场并按指定编队名称自动战斗，严禁擅自领取结算奖励或消耗资源。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "周期挑战 / 冥歌海墟",
+      "effects": "依次执行上半场与下半场战斗，仅触发挑战开始，不点击任何领取或消耗按钮",
+      "limits": "不自动领取海墟奖励；挑战失败立即停止",
+      "paramsSchema": [
+        {
+          "key": "upperTeam",
+          "label": "上半场编队名（可选）",
+          "type": "string",
+          "default": "",
+          "placeholder": "留空沿用当前编队",
+          "help": "在选队界面按文字匹配上半场编队。"
+        },
+        {
+          "key": "lowerTeam",
+          "label": "下半场编队名（可选）",
+          "type": "string",
+          "default": "",
+          "placeholder": "留空沿用当前编队",
+          "help": "在选队界面按文字匹配下半场编队。"
+        },
+        {
+          "key": "maxDurationMs",
+          "label": "单半场最大战斗时长",
+          "type": "integer",
+          "default": 180000,
+          "min": 30000,
+          "max": 600000,
+          "step": 10000,
+          "unit": "ms",
+          "help": "单个半场自动战斗的最长持续时间。"
+        }
+      ],
+      "defaults": {
+        "upperTeam": "",
+        "lowerTeam": "",
+        "maxDurationMs": 180000
+      }
+    },
+    {
+      "id": "resident-assist",
+      "name": "常驻辅助守护",
+      "category": "常驻辅助",
+      "description": "后台常驻轮询：支持月卡自动关闭、剧情跳过、安全拾取交互（带黑名单）、自动确认传送与单拍自动战斗。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": true,
+      "page": "大世界 / 剧情 / 战斗中",
+      "effects": "持续按设定频率检测并执行已启用的辅助项，收到取消或定时任务抢占时干净释放退出",
+      "limits": "拾取黑名单与高危消费词均会严格拦截；单拍战斗不超过 2.2 秒以确保即时响应取消",
+      "paramsSchema": [
+        {
+          "key": "autoCombat",
+          "label": "交战自动单拍辅助",
+          "type": "boolean",
+          "default": true,
+          "help": "检测到交战提示时执行短时自动战斗单拍。"
+        },
+        {
+          "key": "autoPickup",
+          "label": "安全拾取/吸收交互",
+          "type": "boolean",
+          "default": true,
+          "help": "仅命中安全拾取/采集/吸收/宝箱词且无黑名单词时按交互键。"
+        },
+        {
+          "key": "pickupBlacklist",
+          "label": "拾取交互黑名单",
+          "type": "string",
+          "default": "退出,离开,坐下,烹饪,合成,商店,购买,兑换,消耗,提交,挑战,进入",
+          "help": "逗号分隔；交互区命中任一黑名单词时拒绝按键。"
+        },
+        {
+          "key": "autoSkipDialog",
+          "label": "自动跳过剧情",
+          "type": "boolean",
+          "default": true,
+          "help": "检测到跳过按钮或跳过确认弹窗时自动点击。"
+        },
+        {
+          "key": "autoMonthlyCard",
+          "label": "自动关闭月卡弹窗",
+          "type": "boolean",
+          "default": true,
+          "help": "检测到月相观测卡弹窗时自动点击空白关闭。"
+        },
+        {
+          "key": "autoConfirmTravel",
+          "label": "自动确认快速旅行",
+          "type": "boolean",
+          "default": false,
+          "help": "默认关闭；开启后在地图界面自动点击快速旅行/传送。"
+        },
+        {
+          "key": "pollIntervalMs",
+          "label": "常驻轮询间隔",
+          "type": "integer",
+          "default": 350,
+          "min": 80,
+          "max": 5000,
+          "step": 50,
+          "unit": "ms",
+          "help": "常驻主循环每次检测画面的间隔时长。"
+        }
+      ],
+      "defaults": {
+        "autoCombat": true,
+        "autoPickup": true,
+        "pickupBlacklist": "退出,离开,坐下,烹饪,合成,商店,购买,兑换,消耗,提交,挑战,进入",
+        "autoSkipDialog": true,
+        "autoMonthlyCard": true,
+        "autoConfirmTravel": false,
+        "pollIntervalMs": 350
       }
     }
   ],
@@ -237,6 +1128,106 @@
       "page": "大世界或索拉指南",
       "effects": "进入索拉指南活跃度页，仅领取已达成的日常与里程碑奖励后返回大世界。",
       "limits": "不消耗波片、不领邮件；结果不明时立即停止且不重试。"
+    },
+    {
+      "id": "daily-full",
+      "name": "日常与福利",
+      "tasks": ["claim-mail", "claim-radio", "claim-daily"],
+      "options": {
+        "claim-mail": {
+          "claimAll": true,
+          "returnToWorld": true
+        },
+        "claim-radio": {
+          "returnToWorld": true
+        },
+        "claim-daily": {
+          "claimTasks": true,
+          "claimMilestones": true,
+          "returnToWorld": true
+        }
+      },
+      "page": "大世界",
+      "effects": "依次领取邮件附件、先约电台免费奖励与日常活跃度奖励。",
+      "limits": "不消耗波片、不点击任何付费解锁或购买按钮；结果不明时立即停止。"
+    },
+    {
+      "id": "daily-simulation",
+      "name": "模拟日常",
+      "tasks": ["farm-simulation", "claim-daily"],
+      "options": {
+        "farm-simulation": {
+          "target": "贝币",
+          "maxRuns": 1,
+          "staminaLimit": 40,
+          "reserveStamina": 0,
+          "doubleClaim": false,
+          "returnToWorld": true
+        },
+        "claim-daily": {
+          "claimTasks": true,
+          "claimMilestones": true,
+          "returnToWorld": true
+        }
+      },
+      "page": "大世界",
+      "effects": "刷取 1 次贝币模拟领域（40 波片），随后领取日常活跃度奖励。",
+      "limits": "单次消耗 40 波片；遇补充结晶或消耗星声弹窗立即停止。"
+    },
+    {
+      "id": "daily-tacet",
+      "name": "无音区日常",
+      "tasks": ["farm-tacet", "claim-daily"],
+      "options": {
+        "farm-tacet": {
+          "targetName": "",
+          "maxRuns": 1,
+          "staminaLimit": 60,
+          "reserveStamina": 0,
+          "doubleClaim": false,
+          "returnToWorld": true
+        },
+        "claim-daily": {
+          "claimTasks": true,
+          "claimMilestones": true,
+          "returnToWorld": true
+        }
+      },
+      "page": "大世界",
+      "effects": "刷取 1 次无音区（60 波片），随后领取日常活跃度奖励。",
+      "limits": "单次消耗 60 波片；未指定套装名时默认选择列表首项。"
+    },
+    {
+      "id": "cultivation-preview",
+      "name": "培养缺口预览",
+      "tasks": ["cultivation"],
+      "options": {
+        "cultivation": {
+          "previewOnly": true,
+          "maxRuns": 3,
+          "staminaLimit": 120,
+          "reserveStamina": 0,
+          "doubleClaim": false
+        }
+      },
+      "page": "索拉指南 / 培养目标",
+      "effects": "只读检查培养目标中的材料缺口与周本次数状态并输出摘要。",
+      "limits": "不进入副本，不消耗任何波片。"
+    },
+    {
+      "id": "weekly-full",
+      "name": "周常预设",
+      "tasks": ["weekly-garden"],
+      "options": {
+        "weekly-garden": {
+          "claimWeeklyReward": false,
+          "maxStages": 15,
+          "returnToWorld": true
+        }
+      },
+      "page": "大世界 / 索拉指南 / 周期挑战",
+      "effects": "检查并执行周常乐园（千道门扉的异想），积分已满时自动跳过。",
+      "limits": "默认不自动领取周常积分奖励。"
     }
   ],
   "defaultConfig": {

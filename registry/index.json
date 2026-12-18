@@ -11,24 +11,14 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.4",
-      "notes": "0.4.4 接入实机采集的大世界队标模板（char_2_badge / char_3_badge，实机置信度 0.999），同帧完成模板与 OCR 联合判定。",
+      "version": "0.4.5",
+      "notes": "0.4.5 完整接入福利领取、22 角色智能/自定义战斗、模拟/凝素/无音区/培养目标刷取、残象聚落与 4C/声骸融合强保护、周常乐园与冥歌海墟、常驻辅助共 18 项任务与 7 套预设。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.0",
       "taskId": "lua-flow",
-      "sha256": "86de6a48c47a178a4db0d93573caea4bb7fa14d72ba9975153f11b582428a25e",
+      "sha256": "5a2a7c426e7a49b6ba978a109349f4fab545c03e2f3487fe395328ee07631263",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
-    },
-    {
-      "id": "zenless-zone-zero",
-      "name": "绝区零",
-      "version": "0.1.3",
-      "notes": "可为新任务设置默认识别间隔，并选择窗口检查是否要求快捷手册。",
-      "sha256": "a51349c9b04bdb9750f19be2692ae31c816991c27f668d7ce3ea31e17203b7d5",
-      "uiSha256": "6f73af579573d7ef6f932ccbb31f5364cae2cb0cf6c4328da04c8a4e2fb56e04",
-      "coverSha256": "3e1ed6118e3453357a2201ad3c55bbf8294c3e40cba3b4b1b4e51cf28b48e544",
-      "iconSha256": "cc74548eec9f4b63ba30178c2deef5280b9beaac178305d110c0e178f5dc748d"
     }
   ]
 }

@@ -5,6 +5,7 @@ mod dev_tools;
 mod game_window;
 mod plugins;
 mod repository;
+mod runtimes;
 mod scheduler;
 mod updater;
 #[cfg(test)]
@@ -280,6 +281,62 @@ fn pause_run(engine: State<Engine>, id: String, paused: bool) -> Result<(), Stri
 }
 
 #[tauri::command]
+fn list_plugin_dependencies(game_id: String) -> Result<Vec<runtimes::DependencyStatus>, String> {
+    let data_dir = repository::data_dir().ok_or("插件仓库尚未初始化。")?;
+    let deps = repository::plugin_dependencies(&game_id)?;
+    Ok(runtimes::inspect_dependencies(&data_dir, &deps))
+}
+
+#[tauri::command]
+async fn download_plugin_dependencies(
+    game_id: String,
+    dep_id: Option<String>,
+) -> Result<Vec<runtimes::DependencyStatus>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = repository::data_dir().ok_or("插件仓库尚未初始化。")?;
+        let deps = repository::plugin_dependencies(&game_id)?;
+        let settings = repository::repository_settings()?;
+        let dev_repo = repository::test_repo_dir();
+        if let Some(target_id) = dep_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let dep = deps
+                .iter()
+                .find(|d| d.id == target_id)
+                .ok_or_else(|| format!("插件 '{game_id}' 未声明依赖 '{target_id}'。"))?;
+            runtimes::ensure_dependency(
+                &data_dir,
+                dep,
+                &settings.sources,
+                &settings.proxy,
+                dev_repo.as_deref(),
+            )?;
+        } else {
+            for dep in &deps {
+                runtimes::ensure_dependency(
+                    &data_dir,
+                    dep,
+                    &settings.sources,
+                    &settings.proxy,
+                    dev_repo.as_deref(),
+                )?;
+            }
+        }
+        Ok(runtimes::inspect_dependencies(&data_dir, &deps))
+    })
+    .await
+    .map_err(|_| "下载运行依赖时发生异常。".to_string())?
+}
+
+#[tauri::command]
+async fn check_environment() -> Result<runtimes::EnvironmentReport, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let data_dir = repository::data_dir().ok_or("插件仓库尚未初始化。")?;
+        Ok(runtimes::check_environment(&data_dir))
+    })
+    .await
+    .map_err(|_| "检测运行环境时发生异常。".to_string())?
+}
+
+#[tauri::command]
 fn set_live_preview(enabled: bool) -> Result<(), String> {
     plugins::set_live_preview(enabled)
 }
@@ -393,10 +450,14 @@ fn main() {
             cancel_run,
             pause_run,
             set_live_preview,
+            list_plugin_dependencies,
+            download_plugin_dependencies,
+            check_environment,
             dev_tools::dev_list_windows,
             dev_tools::dev_capture_window,
             dev_tools::dev_load_image,
             dev_tools::dev_preview_match,
+            dev_tools::dev_preview_ocr,
             dev_tools::dev_preview_color,
             dev_tools::dev_export_feature
         ])

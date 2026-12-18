@@ -15,7 +15,10 @@ use crate::{
     protocol::{MigrateTarget, TaskResult},
     storage::PluginStorage,
     target::WindowTarget,
-    vision::PureRustTemplateMatcher,
+    vision::{
+        CompositeOcrRecognizer, ModelRuntime, OcrRecognizer, OrtModelRuntime,
+        PureRustTemplateMatcher,
+    },
 };
 use api::{install_om_api, RuntimeState};
 use mlua::{Function, Lua, LuaSerdeExt, Value};
@@ -41,6 +44,9 @@ pub struct LuaRunRequest {
     pub scripts_dir: Option<PathBuf>,
     pub assets_dir: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
+    pub runtime_paths: HashMap<String, String>,
+    pub ocr: Option<Arc<dyn OcrRecognizer>>,
+    pub model_runtime: Option<Arc<dyn ModelRuntime>>,
     pub storage: PluginStorage,
     pub target: WindowTarget,
     pub capture: Box<dyn CaptureBackend>,
@@ -163,6 +169,15 @@ pub fn run_resolve_launch_args(
 
 fn setup_vm(req: LuaRunRequest) -> EngineResult<(Lua, Arc<RuntimeState>)> {
     let lua = create_sandbox(req.scripts_dir.as_deref(), req.control.clone())?;
+    let ocr: Arc<dyn OcrRecognizer> = req
+        .ocr
+        .unwrap_or_else(|| Arc::new(CompositeOcrRecognizer::from_runtime_paths(&req.runtime_paths)));
+    let model_runtime: Arc<dyn ModelRuntime> = req.model_runtime.unwrap_or_else(|| {
+        Arc::new(OrtModelRuntime::from_paths(
+            &req.runtime_paths,
+            req.assets_dir.as_deref(),
+        ))
+    });
     let state = Arc::new(RuntimeState {
         task_id: req.task_id,
         config: req.config,
@@ -185,6 +200,8 @@ fn setup_vm(req: LuaRunRequest) -> EngineResult<(Lua, Arc<RuntimeState>)> {
         feature_catalog: Mutex::new(None),
         template_cache: Mutex::new(HashMap::new()),
         matcher: PureRustTemplateMatcher::new(),
+        ocr,
+        model_runtime,
     });
     install_om_api(&lua, Arc::clone(&state))?;
     Ok((lua, state))

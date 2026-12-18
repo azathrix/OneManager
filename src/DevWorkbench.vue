@@ -12,9 +12,11 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ScanText,
   Search,
   Upload,
 } from '@lucide/vue'
+import type { OcrPreview } from './model'
 
 interface WindowEntry {
   hwnd: number
@@ -104,6 +106,12 @@ const matching = ref(false)
 const matchError = ref('')
 const matchResult = ref<MatchResult | null>(null)
 
+// OCR 识别预览状态
+const ocrDigitsOnly = ref(false)
+const ocrLoading = ref(false)
+const ocrError = ref('')
+const ocrResult = ref<OcrPreview | null>(null)
+
 // 颜色占比预览状态
 const colorRange = reactive({
   rMin: 200,
@@ -182,6 +190,8 @@ function setImageFromBase64(base64: string, infoText: string, fallbackW = 0, fal
       sourceInfo.value = infoText
       matchResult.value = null
       matchError.value = ''
+      ocrResult.value = null
+      ocrError.value = ''
       colorPercent.value = null
       colorError.value = ''
       redrawCanvas()
@@ -379,6 +389,25 @@ async function runPreviewMatch() {
   }
 }
 
+async function runPreviewOcr() {
+  if (!hasImage.value || ocrLoading.value) return
+  ocrLoading.value = true
+  ocrError.value = ''
+  try {
+    const res = await invoke<OcrPreview>('dev_preview_ocr', {
+      imagePngBase64: imageBase64.value,
+      roi: useRoi.value && hasValidRect.value ? currentRectPayload() : null,
+      digitsOnly: ocrDigitsOnly.value,
+    })
+    ocrResult.value = res
+    redrawCanvas()
+  } catch (err) {
+    ocrError.value = `OCR 识别失败：${String(err)}`
+  } finally {
+    ocrLoading.value = false
+  }
+}
+
 async function runPreviewColor() {
   if (!hasImage.value || !hasValidRect.value || colorLoading.value) return
   colorLoading.value = true
@@ -524,6 +553,36 @@ function redrawCanvas() {
     })
   }
 
+  // 绘制橙色 OCR 识别框
+  if (ocrResult.value?.lines.length) {
+    ocrResult.value.lines.forEach((line) => {
+      const ox = line.x * width
+      const oy = line.y * height
+      const ow = line.w * width
+      const oh = line.h * height
+
+      ctx.fillStyle = 'rgba(234, 88, 12, 0.14)'
+      ctx.fillRect(ox, oy, ow, oh)
+      ctx.strokeStyle = '#ea580c'
+      ctx.lineWidth = 2 * strokeScale
+      ctx.strokeRect(ox, oy, ow, oh)
+
+      const label = line.text.length > 18 ? `${line.text.slice(0, 18)}…` : line.text
+      const fontSize = Math.round(12 * strokeScale)
+      ctx.font = `600 ${fontSize}px "Segoe UI", "Microsoft YaHei UI", sans-serif`
+      const textWidth = ctx.measureText(label).width
+      const padX = 5 * strokeScale
+      const boxH = fontSize + 6 * strokeScale
+      const labelY = oy >= boxH ? oy - boxH : oy + oh
+      ctx.fillStyle = '#ea580c'
+      ctx.fillRect(ox, labelY, textWidth + padX * 2, boxH)
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(label, ox + padX, labelY + boxH / 2)
+    })
+  }
+
   // 绘制蓝色当前选区框
   if (hasValidRect.value) {
     const rx = rect.x * width
@@ -552,7 +611,7 @@ function redrawCanvas() {
 }
 
 watch(
-  () => [rect.x, rect.y, rect.w, rect.h, matchResult.value],
+  () => [rect.x, rect.y, rect.w, rect.h, matchResult.value, ocrResult.value],
   () => redrawCanvas(),
 )
 
@@ -889,6 +948,42 @@ onMounted(() => {
               <p v-else class="muted">当前阈值下未命中目标。</p>
             </div>
 
+            <hr class="divider" />
+
+            <label class="checkbox-label">
+              <input v-model="ocrDigitsOnly" type="checkbox" data-testid="dev-ocr-digits-only" />
+              <span>仅数字</span>
+            </label>
+
+            <button
+              type="button"
+              class="btn secondary full-btn"
+              data-testid="dev-preview-ocr"
+              :disabled="!hasImage || ocrLoading"
+              @click="runPreviewOcr"
+            >
+              <LoaderCircle v-if="ocrLoading" class="spin" :size="15" />
+              <ScanText v-else :size="15" />
+              {{ ocrLoading ? '正在识别…' : '运行 OCR 识别' }}
+            </button>
+
+            <p v-if="ocrError" class="form-error" role="alert"><CircleAlert :size="14" />{{ ocrError }}</p>
+
+            <div v-if="ocrResult" class="result-box" data-testid="dev-ocr-result" role="status">
+              <div class="match-summary">
+                <strong>{{ ocrResult.backend }} · {{ ocrResult.lines.length }} 行</strong>
+                <small>耗时 {{ ocrResult.elapsedMs }} ms</small>
+              </div>
+              <ul v-if="ocrResult.lines.length" class="hit-list">
+                <li v-for="(line, index) in ocrResult.lines" :key="index">
+                  <span class="hit-rank">#{{ index + 1 }}</span>
+                  <span class="ocr-text">{{ line.text }}</span>
+                  <span class="ocr-score">{{ (line.score * 100).toFixed(0) }}%</span>
+                </li>
+              </ul>
+              <p v-else class="muted">未识别到文本。</p>
+            </div>
+
             <details class="color-panel">
               <summary>颜色占比测算（当前选区 ROI）</summary>
               <div class="color-grid">
@@ -983,6 +1078,8 @@ input[type='text'], input[type='number'], select {
 .hit-list li { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 6px; background: #fff; border: 1px solid #ebedf7; }
 .hit-rank { font-weight: 600; color: var(--muted); }
 .hit-score { font-weight: 600; color: #128357; font-variant-numeric: tabular-nums; }
+.ocr-text { font-weight: 600; color: #202640; overflow-wrap: anywhere; }
+.ocr-score { margin-left: auto; font-weight: 600; color: #ea580c; font-variant-numeric: tabular-nums; }
 .hit-coord { margin-left: auto; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 11px; color: #4c5a77; }
 .color-panel { padding-top: 6px; border-top: 1px solid var(--line); }
 .color-panel summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--accent); }

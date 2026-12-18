@@ -1,9 +1,9 @@
 use om_engine::{
     capture::{CaptureBackend, PrintWindowCapture, VirtualCapture, VirtualFrames},
     control::ExecutionControl,
-    error::ErrorKind,
+    error::{EngineResult, ErrorKind},
     frame::Frame,
-    geometry::{NormPoint, NormRect},
+    geometry::{NormPoint, NormRect, PixelRect},
     input::{InputBackend, InputEvent, KeyMap, MouseButton, VirtualInput, WindowMessageInput},
     lua::{run_inline_script, EventSink, LuaRunRequest},
     package::{
@@ -17,16 +17,22 @@ use om_engine::{
     storage::PluginStorage,
     target::WindowTarget,
     vision::{
-        apply_mask, crop_frame_png, decode_png_to_frame, draw_overlays, encode_png,
-        PureRustTemplateMatcher, TemplateImage, TemplateMatcher, DEFAULT_UID_MASK_RECT,
+        apply_color_mask_bgra, apply_mask, crop_frame_png, ctc_greedy_decode, dbnet_extract_boxes,
+        dbnet_preprocess_bgra, decode_png_to_frame, decode_yolo_output, draw_overlays, encode_png,
+        filter_digits_only, letterbox_bgra_to_nchw, letterbox_box_to_frame_rect, parse_keys_dict,
+        recognize_text, softmax_topk, windows_ocr_available, CompositeOcrRecognizer, DetectOptions,
+        Detection, ModelRuntime, OcrLine, OcrOptions, OcrRecognizer, OnnxPaddleOcrRecognizer,
+        OrtModelRuntime, PureRustTemplateMatcher, TemplateImage, TemplateMatcher,
+        DEFAULT_UID_MASK_RECT,
     },
     ENGINE_VERSION,
 };
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{self, BufReader, Cursor, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc, Mutex,
@@ -67,6 +73,9 @@ fn make_inline_req(
         scripts_dir: None,
         assets_dir: None,
         data_dir: None,
+        runtime_paths: HashMap::new(),
+        ocr: None,
+        model_runtime: None,
         storage: PluginStorage::in_memory().unwrap(),
         target: WindowTarget::virtual_client(1280, 720),
         capture,
@@ -561,8 +570,9 @@ fn virtual_capture_and_input_full_lua_workflow() {
         assert(#om.storage.keys("demo:") == 2)
         assert(om.storage.delete("demo:k1") == true)
 
-        local ok, err = pcall(om.vision.ocr)
-        assert(not ok and err.kind == "not_implemented" and om.error_kind(err) == "not_implemented")
+        local f2 <close> = om.window.capture()
+        local ok, err = pcall(om.vision.yolo_detect, f2, "missing-model")
+        assert(not ok and err.kind == "dependency_missing" and om.error_kind(err) == "dependency_missing")
 
         return { success = true, message = "all green" }
     "#;
@@ -1318,4 +1328,346 @@ fn features_json_roundtrip_and_lua_vision_end_to_end() {
         LiveEvent::FramePreview { overlays, jpeg_base64, .. }
             if !jpeg_base64.is_empty() && overlays.len() == 1 && overlays[0].label.as_deref() == Some("btn_claim")
     )));
+}
+
+#[test]
+fn ocr_color_mask_and_digits_only_preprocessing() {
+    // 2x2 BGRA 图像：
+    // (0,0) RGB=(240, 245, 250) -> 落在范围内，保留
+    // (1,0) RGB=(10, 20, 30)    -> 超出范围，涂黑
+    // (0,1) RGB=(200, 200, 200) -> 边界命中，保留
+    // (1,1) RGB=(255, 100, 100) -> G/B 超出范围，涂黑
+    let bgra = vec![
+        250, 245, 240, 255, // (0,0)
+        30, 20, 10, 255, // (1,0)
+        200, 200, 200, 255, // (0,1)
+        100, 100, 255, 255, // (1,1)
+    ];
+    let range = [(200, 255), (200, 255), (200, 255)];
+    let masked = apply_color_mask_bgra(&bgra, 2, 2, range);
+    assert_eq!(masked.len(), 16);
+    assert_eq!(&masked[0..4], &[250, 245, 240, 255]);
+    assert_eq!(&masked[4..8], &[0, 0, 0, 255]);
+    assert_eq!(&masked[8..12], &[200, 200, 200, 255]);
+    assert_eq!(&masked[12..16], &[0, 0, 0, 255]);
+
+    assert_eq!(filter_digits_only("活跃度 100/100"), "100/100");
+    assert_eq!(filter_digits_only("剩余 04:30:12 (98.5%)"), "04:30:1298.5");
+    assert_eq!(filter_digits_only("纯中文无数字"), "");
+}
+
+#[test]
+fn dbnet_boxes_and_ctc_greedy_decode() {
+    // 1. 验证 DBNet 尺寸 32 对齐前处理
+    let f = Frame::solid(100, 50, [128, 128, 128], 1);
+    let (nchw, rw, rh) = dbnet_preprocess_bgra(&f.bgra, f.width, f.height, 960);
+    assert_eq!(rw % 32, 0);
+    assert_eq!(rh % 32, 0);
+    assert_eq!(nchw.len(), 3 * rw as usize * rh as usize);
+
+    // 2. 验证 DBNet 概率图连通域提框与过滤
+    let (mw, mh) = (64usize, 32usize);
+    let mut prob = vec![0.05f32; mw * mh];
+    // 有效文本框 1: x=[6..22], y=[4..12], prob=0.9
+    for y in 4..12 {
+        for x in 6..22 {
+            prob[y * mw + x] = 0.9;
+        }
+    }
+    // 有效文本框 2: x=[30..50], y=[18..26], prob=0.8
+    for y in 18..26 {
+        for x in 30..50 {
+            prob[y * mw + x] = 0.8;
+        }
+    }
+    // 低分噪声块（均值 0.4 < box_thresh 0.5）应被过滤
+    for y in 20..26 {
+        for x in 4..12 {
+            prob[y * mw + x] = 0.4;
+        }
+    }
+    // 过小噪点 2x2 应被过滤
+    for y in 1..3 {
+        for x in 55..57 {
+            prob[y * mw + x] = 0.95;
+        }
+    }
+
+    let boxes = dbnet_extract_boxes(&prob, mw, mh, 0.3, 0.5, 0.5);
+    assert_eq!(boxes.len(), 2, "expected 2 valid text boxes, got {boxes:?}");
+    assert!(boxes[0].y < boxes[1].y, "boxes should be sorted top-to-bottom");
+    assert!(boxes[0].score > 0.85);
+    assert!(boxes[1].score > 0.75);
+    // 验证 unclip 扩张覆盖原块范围
+    assert!(boxes[0].x <= 6.0 / mw as f32);
+    assert!(boxes[0].x + boxes[0].w >= 22.0 / mw as f32);
+
+    // 3. 验证 CTC 贪心解码（blank=0、重复合并、blank 分隔同字符）
+    let charset = parse_keys_dict("A\nB\nC\n");
+    assert_eq!(charset, vec!["A", "B", "C", " "]);
+    let num_classes = 5; // 0=blank, 1=A, 2=B, 3=C, 4=' '
+    // 序列索引: [0(blank), 1(A), 1(A), 0(blank), 1(A), 2(B), 2(B), 3(C)] -> "AABC"
+    let seq = [0usize, 1, 1, 0, 1, 2, 2, 3];
+    let mut logits = vec![0.01f32; seq.len() * num_classes];
+    for (t, &cls) in seq.iter().enumerate() {
+        logits[t * num_classes + cls] = 0.96;
+    }
+    let (decoded, conf) = ctc_greedy_decode(&logits, seq.len(), num_classes, &charset);
+    assert_eq!(decoded, "AABC");
+    assert!(conf > 0.9, "expected high confidence, got {conf}");
+}
+
+#[test]
+fn yolo_letterbox_decode_nms_and_softmax() {
+    // 1. Letterbox 坐标还原：源 ROI 1600x800（位于 1920x1080 帧的 (160, 140) 处）映射到 640x640
+    let src = Frame::solid(1600, 800, [20, 40, 60], 1);
+    let (nchw, lb) = letterbox_bgra_to_nchw(&src.bgra, 1600, 800, 640, 640);
+    assert_eq!(nchw.len(), 3 * 640 * 640);
+    assert!((lb.scale - 0.4).abs() < 1e-5);
+    assert!((lb.pad_x - 0.0).abs() < 1e-5);
+    assert!((lb.pad_y - 160.0).abs() < 1e-5);
+
+    // 在 640x640 letterbox 中，完整对应原 ROI 中心 [160..480, 240..400]
+    let roi_px = PixelRect {
+        x: 160,
+        y: 140,
+        w: 1600,
+        h: 800,
+    };
+    let rect = letterbox_box_to_frame_rect(160.0, 240.0, 480.0, 400.0, &lb, roi_px, 1920, 1080)
+        .expect("should map back to frame rect");
+    // 原 ROI 内 x=[400..1200], y=[200..600] -> 整帧 x=[560..1360]/1920, y=[340..740]/1080
+    assert!((rect.x - 560.0 / 1920.0).abs() < 1e-4);
+    assert!((rect.y - 340.0 / 1080.0).abs() < 1e-4);
+    assert!((rect.w - 800.0 / 1920.0).abs() < 1e-4);
+    assert!((rect.h - 400.0 / 1080.0).abs() < 1e-4);
+
+    // 2. [1, 4+nc, N] (channels-first) 解码 + 按类 NMS
+    // nc = 2 (6 channels), N = 4 predictions:
+    //   pred 0: cls 0, score 0.9, box center=(100,100), w=40, h=40 -> [80,80,120,120]
+    //   pred 1: cls 0, score 0.7, box center=(102,102), w=40, h=40 (高重叠，应被抑制)
+    //   pred 2: cls 1, score 0.8, box center=(100,100), w=40, h=40 (不同类，应保留)
+    //   pred 3: cls 0, score 0.1 (低于阈值 0.25，过滤)
+    let shape_cf = [1i64, 6, 4];
+    let data_cf: Vec<f32> = vec![
+        100.0, 102.0, 100.0, 200.0, // cx
+        100.0, 102.0, 100.0, 200.0, // cy
+        40.0, 40.0, 40.0, 40.0, // w
+        40.0, 40.0, 40.0, 40.0, // h
+        0.9, 0.7, 0.1, 0.1, // cls 0
+        0.05, 0.1, 0.8, 0.05, // cls 1
+    ];
+    let kept_cf = decode_yolo_output(&shape_cf, &data_cf, 0.25, 0.45, 10).unwrap();
+    assert_eq!(kept_cf.len(), 2);
+    assert_eq!(kept_cf[0].class_id, 0);
+    assert!((kept_cf[0].score - 0.9).abs() < 1e-5);
+    assert_eq!(kept_cf[1].class_id, 1);
+    assert!((kept_cf[1].score - 0.8).abs() < 1e-5);
+
+    // 3. [1, N, 4+nc] (channels-last) 同样正确解码（N=8 > 6）
+    let shape_cl = [1i64, 8, 6];
+    let mut data_cl = vec![0.0f32; 8 * 6];
+    // 第 0 条预测：cls 1, score 0.85
+    data_cl[0..6].copy_from_slice(&[50.0, 60.0, 20.0, 30.0, 0.1, 0.85]);
+    let kept_cl = decode_yolo_output(&shape_cl, &data_cl, 0.5, 0.45, 10).unwrap();
+    assert_eq!(kept_cl.len(), 1);
+    assert_eq!(kept_cl[0].class_id, 1);
+    assert!((kept_cl[0].x1 - 40.0).abs() < 1e-5);
+    assert!((kept_cl[0].y1 - 45.0).abs() < 1e-5);
+
+    // 4. 分类 softmax_topk
+    let top2 = softmax_topk(&[1.0, 3.0, 2.0], 2);
+    assert_eq!(top2.len(), 2);
+    assert_eq!(top2[0].0, 1);
+    assert_eq!(top2[1].0, 2);
+    assert!(top2[0].1 > top2[1].1 && top2[0].1 > 0.6);
+}
+
+#[test]
+fn onnx_runtime_and_paddle_ocr_report_dependency_missing() {
+    let tmp = TempDir::new().unwrap();
+    let frame = Frame::solid(64, 64, [100, 100, 100], 1);
+
+    // 1. OrtModelRuntime 缺少 onnxruntime.dll 时精确返回 dependency_missing
+    let runtime = OrtModelRuntime::from_paths(&HashMap::new(), Some(tmp.path()));
+    let err = runtime
+        .infer_detect("echo_yolo", &frame, None, &DetectOptions::default())
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::DependencyMissing);
+
+    let err_cls = runtime
+        .infer_classify("icon_cls", &frame, None, 3)
+        .unwrap_err();
+    assert_eq!(err_cls.kind, ErrorKind::DependencyMissing);
+
+    // 即使提供了假 DLL 路径（文件存在），找不到模型文件也返回 dependency_missing
+    let fake_dll = tmp.path().join("onnxruntime.dll");
+    fs::write(&fake_dll, b"not-a-real-dll").unwrap();
+    let mut paths = HashMap::new();
+    paths.insert(
+        "onnxruntime".to_string(),
+        fake_dll.to_string_lossy().to_string(),
+    );
+    let runtime_with_dll = OrtModelRuntime::from_paths(&paths, Some(tmp.path()));
+    let err_model = runtime_with_dll
+        .infer_detect("nonexistent_model", &frame, None, &DetectOptions::default())
+        .unwrap_err();
+    assert_eq!(err_model.kind, ErrorKind::DependencyMissing);
+
+    // 2. OnnxPaddleOcrRecognizer 缺 DLL 或缺模型文件均精确返回 dependency_missing
+    let ocr_no_dll = OnnxPaddleOcrRecognizer::new(
+        PathBuf::from(tmp.path().join("missing.dll")),
+        tmp.path().join("ocr-pack"),
+    );
+    assert_eq!(
+        ocr_no_dll.recognize(&frame, None).unwrap_err().kind,
+        ErrorKind::DependencyMissing
+    );
+
+    let model_dir = tmp.path().join("ocr-pack");
+    fs::create_dir_all(&model_dir).unwrap();
+    let ocr_no_models = OnnxPaddleOcrRecognizer::new(fake_dll, model_dir);
+    assert_eq!(
+        ocr_no_models.recognize(&frame, None).unwrap_err().kind,
+        ErrorKind::DependencyMissing
+    );
+
+    // 3. CompositeOcrRecognizer 在缺少完整 ONNX 依赖时自动回退到 windows-ocr
+    let composite = CompositeOcrRecognizer::from_runtime_paths(&HashMap::new());
+    assert_eq!(composite.backend_name(), "windows-ocr");
+
+    // 4. windows_ocr_available 可安全调用（不 panic）
+    let _ = windows_ocr_available("zh-Hans");
+}
+
+struct MockOcrRecognizer {
+    seen: Mutex<Vec<(Option<NormRect>, OcrOptions)>>,
+}
+
+impl OcrRecognizer for MockOcrRecognizer {
+    fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+        Ok(Vec::new())
+    }
+
+    fn recognize_with_options(
+        &self,
+        _frame: &Frame,
+        region: Option<NormRect>,
+        opts: &OcrOptions,
+    ) -> EngineResult<Vec<OcrLine>> {
+        self.seen.lock().unwrap().push((region, opts.clone()));
+        let text = if opts.digits_only {
+            filter_digits_only("活跃度 100/100")
+        } else {
+            "活跃度 100/100".to_string()
+        };
+        Ok(vec![OcrLine {
+            text,
+            rect: region.unwrap_or_else(|| NormRect::new(0.1, 0.2, 0.3, 0.1).unwrap()),
+            confidence: 0.98,
+        }])
+    }
+}
+
+struct MockModelRuntime;
+
+impl ModelRuntime for MockModelRuntime {
+    fn detect(
+        &self,
+        _frame: &Frame,
+        _model_id: &str,
+        _region: Option<NormRect>,
+        _threshold: f32,
+    ) -> EngineResult<Vec<Detection>> {
+        Ok(Vec::new())
+    }
+
+    fn detect_with_options(
+        &self,
+        _frame: &Frame,
+        model_id: &str,
+        _region: Option<NormRect>,
+        opts: &DetectOptions,
+    ) -> EngineResult<Vec<Detection>> {
+        assert_eq!(model_id, "demo_detector");
+        let label = opts.labels.first().cloned().unwrap_or_default();
+        Ok(vec![Detection {
+            class_id: 0,
+            label,
+            rect: NormRect::new(0.25, 0.25, 0.2, 0.2).unwrap(),
+            confidence: 0.91,
+        }])
+    }
+}
+
+#[test]
+fn lua_vision_ocr_and_yolo_detect_integration() {
+    // 1. 注入自定义 OcrRecognizer + MockModelRuntime，验证全部 Lua 参数与返回字段
+    let mock_ocr = Arc::new(MockOcrRecognizer {
+        seen: Mutex::new(Vec::new()),
+    });
+    let mut req = make_inline_req(
+        Box::new(VirtualCapture::new(320, 180)),
+        Arc::new(VirtualInput::new()),
+        ExecutionControl::new(),
+        Arc::new(RecordingSink::default()),
+    );
+    req.ocr = Some(Arc::clone(&mock_ocr) as Arc<dyn OcrRecognizer>);
+    req.model_runtime = Some(Arc::new(MockModelRuntime));
+
+    let script = r#"
+        local f <close> = om.window.capture()
+        local lines = om.vision.ocr(f, {
+            box = om.vision.box(0.1, 0.2, 0.5, 0.2),
+            lang = "zh-Hans",
+            digits_only = true,
+            color_mask = { r = { min = 200, max = 255 }, g = { min = 200, max = 255 }, b = { min = 200, max = 255 } }
+        })
+        assert(#lines == 1)
+        assert(lines[1].text == "100/100")
+        assert(lines[1].score > 0.95)
+        assert(math.abs(lines[1].x - 0.1) < 1e-4)
+
+        local dets = om.vision.yolo_detect(f, "demo_detector", {
+            threshold = 0.5,
+            labels = { "target_a" }
+        })
+        assert(#dets == 1)
+        assert(dets[1].class_id == 0)
+        assert(dets[1].label == "target_a")
+        assert(dets[1].score > 0.9)
+        return { success = true }
+    "#;
+    let res = run_inline_script(script, req).unwrap();
+    assert!(res.success, "mock vision test failed: {}", res.message);
+
+    let seen = mock_ocr.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].1.lang.as_deref(), Some("zh-Hans"));
+    assert!(seen[0].1.digits_only);
+    assert_eq!(seen[0].1.color_mask, Some([(200, 255), (200, 255), (200, 255)]));
+
+    // 2. 默认运行时（无 onnxruntime）：om.vision.yolo_detect 必须抛出 dependency_missing
+    let req_missing = make_inline_req(
+        Box::new(VirtualCapture::new(128, 128)),
+        Arc::new(VirtualInput::new()),
+        ExecutionControl::new(),
+        Arc::new(RecordingSink::default()),
+    );
+    let script_missing = r#"
+        local f <close> = om.window.capture()
+        local ok, err = pcall(om.vision.yolo_detect, f, "missing_yolo")
+        assert(not ok, "yolo_detect should fail without onnxruntime")
+        assert(om.error_kind(err) == "dependency_missing", "expected dependency_missing, got " .. tostring(om.error_kind(err)))
+        return { success = true }
+    "#;
+    let res2 = run_inline_script(script_missing, req_missing).unwrap();
+    assert!(res2.success, "missing dependency test failed: {}", res2.message);
+
+    // 3. 若本机安装了 Windows OCR 语言包，额外验证默认回退路径可正常执行空图识别（不报错）
+    if windows_ocr_available("zh-Hans") || windows_ocr_available("en-US") {
+        let blank = Frame::solid(160, 64, [255, 255, 255], 1);
+        let lines = recognize_text(&blank, None, &OcrOptions::default(), &HashMap::new()).unwrap();
+        assert!(lines.is_empty());
+    }
 }

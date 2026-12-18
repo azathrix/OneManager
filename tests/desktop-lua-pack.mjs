@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { packLuaPlugin } from '../scripts/build-registry.mjs';
+import { buildZip, packLuaPlugin } from '../scripts/build-registry.mjs';
 
 export function registerLuaPackTests({ root, expect, desktopData, launchDesktop, addTask, saveTable }) {
   const demoSource = join(root, 'examples-lua', 'sandbox-demo');
@@ -342,5 +343,86 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     expect(featuresJson.features.sample_target.template).toBe('templates/sample_target.png');
     const exportedTemplate = await readFile(join(packDir, 'assets', 'templates', 'sample_target.png'));
     expect(exportedTemplate.length).toBeGreaterThan(50);
+  });
+
+  test('Lua 插件运行依赖下载、SHA-256 校验共享与工作台 OCR 预览', {
+    skip: process.platform !== 'win32' && '需要 Windows WebView2',
+    timeout: 90_000,
+  }, async (t) => {
+    const data = await desktopData('desktop-lua-runtimes');
+    const registryDir = join(data, 'lua-registry');
+    await mkdir(join(registryDir, 'runtimes'), { recursive: true });
+
+    const dictZip = buildZip([
+      { name: 'dict.txt', data: 'OneManager\n测试字典\n' },
+    ]);
+    const dictSha = createHash('sha256').update(dictZip).digest('hex');
+    await writeFile(join(registryDir, 'runtimes', 'demo-dict.zip'), dictZip);
+
+    const packed = packLuaPlugin(demoSource, registryDir, {
+      manifestOverrides: {
+        dependencies: [{
+          id: 'demo-dict',
+          kind: 'data',
+          version: '0.1.0',
+          sha256: dictSha,
+          sizeBytes: dictZip.length,
+          repoPath: 'runtimes/demo-dict.zip',
+          required: true,
+        }],
+      },
+    });
+    await writeLuaRegistry(registryDir, [packed.entry]);
+
+    const { page } = await launchDesktop(t, data, { repositoryDirectory: registryDir });
+    const id = key => page.getByTestId(key);
+
+    // 1. 安装带运行依赖的 Lua 插件并进入游戏设置，校验初始「未安装」状态
+    await installAndOpenSandbox(page);
+    await id('game-settings-tab').click();
+    await expect(id('plugin-dependencies')).toBeVisible({ timeout: 10_000 });
+    await expect(id('dep-row-demo-dict')).toContainText('未安装', { timeout: 10_000 });
+    await expect(id('dep-download-all')).toBeVisible();
+
+    // 2. 点击下载缺失依赖，验证 SHA-256 校验通过后变为「已就绪」
+    await id('dep-download-all').click();
+    await expect(id('dep-row-demo-dict')).toContainText('已就绪', { timeout: 15_000 });
+    await expect(id('dep-download-all')).toHaveCount(0);
+
+    // 3. 进入设置页检查「运行环境与共享依赖」卡片已列出该共享依赖
+    await id('settings-nav').click();
+    await expect(id('env-report')).toBeVisible({ timeout: 10_000 });
+    await expect(id('env-report')).toContainText('demo-dict', { timeout: 10_000 });
+    await expect(id('env-report')).toContainText(dictSha.slice(0, 12));
+
+    // 4. 开启开发者工作台，加载静态图并运行 OCR 预览，验证返回后端与耗时
+    await id('dev-tools-toggle').check();
+    await id('nav-devtools').click();
+    await expect(id('dev-workbench')).toBeVisible();
+
+    const samplePngPath = join(data, 'ocr-sample.png');
+    const pngBase64 = await page.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.width = 240;
+      c.height = 80;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 240, 80);
+      ctx.fillStyle = '#111111';
+      ctx.font = 'bold 36px sans-serif';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('12345', 40, 42);
+      return c.toDataURL('image/png').split(',')[1];
+    });
+    await writeFile(samplePngPath, Buffer.from(pngBase64, 'base64'));
+
+    await id('dev-image-path').fill(samplePngPath);
+    await id('dev-load-image').click();
+    await expect(id('dev-canvas-size')).toContainText('240', { timeout: 10_000 });
+
+    await id('dev-preview-ocr').click();
+    await expect(id('dev-ocr-result')).toBeVisible({ timeout: 15_000 });
+    await expect(id('dev-ocr-result')).toContainText(/windows-ocr|onnx-ppocr/);
+    await expect(id('dev-ocr-result')).toContainText(/耗时\s*\d+\s*ms/);
   });
 }

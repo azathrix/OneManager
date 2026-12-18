@@ -12,7 +12,10 @@ use crate::{
     protocol::{LiveEvent, OverlayBox, Progress, StepStatus},
     storage::PluginStorage,
     target::WindowTarget,
-    vision::{self, PureRustTemplateMatcher, TemplateImage},
+    vision::{
+        self, DetectOptions, ModelRuntime, OcrOptions, OcrRecognizer, PureRustTemplateMatcher,
+        TemplateImage,
+    },
 };
 use mlua::{
     AnyUserData, Function, Lua, LuaSerdeExt, MetaMethod, MultiValue, Table, UserData,
@@ -72,6 +75,8 @@ pub(crate) struct RuntimeState {
     pub feature_catalog: Mutex<Option<FeatureCatalog>>,
     pub template_cache: Mutex<HashMap<String, Arc<TemplateImage>>>,
     pub matcher: PureRustTemplateMatcher,
+    pub ocr: Arc<dyn OcrRecognizer>,
+    pub model_runtime: Arc<dyn ModelRuntime>,
 }
 
 impl RuntimeState {
@@ -1365,16 +1370,126 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         )?;
     }
 
-    // 预留接口：0.4.2 实现 ONNX/OCR 前返回 not_implemented 错误。
-    for (name, full) in [
-        ("ocr", "om.vision.ocr"),
-        ("yolo_detect", "om.vision.yolo_detect"),
-    ] {
+    // ocr(frame, opts?) -> { { text, x, y, w, h, score }, ... }
+    {
         let st = Arc::clone(&state);
-        set_fn(lua, &tbl, name, move |_, _args: MultiValue| {
-            st.control.check().map_err(to_lua_err)?;
-            Err::<Value, _>(to_lua_err(EngineError::not_implemented(full)))
-        })?;
+        set_fn(
+            lua,
+            &tbl,
+            "ocr",
+            move |lua, (ud, opts): (AnyUserData, Option<Table>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let roi = match opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<Table>>("box").ok().flatten())
+                {
+                    Some(b) => Some(parse_rect(&b).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let lang = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<String>>("lang").ok().flatten());
+                let digits_only = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<bool>>("digits_only").ok().flatten())
+                    .unwrap_or(false);
+                let color_mask = match opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<Table>>("color_mask").ok().flatten())
+                {
+                    Some(cm) => Some(parse_color_range(&cm).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let ocr_opts = OcrOptions {
+                    lang,
+                    digits_only,
+                    color_mask,
+                };
+
+                let frame = ud.borrow::<LuaFrame>()?;
+                let lines = frame
+                    .with_frame(|f| st.ocr.recognize_with_options(f, roi, &ocr_opts))
+                    .map_err(to_lua_err)?;
+
+                let out = lua.create_table()?;
+                for (idx, line) in lines.into_iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set("text", line.text)?;
+                    row.set("x", line.rect.x)?;
+                    row.set("y", line.rect.y)?;
+                    row.set("w", line.rect.w)?;
+                    row.set("h", line.rect.h)?;
+                    row.set("score", line.confidence)?;
+                    out.set(idx + 1, row)?;
+                }
+                Ok(out)
+            },
+        )?;
+    }
+
+    // yolo_detect(frame, model_id, opts?) -> { { class_id, label?, x, y, w, h, score }, ... }
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "yolo_detect",
+            move |lua, (ud, model_id, opts): (AnyUserData, String, Option<Table>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let roi = match opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<Table>>("box").ok().flatten())
+                {
+                    Some(b) => Some(parse_rect(&b).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let mut detect_opts = DetectOptions::default();
+                if let Some(t) = opts.as_ref() {
+                    if let Some(th) = t.get::<Option<f32>>("threshold").ok().flatten() {
+                        detect_opts.threshold = th;
+                    }
+                    if let Some(iou) = t.get::<Option<f32>>("iou_threshold").ok().flatten() {
+                        detect_opts.iou_threshold = iou;
+                    }
+                    if let Some(max) = t.get::<Option<usize>>("max_results").ok().flatten() {
+                        detect_opts.max_results = max;
+                    }
+                    if let Some(labels_tbl) = t.get::<Option<Table>>("labels").ok().flatten() {
+                        let mut labels = Vec::new();
+                        for item in labels_tbl.sequence_values::<String>() {
+                            labels.push(item.map_err(|_| {
+                                to_lua_err(EngineError::validation("labels 元素必须为字符串"))
+                            })?);
+                        }
+                        detect_opts.labels = labels;
+                    }
+                }
+
+                let frame = ud.borrow::<LuaFrame>()?;
+                let detections = frame
+                    .with_frame(|f| {
+                        st.model_runtime
+                            .detect_with_options(f, &model_id, roi, &detect_opts)
+                    })
+                    .map_err(to_lua_err)?;
+
+                let out = lua.create_table()?;
+                for (idx, det) in detections.into_iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set("class_id", det.class_id)?;
+                    if !det.label.is_empty() {
+                        row.set("label", det.label)?;
+                    }
+                    row.set("x", det.rect.x)?;
+                    row.set("y", det.rect.y)?;
+                    row.set("w", det.rect.w)?;
+                    row.set("h", det.rect.h)?;
+                    row.set("score", det.confidence)?;
+                    out.set(idx + 1, row)?;
+                }
+                Ok(out)
+            },
+        )?;
     }
 
     Ok(tbl)

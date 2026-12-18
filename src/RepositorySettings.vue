@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { Download, GitFork, LoaderCircle, Package, Plus, RefreshCw, Trash2, Wrench } from '@lucide/vue'
+import { Cpu, Download, GitFork, LoaderCircle, Package, Plus, RefreshCw, Trash2, Wrench } from '@lucide/vue'
 import packageInfo from '../package.json'
+import type { EnvironmentReport } from './model'
 import { isNewer, type RepositoryPreferences, type UpdatePolicy } from './updatePolicy'
 
 interface Release {
@@ -27,6 +28,7 @@ const props = defineProps<{
   downloadPath: string
   downloadError: string
   devToolsEnabled?: boolean
+  active?: boolean
 }>()
 const emit = defineEmits<{ refresh: []; update: [id: string]; saved: [policy: UpdatePolicy, sourcesChanged: boolean]; download: []; toggleDevTools: [enabled: boolean] }>()
 
@@ -53,6 +55,29 @@ const saving = ref(false)
 const settingsError = ref('')
 const settingsMessage = ref('')
 let sourceKey = 0
+
+const envReport = ref<EnvironmentReport | null>(null)
+const envLoading = ref(false)
+const envError = ref('')
+
+function formatBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+async function loadEnvironment() {
+  envLoading.value = true
+  envError.value = ''
+  try {
+    envReport.value = await invoke<EnvironmentReport>('check_environment')
+  } catch (error) {
+    envError.value = `检测运行环境失败：${String(error)}`
+  } finally {
+    envLoading.value = false
+  }
+}
 
 const preferences = computed<RepositoryPreferences>(() => ({
   sources: [official, ...sources.value.map(row => row.value.trim())], proxy: proxy.value.trim(), updatePolicy: updatePolicy.value,
@@ -131,7 +156,13 @@ async function save() {
 }
 
 defineExpose({ hasDraft: () => changed.value || saving.value })
-onMounted(load)
+watch(() => props.active, active => {
+  if (active) void loadEnvironment()
+})
+onMounted(() => {
+  void load()
+  void loadEnvironment()
+})
 </script>
 
 <template>
@@ -255,6 +286,50 @@ onMounted(load)
         {{ loading ? '正在读取插件索引…' : '暂无远程插件。' }}</p>
     </section>
 
+    <section class="card env-card" data-testid="env-report" aria-labelledby="repository-env-title">
+      <header class="card-title">
+        <span class="card-icon"><Cpu :size="18"/></span>
+        <h2 id="repository-env-title">运行环境与共享依赖</h2>
+        <button type="button" class="btn secondary push" data-testid="env-report-refresh" :disabled="envLoading" @click="loadEnvironment">
+          <RefreshCw :class="{ spin: envLoading }" :size="14"/>{{ envLoading ? '正在检测' : '重新检测' }}
+        </button>
+      </header>
+      <div class="env-body">
+        <p v-if="envError" class="form-error" role="alert">{{ envError }}</p>
+        <p v-else-if="envLoading && !envReport" class="muted" role="status">正在检测运行环境…</p>
+        <template v-else-if="envReport">
+          <div class="env-metrics">
+            <div class="env-metric">
+              <small>Windows 简中 OCR</small>
+              <strong :class="envReport.windowsOcrZhHans ? 'env-ok' : 'env-warn'">{{ envReport.windowsOcrZhHans ? '可用' : '不可用' }}</strong>
+            </div>
+            <div class="env-metric">
+              <small>WGC 图形捕获</small>
+              <strong :class="envReport.wgcSupported ? 'env-ok' : 'env-warn'">{{ envReport.wgcSupported ? '支持' : '不支持' }}</strong>
+            </div>
+            <div class="env-metric">
+              <small>当前进程权限</small>
+              <strong>{{ envReport.elevated ? '管理员' : '标准用户' }}</strong>
+            </div>
+          </div>
+          <div class="env-runtimes">
+            <h3>已缓存共享运行库（{{ envReport.cachedRuntimes.length }}）</h3>
+            <ul v-if="envReport.cachedRuntimes.length" class="runtime-list">
+              <li v-for="rt in envReport.cachedRuntimes" :key="rt.id + ':' + rt.sha256" class="runtime-row">
+                <div class="runtime-head">
+                  <strong>{{ rt.id }}</strong>
+                  <code class="runtime-sha">{{ rt.sha256.slice(0, 12) }}</code>
+                  <span class="muted">{{ formatBytes(rt.sizeBytes) }}</span>
+                </div>
+                <small class="muted runtime-path">{{ rt.localPath }}</small>
+              </li>
+            </ul>
+            <p v-else class="muted">暂无已缓存的共享运行库。</p>
+          </div>
+        </template>
+      </div>
+    </section>
+
     <section class="card dev-tools-card" aria-labelledby="repository-devtools-title">
       <header class="card-title"><span class="card-icon"><Wrench :size="18"/></span><h2 id="repository-devtools-title">开发者工具</h2></header>
       <div class="dev-tools-row">
@@ -319,7 +394,20 @@ h3 { margin: 0; font-size: 13px; }
 details { margin-top: 5px; }
 summary { cursor: pointer; color: var(--accent); font-size: 12px; }
 .no-plugins { padding: 14px 15px; border-top: 1px solid var(--line); }
-.dev-tools-card { margin-top: 14px; }
+.dev-tools-card, .env-card { margin-top: 14px; }
+.env-body { padding: 13px 15px; display: grid; gap: 12px; }
+.env-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.env-metric { display: grid; gap: 4px; padding: 9px 11px; border: 1px solid #ebedf7; border-radius: 9px; background: #f8f9fe; }
+.env-metric small { color: var(--muted); font-size: 12px; }
+.env-metric strong { font-size: 14px; }
+.env-ok { color: #128357; }
+.env-warn { color: #9a5b13; }
+.env-runtimes { display: grid; gap: 8px; }
+.runtime-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+.runtime-row { display: grid; gap: 3px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fafbfe; }
+.runtime-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.runtime-sha { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 11px; color: #4c5a77; background: #eef1f8; padding: 1px 6px; border-radius: 4px; }
+.runtime-path { font-size: 11px; overflow-wrap: anywhere; user-select: text; }
 .dev-tools-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 15px; }
 .dev-tools-info { min-width: 0; }
 .dev-tools-info p { margin-top: 4px; line-height: 1.5; }

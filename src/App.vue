@@ -353,7 +353,7 @@ async function confirmExecution() {
         </div>
         <div v-show="page === 'settings'">
           <p v-if="error || pluginsError" class="warning" role="alert">{{ error || pluginsError }}</p>
-          <RepositorySettings ref="repositorySettings" :status="repository" :loading="pluginsLoading || checkingUpdates" :busy="busy || !!active"
+          <RepositorySettings ref="repositorySettings" :active="page === 'settings'" :status="repository" :loading="pluginsLoading || checkingUpdates" :busy="busy || !!active"
             :updating-plugin="updatingPlugin" :downloading="downloading" :download-path="downloadPath" :download-error="downloadError"
             :dev-tools-enabled="devToolsEnabled"
             @refresh="refreshPlugins" @saved="repositorySaved" @download="downloadManager" @update="installGame"

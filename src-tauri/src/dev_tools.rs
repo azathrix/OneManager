@@ -9,7 +9,8 @@ use om_engine::{
     target::{ensure_dpi_aware, WindowTarget},
     vision::{
         apply_mask, color_percent, crop_frame_png, decode_png_to_frame, encode_png,
-        PureRustTemplateMatcher, TemplateImage, DEFAULT_UID_MASK_RECT,
+        recognize_text, CompositeOcrRecognizer, OcrOptions, PureRustTemplateMatcher, TemplateImage,
+        DEFAULT_UID_MASK_RECT,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,25 @@ pub struct MatchHitDto {
 #[serde(rename_all = "camelCase")]
 pub struct MatchPreview {
     pub hits: Vec<MatchHitDto>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrLineDto {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub score: f32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrPreview {
+    pub lines: Vec<OcrLineDto>,
+    pub backend: String,
     pub elapsed_ms: u64,
 }
 
@@ -351,6 +371,62 @@ pub fn dev_preview_match(
         .collect();
     Ok(MatchPreview {
         hits: dto,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    })
+}
+
+/// 在工作台预览 OCR 识别结果（优先已缓存的 PP-OCRv4 ONNX，否则自动回退 Windows OCR）。
+#[tauri::command]
+pub async fn dev_preview_ocr(
+    image_png_base64: String,
+    roi: Option<NormRect>,
+    digits_only: Option<bool>,
+) -> Result<OcrPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        preview_ocr_sync(image_png_base64, roi, digits_only)
+    })
+    .await
+    .map_err(|_| "执行 OCR 预览时发生异常。".to_string())?
+}
+
+fn preview_ocr_sync(
+    image_png_base64: String,
+    roi: Option<NormRect>,
+    digits_only: Option<bool>,
+) -> Result<OcrPreview, String> {
+    let start = Instant::now();
+    let image_bytes = decode_base64_png(&image_png_base64)?;
+    let frame = decode_png_to_frame(&image_bytes).map_err(|e| e.message)?;
+    let valid_roi = match roi {
+        Some(r) => Some(NormRect::new(r.x, r.y, r.w, r.h).map_err(|e| e.message)?),
+        None => None,
+    };
+    let opts = OcrOptions {
+        lang: None,
+        digits_only: digits_only.unwrap_or(false),
+        color_mask: None,
+    };
+    let runtime_paths = crate::repository::data_dir()
+        .map(|dir| crate::runtimes::scan_cached_runtime_paths(&dir))
+        .unwrap_or_default();
+    let backend = CompositeOcrRecognizer::from_runtime_paths(&runtime_paths)
+        .backend_name()
+        .to_string();
+    let lines = recognize_text(&frame, valid_roi, &opts, &runtime_paths).map_err(|e| e.message)?;
+    let dto = lines
+        .into_iter()
+        .map(|line| OcrLineDto {
+            text: line.text,
+            x: line.rect.x,
+            y: line.rect.y,
+            w: line.rect.w,
+            h: line.rect.h,
+            score: line.confidence,
+        })
+        .collect();
+    Ok(OcrPreview {
+        lines: dto,
+        backend,
         elapsed_ms: start.elapsed().as_millis() as u64,
     })
 }

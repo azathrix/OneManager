@@ -238,9 +238,19 @@ fn build_lua_context(
     pack_dir: &Path,
     run_ctx: Option<&RunContext>,
 ) -> LuaContext {
-    let data_dir = crate::repository::data_dir()
+    let app_data_dir = crate::repository::data_dir();
+    let data_dir = app_data_dir
+        .as_ref()
         .map(|base| base.join("plugin-data").join(game_id))
         .map(|path| path.to_string_lossy().into_owned());
+    let runtime_paths = match app_data_dir.as_deref() {
+        Some(base) if !pack_dir.as_os_str().is_empty() => {
+            om_engine::package::LoadedPackage::from_dir(pack_dir)
+                .map(|pkg| crate::runtimes::resolve_runtime_paths(base, &pkg.manifest.dependencies))
+                .unwrap_or_default()
+        }
+        _ => HashMap::new(),
+    };
     let workspace = run_ctx
         .map(|ctx| ctx.workspace.clone())
         .filter(Value::is_object)
@@ -259,7 +269,7 @@ fn build_lua_context(
     LuaContext {
         pack_dir: pack_dir.to_string_lossy().into_owned(),
         data_dir,
-        runtime_paths: HashMap::new(),
+        runtime_paths,
         prefs,
         workspace,
         run_id,

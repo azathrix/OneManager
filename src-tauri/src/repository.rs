@@ -62,6 +62,28 @@ pub fn data_dir() -> Option<PathBuf> {
     ROOT.get().and_then(|r| r.parent().map(Path::to_path_buf))
 }
 
+pub fn test_repo_dir() -> Option<PathBuf> {
+    TEST_REPO.get().cloned()
+}
+
+pub fn plugin_dependencies(game_id: &str) -> Result<Vec<DependencySpec>, String> {
+    if ROOT.get().is_none() {
+        return Err("插件仓库尚未初始化。".into());
+    }
+    let entry = installed(game_id)?;
+    if entry.kind == PluginKind::LuaPack {
+        let pack_dir = entry.pack_dir();
+        if let Ok(loaded) = LoadedPackage::from_dir(&pack_dir) {
+            return Ok(loaded.manifest.dependencies);
+        }
+        let ompkg = entry.local();
+        if let Ok(manifest) = read_manifest_from_ompkg(&ompkg) {
+            return Ok(manifest.dependencies);
+        }
+    }
+    Ok(entry.dependencies.unwrap_or_default())
+}
+
 #[derive(Clone, Debug)]
 pub enum InstalledPlugin {
     Native(PathBuf),
@@ -113,8 +135,8 @@ enum UpdatePolicy {
 pub struct Settings {
     #[serde(default, rename = "updatePolicy")]
     update_policy: UpdatePolicy,
-    sources: Vec<String>,
-    proxy: String,
+    pub(crate) sources: Vec<String>,
+    pub(crate) proxy: String,
 }
 impl Default for Settings {
     fn default() -> Self {

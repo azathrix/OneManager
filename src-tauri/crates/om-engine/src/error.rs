@@ -79,6 +79,9 @@ impl EngineError {
     pub fn timeout(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Timeout, message)
     }
+    pub fn dependency_missing(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::DependencyMissing, message)
+    }
     pub fn failed(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Failed, message)
     }

@@ -13,6 +13,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 om-engine = { path = "crates/om-engine" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls", "system-proxy", "socks"] }
 sha2 = "0.11.3"
 semver = "1"

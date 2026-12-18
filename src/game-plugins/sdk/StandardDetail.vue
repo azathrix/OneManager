@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch, type Component } from 'vue'
-import { BookOpen, Check, Copy, GripVertical, LayoutTemplate, Monitor, Play, Plus, RotateCw, SlidersHorizontal, Square, Trash2 } from '@lucide/vue'
-import type { Group, Item, Plugin, PluginTask, Profile } from '../../model'
+import { computed, nextTick, onMounted, ref, watch, type Component } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { BookOpen, Check, Copy, Download, GripVertical, LayoutTemplate, LoaderCircle, Monitor, Play, Plus, RotateCw, SlidersHorizontal, Square, Trash2 } from '@lucide/vue'
+import type { DependencyStatus, Group, Item, Plugin, PluginTask, Profile } from '../../model'
 import WindowDiagnosis from '../../plugins/WindowDiagnosis.vue'
 import SchemaField, { isRecord, schemaDefaults, schemaValid } from '../../plugins/SchemaField.vue'
 import { taskDefaults } from '../../plugins/GenericSettings.vue'
@@ -431,6 +432,60 @@ function residentValues(task: PluginTask) {
 }
 const residentBlocked = computed(() => props.active ? '' : props.activeRun ? '请等待调度结束后再开启。'
   : pathDirty.value || !savedPath.value ? '请先保存客户端路径。' : '')
+
+// 插件运行依赖检查与下载（按 id + sha256 共享缓存）。
+const hasDependencies = computed(() => Boolean(props.plugin.dependencies?.length))
+const depStatuses = ref<DependencyStatus[]>([])
+const depLoading = ref(false)
+const depDownloading = ref<string | null>(null)
+const depError = ref('')
+const missingDeps = computed(() => depStatuses.value.filter(dep => !dep.ready))
+
+function formatDepBytes(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+async function loadDependencies() {
+  if (!hasDependencies.value) {
+    depStatuses.value = []
+    return
+  }
+  depLoading.value = true
+  depError.value = ''
+  try {
+    depStatuses.value = await invoke<DependencyStatus[]>('list_plugin_dependencies', { gameId: props.plugin.gameId })
+  } catch (error) {
+    depError.value = `读取运行依赖状态失败：${String(error)}`
+  } finally {
+    depLoading.value = false
+  }
+}
+
+async function downloadDependencies(depId?: string) {
+  if (depDownloading.value) return
+  depDownloading.value = depId ?? '__all__'
+  depError.value = ''
+  try {
+    depStatuses.value = await invoke<DependencyStatus[]>('download_plugin_dependencies', {
+      gameId: props.plugin.gameId,
+      depId: depId ?? null,
+    })
+  } catch (error) {
+    depError.value = `下载运行依赖失败：${String(error)}`
+  } finally {
+    depDownloading.value = null
+  }
+}
+
+watch(() => [props.plugin.gameId, props.plugin.version, tab.value] as const, ([, , currentTab]) => {
+  if (hasDependencies.value && currentTab === 'settings') void loadDependencies()
+})
+onMounted(() => {
+  if (hasDependencies.value) void loadDependencies()
+})
 function requestResident(task: PluginTask) {
   const params = residentValues(task)
   if (residentBlocked.value || props.active || (task.paramsSchema && !schemaValid(task.paramsSchema, params))) return
@@ -625,6 +680,45 @@ function requestDisable() {
         </fieldset>
       </form>
       <slot name="game-settings"/>
+      <section v-if="hasDependencies" class="settings-card dep-card" data-testid="plugin-dependencies" aria-labelledby="plugin-deps-heading">
+        <div class="dep-header">
+          <div>
+            <h2 id="plugin-deps-heading">运行依赖</h2>
+            <p class="muted">按标识与 SHA-256 在多插件间共享缓存，不重复下载。</p>
+          </div>
+          <button v-if="missingDeps.length" class="btn primary" type="button" data-testid="dep-download-all"
+            :disabled="busy || disabled || depLoading || Boolean(depDownloading)" @click="downloadDependencies()">
+            <LoaderCircle v-if="depDownloading === '__all__'" class="spin" :size="15"/>
+            <Download v-else :size="15"/>
+            {{ depDownloading === '__all__' ? '正在下载…' : '下载缺失依赖' }}
+          </button>
+        </div>
+        <p v-if="depError" class="failed" role="alert">{{ depError }}</p>
+        <p v-if="depLoading && !depStatuses.length" class="muted" role="status">正在检查运行依赖…</p>
+        <ul v-else class="dep-list">
+          <li v-for="dep in depStatuses" :key="dep.id" class="dep-row" :data-testid="'dep-row-' + dep.id">
+            <div class="dep-info">
+              <div class="dep-title">
+                <strong>{{ dep.id }}</strong>
+                <span class="dep-tag">{{ dep.kind }}</span>
+                <span class="dep-tag">v{{ dep.version }}</span>
+                <span class="dep-tag">{{ formatDepBytes(dep.sizeBytes) }}</span>
+                <span class="dep-tag" :class="dep.required ? 'dep-required' : 'dep-optional'">{{ dep.required ? '必需' : '可选' }}</span>
+              </div>
+              <small v-if="dep.localPath" class="muted dep-path">{{ dep.localPath }}</small>
+            </div>
+            <div class="dep-actions">
+              <span class="dep-state" :class="dep.ready ? 'ready' : 'missing'">{{ dep.ready ? '已就绪' : '未安装' }}</span>
+              <button v-if="!dep.ready" class="btn outline" type="button" :data-testid="'dep-download-' + dep.id"
+                :disabled="busy || disabled || depLoading || Boolean(depDownloading)" @click="downloadDependencies(dep.id)">
+                <LoaderCircle v-if="depDownloading === dep.id" class="spin" :size="14"/>
+                <Download v-else :size="14"/>
+                {{ depDownloading === dep.id ? '下载中' : '下载' }}
+              </button>
+            </div>
+          </li>
+        </ul>
+      </section>
       <section v-if="residentTasks.length" class="settings-card resident-card" aria-labelledby="resident-heading" data-testid="resident-entry">
         <h2 id="resident-heading">常驻辅助</h2>
         <p class="muted">在已打开的游戏中持续运行，调度开始前自动停止。</p>
@@ -784,6 +878,18 @@ fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 .game-settings { display: grid; gap: 12px; width: min(100%, 760px); }
 .settings-card { padding: 17px 18px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
 .settings-card h2 { font-size: 15px; }
+.dep-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dep-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; }
+.dep-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fafbfe; }
+.dep-info { min-width: 0; display: grid; gap: 4px; }
+.dep-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+.dep-tag { padding: 1px 7px; border-radius: 999px; background: #eef1f8; color: #4c5a77; font-size: 11px; }
+.dep-tag.dep-required { background: #eff1fd; color: var(--plugin-accent); }
+.dep-path { font-size: 11px; overflow-wrap: anywhere; user-select: text; }
+.dep-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.dep-state { font-size: 12px; font-weight: 600; }
+.dep-state.ready { color: #128357; }
+.dep-state.missing { color: #9a5b13; }
 .path-line { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .path-input { display: grid; flex: 1 1 245px; min-width: 0; font-size: 13px; font-weight: 600; gap: 6px; }
 .path-input input { font-weight: 400; }

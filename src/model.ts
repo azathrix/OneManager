@@ -167,6 +167,47 @@ export interface LiveState {
 }
 export interface InstallImpact { incompatibleProfiles: string[]; affectedGroups: string[] }
 
+export interface DependencyStatus {
+  id: string
+  kind: string
+  version: string
+  sha256: string
+  sizeBytes: number
+  required: boolean
+  ready: boolean
+  localPath?: string
+  reason?: string
+}
+
+export interface CachedRuntime {
+  id: string
+  sha256: string
+  localPath: string
+  sizeBytes: number
+}
+
+export interface EnvironmentReport {
+  windowsOcrZhHans: boolean
+  wgcSupported: boolean
+  elevated: boolean
+  cachedRuntimes: CachedRuntime[]
+}
+
+export interface OcrLineDto {
+  text: string
+  x: number
+  y: number
+  w: number
+  h: number
+  score: number
+}
+
+export interface OcrPreview {
+  lines: OcrLineDto[]
+  backend: string
+  elapsedMs: number
+}
+
 export function profileItem(profile: Profile): Item {
   return {
     gameId: profile.gameId, profileId: profile.id, profileName: profile.name,

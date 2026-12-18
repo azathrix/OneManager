@@ -1,11 +1,26 @@
-//! 视觉能力：取色、色域占比、纯 Rust 模板匹配、调试绘制/UID 遮罩、PNG/JPEG 编解码与后续识别/推理 trait 预留。
+//! 视觉能力：取色、色域占比、纯 Rust 模板匹配、调试绘制/UID 遮罩、PNG/JPEG 编解码、
+//! Windows/PP-OCRv4 ONNX 识别与通用 ONNX 推理（检测 / 分类）。
 
 mod draw;
+mod ocr_onnx;
+mod ocr_win;
+mod onnx;
 mod template;
 
 pub use draw::{
     apply_mask, crop_frame_png, decode_png_to_frame, draw_overlays, encode_png,
     DEFAULT_UID_MASK_RECT,
+};
+pub use ocr_onnx::{
+    crnn_preprocess_crop, ctc_greedy_decode, dbnet_extract_boxes, dbnet_preprocess_bgra,
+    parse_keys_dict, CompositeOcrRecognizer, DbBox, OnnxPaddleOcrRecognizer,
+};
+pub use ocr_win::{
+    apply_color_mask_bgra, filter_digits_only, windows_ocr_available, WindowsOcrRecognizer,
+};
+pub use onnx::{
+    box_iou, decode_yolo_output, letterbox_bgra_to_nchw, letterbox_box_to_frame_rect,
+    nms_by_class, resolve_ort_dll, softmax_topk, LetterboxTransform, OrtModelRuntime, RawYoloBox,
 };
 pub use template::{
     MatchHit, PureRustTemplateMatcher, TemplateImage, DEFAULT_REF_HEIGHT, DEFAULT_REF_WIDTH,
@@ -19,11 +34,12 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use jpeg_encoder::{ColorType, Encoder};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// 模板匹配结果（与 `MatchHit` 同义，保留兼容名称）。
 pub type TemplateMatch = MatchHit;
 
-/// OCR 识别行（0.4.2 实现时使用）。
+/// OCR 识别行。
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrLine {
@@ -32,7 +48,19 @@ pub struct OcrLine {
     pub confidence: f32,
 }
 
-/// 目标检测框（0.4.2 ONNX 推理实现时使用）。
+/// OCR 识别可选参数。
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrOptions {
+    #[serde(default)]
+    pub lang: Option<String>,
+    #[serde(default)]
+    pub digits_only: bool,
+    #[serde(default)]
+    pub color_mask: Option<ColorRange>,
+}
+
+/// 目标检测框。
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Detection {
@@ -40,6 +68,28 @@ pub struct Detection {
     pub label: String,
     pub rect: NormRect,
     pub confidence: f32,
+}
+
+/// 通用 YOLO 目标检测选项。
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectOptions {
+    pub threshold: f32,
+    pub iou_threshold: f32,
+    pub max_results: usize,
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+impl Default for DetectOptions {
+    fn default() -> Self {
+        Self {
+            threshold: 0.25,
+            iou_threshold: 0.45,
+            max_results: 100,
+            labels: Vec::new(),
+        }
+    }
 }
 
 /// 模板匹配后端 trait。
@@ -53,12 +103,21 @@ pub trait TemplateMatcher: Send + Sync {
     ) -> EngineResult<Option<TemplateMatch>>;
 }
 
-/// 预留：OCR 识别后端 trait。
+/// OCR 识别后端 trait。
 pub trait OcrRecognizer: Send + Sync {
     fn recognize(&self, frame: &Frame, region: Option<NormRect>) -> EngineResult<Vec<OcrLine>>;
+
+    fn recognize_with_options(
+        &self,
+        frame: &Frame,
+        region: Option<NormRect>,
+        _opts: &OcrOptions,
+    ) -> EngineResult<Vec<OcrLine>> {
+        self.recognize(frame, region)
+    }
 }
 
-/// 预留：通用模型推理后端 trait（如 ONNX 检测/分类）。
+/// 通用模型推理后端 trait（如 ONNX 目标检测与图像分类）。
 pub trait ModelRuntime: Send + Sync {
     fn detect(
         &self,
@@ -67,6 +126,37 @@ pub trait ModelRuntime: Send + Sync {
         region: Option<NormRect>,
         threshold: f32,
     ) -> EngineResult<Vec<Detection>>;
+
+    fn detect_with_options(
+        &self,
+        frame: &Frame,
+        model_id: &str,
+        region: Option<NormRect>,
+        opts: &DetectOptions,
+    ) -> EngineResult<Vec<Detection>> {
+        self.detect(frame, model_id, region, opts.threshold)
+    }
+
+    fn classify(
+        &self,
+        _frame: &Frame,
+        _model_id: &str,
+        _region: Option<NormRect>,
+        _top_k: usize,
+    ) -> EngineResult<Vec<(u32, f32)>> {
+        Err(EngineError::not_implemented("ModelRuntime::classify"))
+    }
+}
+
+/// 便捷 OCR 识别入口：优先使用 `runtime_paths` 中的 PP-OCRv4 ONNX，否则自动回退到 Windows OCR。
+pub fn recognize_text(
+    frame: &Frame,
+    roi: Option<NormRect>,
+    opts: &OcrOptions,
+    runtime_paths: &HashMap<String, String>,
+) -> EngineResult<Vec<OcrLine>> {
+    let recognizer = CompositeOcrRecognizer::from_runtime_paths(runtime_paths);
+    recognizer.recognize_with_options(frame, roi, opts)
 }
 
 /// 读取归一化坐标处的 RGB 三通道值。

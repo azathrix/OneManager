@@ -3,6 +3,7 @@
 use crate::{
     capture::CAPTURE_IDS,
     error::{EngineError, EngineResult},
+    geometry::NormRect,
     input::INPUT_IDS,
     ENGINE_VERSION,
 };
@@ -11,7 +12,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{self, File},
     io::{self, Read},
     path::{Component, Path, PathBuf},
@@ -1125,4 +1126,140 @@ pub fn read_manifest_from_ompkg(ompkg_path: &Path) -> EngineResult<PackManifest>
         .read_to_end(&mut buf)
         .map_err(|e| EngineError::validation(format!("读取 manifest.json 失败：{e}")))?;
     PackManifest::parse_json(&buf)
+}
+
+/// `features.json` 最大字节数（2 MiB）。
+pub const MAX_FEATURES_BYTES: usize = 2 * 1024 * 1024;
+
+fn default_ref_width() -> u32 {
+    crate::vision::DEFAULT_REF_WIDTH
+}
+
+fn default_ref_height() -> u32 {
+    crate::vision::DEFAULT_REF_HEIGHT
+}
+
+fn default_feature_threshold() -> f32 {
+    0.85
+}
+
+fn feature_name_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[a-zA-Z0-9_-]{1,128}$").expect("valid regex"))
+}
+
+/// 严格校验特征或区域名称（仅允许 `[a-zA-Z0-9_-]`，长度 1..=128，防止路径穿越）。
+pub fn validate_feature_name(name: &str) -> EngineResult<()> {
+    if !feature_name_regex().is_match(name) {
+        return Err(EngineError::validation(format!(
+            "特征名称 '{name}' 不合法，仅允许字母、数字、下划线和连字符（1–128 字符）"
+        )));
+    }
+    Ok(())
+}
+
+/// `assets/features.json` 中的单个视觉特征定义。
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureSpec {
+    pub template: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#box: Option<NormRect>,
+    #[serde(default = "default_feature_threshold")]
+    pub threshold: f32,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// 插件包 `<packDir>/assets/features.json` 特征与归一化区域目录。
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureCatalog {
+    #[serde(default = "default_ref_width")]
+    pub reference_width: u32,
+    #[serde(default = "default_ref_height")]
+    pub reference_height: u32,
+    #[serde(default)]
+    pub boxes: BTreeMap<String, NormRect>,
+    #[serde(default)]
+    pub features: BTreeMap<String, FeatureSpec>,
+}
+
+impl Default for FeatureCatalog {
+    fn default() -> Self {
+        Self {
+            reference_width: default_ref_width(),
+            reference_height: default_ref_height(),
+            boxes: BTreeMap::new(),
+            features: BTreeMap::new(),
+        }
+    }
+}
+
+impl FeatureCatalog {
+    /// 解析并校验 `features.json` 原始字节。
+    pub fn parse_json(bytes: &[u8]) -> EngineResult<Self> {
+        if bytes.len() > MAX_FEATURES_BYTES {
+            return Err(EngineError::validation(format!(
+                "features.json 大小超出上限（最大 {} 字节）",
+                MAX_FEATURES_BYTES
+            )));
+        }
+        let catalog: Self = serde_json::from_slice(bytes)
+            .map_err(|e| EngineError::validation(format!("features.json 解析失败：{e}")))?;
+        catalog.validate()?;
+        Ok(catalog)
+    }
+
+    /// 校验参考分辨率、所有命名区域与特征配置。
+    pub fn validate(&self) -> EngineResult<()> {
+        if self.reference_width == 0 || self.reference_height == 0 {
+            return Err(EngineError::validation(
+                "features.json 的 referenceWidth 与 referenceHeight 必须大于 0",
+            ));
+        }
+        for (name, rect) in &self.boxes {
+            validate_feature_name(name)?;
+            NormRect::new(rect.x, rect.y, rect.w, rect.h)?;
+        }
+        for (name, spec) in &self.features {
+            validate_feature_name(name)?;
+            validate_safe_rel_path(&spec.template, &format!("features[{name}].template"))?;
+            if !spec.threshold.is_finite() || !(0.0..=1.0).contains(&spec.threshold) {
+                return Err(EngineError::validation(format!(
+                    "特征 '{name}' 的 threshold 必须在 [0.0, 1.0] 范围内"
+                )));
+            }
+            if let Some(rect) = &spec.r#box {
+                NormRect::new(rect.x, rect.y, rect.w, rect.h)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 从磁盘读取并校验 `features.json`。
+    pub fn load_from_file(path: &Path) -> EngineResult<Self> {
+        let meta = fs::metadata(path)
+            .map_err(|e| EngineError::validation(format!("无法访问 features.json：{e}")))?;
+        if meta.len() > MAX_FEATURES_BYTES as u64 {
+            return Err(EngineError::validation("features.json 超出 2 MiB 上限"));
+        }
+        let bytes = fs::read(path)
+            .map_err(|e| EngineError::validation(format!("读取 features.json 失败：{e}")))?;
+        Self::parse_json(&bytes)
+    }
+
+    /// 校验后以格式化 JSON 写入磁盘。
+    pub fn save_to_file(&self, path: &Path) -> EngineResult<()> {
+        self.validate()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| EngineError::failed(format!("创建 features.json 目录失败：{e}")))?;
+        }
+        let mut bytes = serde_json::to_vec_pretty(self)
+            .map_err(|e| EngineError::failed(format!("序列化 features.json 失败：{e}")))?;
+        bytes.push(b'\n');
+        fs::write(path, bytes)
+            .map_err(|e| EngineError::failed(format!("写入 features.json 失败：{e}")))
+    }
 }

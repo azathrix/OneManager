@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { CircleAlert, Settings, Clock3, LayoutGrid, SquareTerminal, X, LoaderCircle, Download } from '@lucide/vue'
+import { CircleAlert, Settings, Clock3, LayoutGrid, SquareTerminal, X, LoaderCircle, Download, Wrench } from '@lucide/vue'
 import { attemptIndex, game, isActive, profileItem, resolveGroup, stepRows, weekdays, type Group, type InstallImpact, type Item, type Profile } from './model'
 import { useScheduler, type FeedEntry } from './useScheduler'
 import ScheduleCenter from './ScheduleCenter.vue'
 import RepositorySettings from './RepositorySettings.vue'
+import DevWorkbench from './DevWorkbench.vue'
 import packageInfo from '../package.json'
 import Dashboard from './Dashboard.vue'
 import PluginView from './PluginView.vue'
@@ -24,7 +25,26 @@ const pages = [
   { id: 'groups', name: '调度中心', icon: Clock3 },
   { id: 'settings', name: '设置', icon: Settings },
 ] as const
-const page = ref<typeof pages[number]['id']>('dashboard')
+type PageId = typeof pages[number]['id'] | 'devtools'
+const page = ref<PageId>('dashboard')
+function readDevToolsEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem('om_dev_tools_enabled')
+    return raw === 'true' || raw === '1'
+  } catch {
+    return false
+  }
+}
+const devToolsEnabled = ref(readDevToolsEnabled())
+function setDevToolsEnabled(enabled: boolean) {
+  devToolsEnabled.value = enabled
+  try {
+    localStorage.setItem('om_dev_tools_enabled', enabled ? 'true' : 'false')
+  } catch {
+    // 忽略存储受限场景
+  }
+  if (!enabled && page.value === 'devtools') navigate('settings')
+}
 const selected = ref('')
 const installed = computed(() => plugins.value.filter(p => p.tasks.length && settings.value.some(s => s.gameId === p.gameId)))
 const missing = computed(() => settings.value.filter(s => !installed.value.some(p => p.gameId === s.gameId))
@@ -278,6 +298,10 @@ async function confirmExecution() {
             :aria-current="page === tab.id ? 'page' : undefined" @click="navigate(tab.id)">
             <component :is="tab.icon"/>{{ tab.name }}
           </button>
+          <button v-if="devToolsEnabled" data-testid="nav-devtools"
+            :aria-current="page === 'devtools' ? 'page' : undefined" @click="navigate('devtools')">
+            <Wrench/>调试工具
+          </button>
         </nav>
         <button v-if="active" class="live push truncate" :title="activeTitle" @click="navigate('dashboard')">
           <LoaderCircle class="spin"/><span class="truncate">{{ activeTitle }}</span>
@@ -331,7 +355,12 @@ async function confirmExecution() {
           <p v-if="error || pluginsError" class="warning" role="alert">{{ error || pluginsError }}</p>
           <RepositorySettings ref="repositorySettings" :status="repository" :loading="pluginsLoading || checkingUpdates" :busy="busy || !!active"
             :updating-plugin="updatingPlugin" :downloading="downloading" :download-path="downloadPath" :download-error="downloadError"
-            @refresh="refreshPlugins" @saved="repositorySaved" @download="downloadManager" @update="installGame"/>
+            :dev-tools-enabled="devToolsEnabled"
+            @refresh="refreshPlugins" @saved="repositorySaved" @download="downloadManager" @update="installGame"
+            @toggle-dev-tools="setDevToolsEnabled"/>
+        </div>
+        <div v-if="devToolsEnabled" v-show="page === 'devtools'">
+          <DevWorkbench/>
         </div>
       </div>
     </main>

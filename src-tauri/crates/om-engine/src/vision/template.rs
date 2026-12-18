@@ -1,0 +1,833 @@
+//! 纯 Rust 模板匹配：支持 ROI 裁剪、跨分辨率双线性缩放、Alpha 掩码、粗精两级 NCC 与 NMS。
+
+use super::TemplateMatcher;
+use crate::{
+    error::{EngineError, EngineResult},
+    frame::Frame,
+    geometry::NormRect,
+};
+use image::ImageFormat;
+use serde::{Deserialize, Serialize};
+use std::{borrow::Cow, fs, path::Path};
+
+/// 默认参考分辨率宽度（16:9 1080p）。
+pub const DEFAULT_REF_WIDTH: u32 = 1920;
+/// 默认参考分辨率高度（16:9 1080p）。
+pub const DEFAULT_REF_HEIGHT: u32 = 1080;
+
+/// 有效模板像素的最低 Alpha 阈值（小于 128 视为透明掩码，跳过匹配计算）。
+const ALPHA_MASK_THRESHOLD: u8 = 128;
+/// NMS 重叠抑制 IoU 阈值。
+const NMS_IOU_THRESHOLD: f32 = 0.3;
+
+/// 模板匹配命中结果（归一化坐标）。
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MatchHit {
+    pub rect: NormRect,
+    pub score: f32,
+}
+
+/// 内存中的模板图像（RGBA8 像素与参考分辨率）。
+#[derive(Clone, Debug)]
+pub struct TemplateImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    pub ref_width: u32,
+    pub ref_height: u32,
+}
+
+impl TemplateImage {
+    /// 从 PNG 字节流加载模板，默认参考分辨率为 1920×1080。
+    pub fn from_png_bytes(bytes: &[u8]) -> EngineResult<Self> {
+        Self::from_png_bytes_with_ref(bytes, DEFAULT_REF_WIDTH, DEFAULT_REF_HEIGHT)
+    }
+
+    /// 从 PNG 字节流加载模板，并指定参考分辨率。
+    pub fn from_png_bytes_with_ref(
+        bytes: &[u8],
+        ref_width: u32,
+        ref_height: u32,
+    ) -> EngineResult<Self> {
+        let img = image::load_from_memory_with_format(bytes, ImageFormat::Png)
+            .map_err(|e| EngineError::validation(format!("模板 PNG 解码失败：{e}")))?;
+        let rgba = img.into_rgba8();
+        let (width, height) = rgba.dimensions();
+        Self::from_rgba(width, height, rgba.into_raw(), ref_width, ref_height)
+    }
+
+    /// 从本地 PNG 文件加载模板，默认参考分辨率为 1920×1080。
+    pub fn from_file(path: &Path) -> EngineResult<Self> {
+        Self::from_file_with_ref(path, DEFAULT_REF_WIDTH, DEFAULT_REF_HEIGHT)
+    }
+
+    /// 从本地 PNG 文件加载模板，并指定参考分辨率。
+    pub fn from_file_with_ref(path: &Path, ref_width: u32, ref_height: u32) -> EngineResult<Self> {
+        let bytes = fs::read(path)
+            .map_err(|e| EngineError::validation(format!("读取模板文件失败：{e}")))?;
+        Self::from_png_bytes_with_ref(&bytes, ref_width, ref_height)
+    }
+
+    /// 由原始 RGBA8 像素构造模板图像。
+    pub fn from_rgba(
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        ref_width: u32,
+        ref_height: u32,
+    ) -> EngineResult<Self> {
+        if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
+            return Err(EngineError::validation("模板尺寸与 RGBA 数据不一致"));
+        }
+        if ref_width == 0 || ref_height == 0 {
+            return Err(EngineError::validation("模板参考分辨率必须大于 0"));
+        }
+        Ok(Self {
+            width,
+            height,
+            rgba,
+            ref_width,
+            ref_height,
+        })
+    }
+
+    /// 返回设置了新参考分辨率的副本。
+    pub fn with_ref_size(mut self, ref_width: u32, ref_height: u32) -> EngineResult<Self> {
+        if ref_width == 0 || ref_height == 0 {
+            return Err(EngineError::validation("模板参考分辨率必须大于 0"));
+        }
+        self.ref_width = ref_width;
+        self.ref_height = ref_height;
+        Ok(self)
+    }
+
+    /// 按当前帧宽高与参考分辨率比例缩放模板；尺寸差异不超过 1px 时直接复用原图。
+    fn scaled_for_frame(&self, frame_w: u32, frame_h: u32) -> (u32, u32, Cow<'_, [u8]>) {
+        let target_w = ((self.width as f64 * frame_w as f64) / self.ref_width as f64)
+            .round()
+            .max(1.0) as u32;
+        let target_h = ((self.height as f64 * frame_h as f64) / self.ref_height as f64)
+            .round()
+            .max(1.0) as u32;
+        if target_w.abs_diff(self.width) <= 1 && target_h.abs_diff(self.height) <= 1 {
+            (self.width, self.height, Cow::Borrowed(&self.rgba))
+        } else {
+            let resized = resize_bilinear_rgba(&self.rgba, self.width, self.height, target_w, target_h);
+            (target_w, target_h, Cow::Owned(resized))
+        }
+    }
+}
+
+/// 纯 Rust 粗精两级 NCC 模板匹配器（无 OpenCV 依赖）。
+#[derive(Clone, Debug, Default)]
+pub struct PureRustTemplateMatcher;
+
+impl PureRustTemplateMatcher {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// 对 `TemplateImage` 执行模板匹配，返回按分数降序排列的最多 `max_results` 个 `MatchHit`。
+    pub fn match_image(
+        &self,
+        frame: &Frame,
+        template: &TemplateImage,
+        region: Option<NormRect>,
+        threshold: f32,
+        max_results: usize,
+    ) -> EngineResult<Vec<MatchHit>> {
+        if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+            return Err(EngineError::validation("匹配阈值必须在 [0.0, 1.0] 范围内"));
+        }
+        if max_results == 0 || frame.width == 0 || frame.height == 0 {
+            return Ok(Vec::new());
+        }
+
+        let (tpl_w, tpl_h, tpl_rgba) = template.scaled_for_frame(frame.width, frame.height);
+        let roi_px = match region {
+            Some(r) => r.to_pixel(frame.width, frame.height),
+            None => crate::geometry::PixelRect {
+                x: 0,
+                y: 0,
+                w: frame.width,
+                h: frame.height,
+            },
+        };
+        if tpl_w > roi_px.w || tpl_h > roi_px.h {
+            return Ok(Vec::new());
+        }
+
+        let prepared = PreparedTemplate::from_rgba(tpl_w as usize, tpl_h as usize, &tpl_rgba)?;
+        let roi_rgb = extract_roi_rgb(frame, roi_px.x, roi_px.y, roi_px.w, roi_px.h);
+        let roi_w = roi_px.w as usize;
+        let roi_h = roi_px.h as usize;
+        let search_w = roi_w - prepared.width + 1;
+        let search_h = roi_h - prepared.height + 1;
+
+        let raw_hits = if should_use_coarse_to_fine(search_w, search_h, prepared.width, prepared.height) {
+            match_coarse_to_fine(
+                &roi_rgb,
+                roi_w,
+                roi_h,
+                &tpl_rgba,
+                &prepared,
+                threshold,
+                max_results,
+            )
+        } else {
+            match_full_roi(&roi_rgb, roi_w, roi_h, &prepared, threshold)
+        };
+
+        let suppressed = apply_nms(raw_hits, prepared.width, prepared.height, max_results);
+        let mut out = Vec::with_capacity(suppressed.len());
+        for (rx, ry, score) in suppressed {
+            let abs_x = roi_px.x as f64 + rx as f64;
+            let abs_y = roi_px.y as f64 + ry as f64;
+            let rect = NormRect::from_ref(
+                abs_x,
+                abs_y,
+                prepared.width as f64,
+                prepared.height as f64,
+                frame.width as f64,
+                frame.height as f64,
+            )?;
+            out.push(MatchHit { rect, score });
+        }
+        Ok(out)
+    }
+
+    /// 直接从 PNG 字节流执行多目标模板匹配。
+    pub fn match_png_bytes(
+        &self,
+        frame: &Frame,
+        png_bytes: &[u8],
+        ref_size: Option<(u32, u32)>,
+        region: Option<NormRect>,
+        threshold: f32,
+        max_results: usize,
+    ) -> EngineResult<Vec<MatchHit>> {
+        let (rw, rh) = ref_size.unwrap_or((DEFAULT_REF_WIDTH, DEFAULT_REF_HEIGHT));
+        let tpl = TemplateImage::from_png_bytes_with_ref(png_bytes, rw, rh)?;
+        self.match_image(frame, &tpl, region, threshold, max_results)
+    }
+}
+
+impl TemplateMatcher for PureRustTemplateMatcher {
+    fn match_template(
+        &self,
+        frame: &Frame,
+        template_bytes: &[u8],
+        region: Option<NormRect>,
+        threshold: f32,
+    ) -> EngineResult<Option<MatchHit>> {
+        let hits = self.match_png_bytes(frame, template_bytes, None, region, threshold, 1)?;
+        Ok(hits.into_iter().next())
+    }
+}
+
+/// 带 Alpha 掩码的稀疏有效像素。
+struct SparsePixel {
+    dx: usize,
+    dy: usize,
+    tr: f32,
+    tg: f32,
+    tb: f32,
+    r: f32,
+    g: f32,
+    b: f32,
+}
+
+/// 预处理的模板数据结构（已去均值与掩码过滤）。
+struct PreparedTemplate {
+    width: usize,
+    height: usize,
+    /// 是否所有像素均不透明（无掩码时走连续行扫描快路径）。
+    dense: bool,
+    /// 有效像素数量。
+    count: usize,
+    /// 模板去均值后的 RGB 向量（当 `dense == true` 时长度为 `width * height * 3`）。
+    dense_zero_mean: Vec<f32>,
+    /// 稀疏有效像素（当 `dense == false` 时使用）。
+    sparse: Vec<SparsePixel>,
+    /// 模板能量 `sqrt(sum(t^2))`。
+    norm_t: f32,
+    /// 模板平均 RGB（供低方差纯色模板退化匹配使用）。
+    mean_rgb: [f32; 3],
+}
+
+impl PreparedTemplate {
+    fn from_rgba(width: usize, height: usize, rgba: &[u8]) -> EngineResult<Self> {
+        let total = width * height;
+        let mut count = 0usize;
+        let mut sum_r = 0.0f64;
+        let mut sum_g = 0.0f64;
+        let mut sum_b = 0.0f64;
+
+        for px in rgba.as_chunks::<4>().0 {
+            if px[3] >= ALPHA_MASK_THRESHOLD {
+                count += 1;
+                sum_r += px[0] as f64;
+                sum_g += px[1] as f64;
+                sum_b += px[2] as f64;
+            }
+        }
+        if count == 0 {
+            return Err(EngineError::validation("模板所有像素均被 Alpha 掩码忽略"));
+        }
+
+        let mean_r = (sum_r / count as f64) as f32;
+        let mean_g = (sum_g / count as f64) as f32;
+        let mean_b = (sum_b / count as f64) as f32;
+        let dense = count == total;
+
+        let mut energy = 0.0f64;
+        let mut dense_zero_mean = Vec::new();
+        let mut sparse = Vec::new();
+
+        if dense {
+            dense_zero_mean.reserve(total * 3);
+            for px in rgba.as_chunks::<4>().0 {
+                let tr = px[0] as f32 - mean_r;
+                let tg = px[1] as f32 - mean_g;
+                let tb = px[2] as f32 - mean_b;
+                energy += (tr * tr + tg * tg + tb * tb) as f64;
+                dense_zero_mean.push(tr);
+                dense_zero_mean.push(tg);
+                dense_zero_mean.push(tb);
+            }
+        } else {
+            sparse.reserve(count);
+            for dy in 0..height {
+                let row = dy * width;
+                for dx in 0..width {
+                    let idx = (row + dx) * 4;
+                    if rgba[idx + 3] >= ALPHA_MASK_THRESHOLD {
+                        let r = rgba[idx] as f32;
+                        let g = rgba[idx + 1] as f32;
+                        let b = rgba[idx + 2] as f32;
+                        let tr = r - mean_r;
+                        let tg = g - mean_g;
+                        let tb = b - mean_b;
+                        energy += (tr * tr + tg * tg + tb * tb) as f64;
+                        sparse.push(SparsePixel {
+                            dx,
+                            dy,
+                            tr,
+                            tg,
+                            tb,
+                            r,
+                            g,
+                            b,
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            width,
+            height,
+            dense,
+            count,
+            dense_zero_mean,
+            sparse,
+            norm_t: energy.sqrt() as f32,
+            mean_rgb: [mean_r, mean_g, mean_b],
+        })
+    }
+
+    /// 计算 ROI 中 `(ox, oy)` 位置的精确 3 通道 ZNCC 分数（[-1, 1]，截断至 [0, 1]）。
+    #[inline]
+    fn score_rgb(&self, roi_rgb: &[u8], roi_w: usize, ox: usize, oy: usize) -> f32 {
+        let inv_n = 1.0f32 / self.count as f32;
+        // 低方差纯色模板：退化为平均绝对色差相似度，避免除零。
+        if self.norm_t < 1e-3 {
+            let mut diff_sum = 0.0f32;
+            if self.dense {
+                for dy in 0..self.height {
+                    let row_start = ((oy + dy) * roi_w + ox) * 3;
+                    let row = &roi_rgb[row_start..row_start + self.width * 3];
+                    for px in row.as_chunks::<3>().0 {
+                        diff_sum += (px[0] as f32 - self.mean_rgb[0]).abs()
+                            + (px[1] as f32 - self.mean_rgb[1]).abs()
+                            + (px[2] as f32 - self.mean_rgb[2]).abs();
+                    }
+                }
+            } else {
+                for sp in &self.sparse {
+                    let idx = ((oy + sp.dy) * roi_w + (ox + sp.dx)) * 3;
+                    diff_sum += (roi_rgb[idx] as f32 - sp.r).abs()
+                        + (roi_rgb[idx + 1] as f32 - sp.g).abs()
+                        + (roi_rgb[idx + 2] as f32 - sp.b).abs();
+                }
+            }
+            let mad = diff_sum / (self.count as f32 * 3.0);
+            return (1.0 - mad / 255.0).clamp(0.0, 1.0);
+        }
+
+        let mut dot = 0.0f32;
+        let mut sr = 0.0f32;
+        let mut sg = 0.0f32;
+        let mut sb = 0.0f32;
+        let mut sq = 0.0f32;
+
+        if self.dense {
+            let row_bytes = self.width * 3;
+            for dy in 0..self.height {
+                let img_off = ((oy + dy) * roi_w + ox) * 3;
+                let tpl_off = dy * row_bytes;
+                let img_row = &roi_rgb[img_off..img_off + row_bytes];
+                let tpl_row = &self.dense_zero_mean[tpl_off..tpl_off + row_bytes];
+                let mut i = 0;
+                while i < row_bytes {
+                    let r = img_row[i] as f32;
+                    let g = img_row[i + 1] as f32;
+                    let b = img_row[i + 2] as f32;
+                    sr += r;
+                    sg += g;
+                    sb += b;
+                    sq += r * r + g * g + b * b;
+                    dot += r * tpl_row[i] + g * tpl_row[i + 1] + b * tpl_row[i + 2];
+                    i += 3;
+                }
+            }
+        } else {
+            for sp in &self.sparse {
+                let idx = ((oy + sp.dy) * roi_w + (ox + sp.dx)) * 3;
+                let r = roi_rgb[idx] as f32;
+                let g = roi_rgb[idx + 1] as f32;
+                let b = roi_rgb[idx + 2] as f32;
+                sr += r;
+                sg += g;
+                sb += b;
+                sq += r * r + g * g + b * b;
+                dot += r * sp.tr + g * sp.tg + b * sp.tb;
+            }
+        }
+
+        let var_i = (sq - (sr * sr + sg * sg + sb * sb) * inv_n).max(0.0);
+        let denom = self.norm_t * var_i.sqrt();
+        if denom < 1e-6 {
+            return 0.0;
+        }
+        (dot / denom).clamp(0.0, 1.0)
+    }
+}
+
+/// 仅在搜索空间足够大时启用 2x 降采样粗搜 + 原图 ±2px 精搜。
+fn should_use_coarse_to_fine(
+    search_w: usize,
+    search_h: usize,
+    tpl_w: usize,
+    tpl_h: usize,
+) -> bool {
+    tpl_w >= 8 && tpl_h >= 8 && search_w * search_h >= 256
+}
+
+fn match_full_roi(
+    roi_rgb: &[u8],
+    roi_w: usize,
+    roi_h: usize,
+    prepared: &PreparedTemplate,
+    threshold: f32,
+) -> Vec<(usize, usize, f32)> {
+    let search_w = roi_w - prepared.width + 1;
+    let search_h = roi_h - prepared.height + 1;
+    let mut hits = Vec::new();
+    for oy in 0..search_h {
+        for ox in 0..search_w {
+            let score = prepared.score_rgb(roi_rgb, roi_w, ox, oy);
+            if score >= threshold {
+                hits.push((ox, oy, score));
+            }
+        }
+    }
+    hits
+}
+
+/// 粗精两级 NCC：
+/// 1. 将 ROI 与模板各 2x 降采样；
+/// 2. 粗图上计算 ZNCC（灰度标准差足够时用单通道灰度加速，否则用 RGB），收集局部极大值候选；
+/// 3. 将候选映射到原图 `(cx*2, cy*2)` 的 `±2px` 邻域内精搜精确 RGB ZNCC。
+fn match_coarse_to_fine(
+    roi_rgb: &[u8],
+    roi_w: usize,
+    roi_h: usize,
+    tpl_rgba: &[u8],
+    prepared: &PreparedTemplate,
+    threshold: f32,
+    max_results: usize,
+) -> Vec<(usize, usize, f32)> {
+    let (c_roi_w, c_roi_h, c_roi_rgb) = downsample_2x_rgb(roi_rgb, roi_w, roi_h);
+    let (c_tpl_w, c_tpl_h, c_tpl_rgba) = downsample_2x_rgba(tpl_rgba, prepared.width, prepared.height);
+    if c_tpl_w == 0 || c_tpl_h == 0 || c_tpl_w > c_roi_w || c_tpl_h > c_roi_h {
+        return match_full_roi(roi_rgb, roi_w, roi_h, prepared, threshold);
+    }
+
+    let c_search_w = c_roi_w - c_tpl_w + 1;
+    let c_search_h = c_roi_h - c_tpl_h + 1;
+
+    // 决定粗搜用灰度（快 3 倍）还是 RGB（当模板主要靠色相区分、灰度方差很小时）。
+    let coarse_scores = match PreparedLumaTemplate::from_rgba(c_tpl_w, c_tpl_h, &c_tpl_rgba) {
+        Some(luma_tpl) if luma_tpl.std_dev >= 4.0 => {
+            let c_roi_luma = rgb_to_luma(&c_roi_rgb);
+            let mut grid = vec![0.0f32; c_search_w * c_search_h];
+            for cy in 0..c_search_h {
+                for cx in 0..c_search_w {
+                    grid[cy * c_search_w + cx] = luma_tpl.score(&c_roi_luma, c_roi_w, cx, cy);
+                }
+            }
+            grid
+        }
+        _ => {
+            let Ok(c_prep) = PreparedTemplate::from_rgba(c_tpl_w, c_tpl_h, &c_tpl_rgba) else {
+                return match_full_roi(roi_rgb, roi_w, roi_h, prepared, threshold);
+            };
+            let mut grid = vec![0.0f32; c_search_w * c_search_h];
+            for cy in 0..c_search_h {
+                for cx in 0..c_search_w {
+                    grid[cy * c_search_w + cx] = c_prep.score_rgb(&c_roi_rgb, c_roi_w, cx, cy);
+                }
+            }
+            grid
+        }
+    };
+
+    // 粗搜阈值适当放宽，防止 2x 降采样高频衰减导致漏检。
+    let coarse_threshold = (threshold - 0.20).clamp(0.30, 0.85);
+    let mut peaks: Vec<(usize, usize, f32)> = Vec::new();
+    for cy in 0..c_search_h {
+        for cx in 0..c_search_w {
+            let s = coarse_scores[cy * c_search_w + cx];
+            if s < coarse_threshold {
+                continue;
+            }
+            // 3×3 局部极大值筛选，避免单个目标占据全部候选名额。
+            let y0 = cy.saturating_sub(1);
+            let y1 = (cy + 1).min(c_search_h - 1);
+            let x0 = cx.saturating_sub(1);
+            let x1 = (cx + 1).min(c_search_w - 1);
+            let mut is_peak = true;
+            'nbr: for ny in y0..=y1 {
+                for nx in x0..=x1 {
+                    if coarse_scores[ny * c_search_w + nx] > s {
+                        is_peak = false;
+                        break 'nbr;
+                    }
+                }
+            }
+            if is_peak {
+                peaks.push((cx, cy, s));
+            }
+        }
+    }
+
+    peaks.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let max_candidates = (max_results.saturating_mul(16)).clamp(64, 512);
+    peaks.truncate(max_candidates);
+
+    // 原图 ±2px 邻域精搜，用 visited 去重。
+    let search_w = roi_w - prepared.width + 1;
+    let search_h = roi_h - prepared.height + 1;
+    let mut visited = vec![false; search_w * search_h];
+    let mut hits = Vec::new();
+
+    for (cx, cy, _) in peaks {
+        let base_x = cx * 2;
+        let base_y = cy * 2;
+        let x0 = base_x.saturating_sub(2);
+        let y0 = base_y.saturating_sub(2);
+        let x1 = (base_x + 2).min(search_w - 1);
+        let y1 = (base_y + 2).min(search_h - 1);
+        for oy in y0..=y1 {
+            for ox in x0..=x1 {
+                let idx = oy * search_w + ox;
+                if visited[idx] {
+                    continue;
+                }
+                visited[idx] = true;
+                let score = prepared.score_rgb(roi_rgb, roi_w, ox, oy);
+                if score >= threshold {
+                    hits.push((ox, oy, score));
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// 粗搜阶段使用的单通道灰度 ZNCC 模板。
+struct PreparedLumaTemplate {
+    width: usize,
+    height: usize,
+    dense: bool,
+    count: usize,
+    dense_zero_mean: Vec<f32>,
+    sparse: Vec<(usize, usize, f32)>,
+    norm_t: f32,
+    std_dev: f32,
+}
+
+impl PreparedLumaTemplate {
+    fn from_rgba(width: usize, height: usize, rgba: &[u8]) -> Option<Self> {
+        let total = width * height;
+        let mut count = 0usize;
+        let mut sum = 0.0f64;
+        for px in rgba.as_chunks::<4>().0 {
+            if px[3] >= ALPHA_MASK_THRESHOLD {
+                count += 1;
+                sum += luma_u8(px[0], px[1], px[2]) as f64;
+            }
+        }
+        if count < 4 {
+            return None;
+        }
+        let mean = (sum / count as f64) as f32;
+        let dense = count == total;
+        let mut energy = 0.0f64;
+        let mut dense_zero_mean = Vec::new();
+        let mut sparse = Vec::new();
+
+        if dense {
+            dense_zero_mean.reserve(total);
+            for px in rgba.as_chunks::<4>().0 {
+                let t = luma_u8(px[0], px[1], px[2]) - mean;
+                energy += (t * t) as f64;
+                dense_zero_mean.push(t);
+            }
+        } else {
+            sparse.reserve(count);
+            for dy in 0..height {
+                for dx in 0..width {
+                    let idx = (dy * width + dx) * 4;
+                    if rgba[idx + 3] >= ALPHA_MASK_THRESHOLD {
+                        let t = luma_u8(rgba[idx], rgba[idx + 1], rgba[idx + 2]) - mean;
+                        energy += (t * t) as f64;
+                        sparse.push((dx, dy, t));
+                    }
+                }
+            }
+        }
+        let std_dev = (energy / count as f64).sqrt() as f32;
+        Some(Self {
+            width,
+            height,
+            dense,
+            count,
+            dense_zero_mean,
+            sparse,
+            norm_t: energy.sqrt() as f32,
+            std_dev,
+        })
+    }
+
+    #[inline]
+    fn score(&self, roi_luma: &[f32], roi_w: usize, ox: usize, oy: usize) -> f32 {
+        let inv_n = 1.0f32 / self.count as f32;
+        let mut dot = 0.0f32;
+        let mut sum = 0.0f32;
+        let mut sq = 0.0f32;
+
+        if self.dense {
+            for dy in 0..self.height {
+                let img_off = (oy + dy) * roi_w + ox;
+                let tpl_off = dy * self.width;
+                let img_row = &roi_luma[img_off..img_off + self.width];
+                let tpl_row = &self.dense_zero_mean[tpl_off..tpl_off + self.width];
+                for i in 0..self.width {
+                    let v = img_row[i];
+                    sum += v;
+                    sq += v * v;
+                    dot += v * tpl_row[i];
+                }
+            }
+        } else {
+            for &(dx, dy, t) in &self.sparse {
+                let v = roi_luma[(oy + dy) * roi_w + (ox + dx)];
+                sum += v;
+                sq += v * v;
+                dot += v * t;
+            }
+        }
+
+        let var_i = (sq - sum * sum * inv_n).max(0.0);
+        let denom = self.norm_t * var_i.sqrt();
+        if denom < 1e-6 {
+            return 0.0;
+        }
+        (dot / denom).clamp(0.0, 1.0)
+    }
+}
+
+#[inline]
+fn luma_u8(r: u8, g: u8, b: u8) -> f32 {
+    0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32
+}
+
+fn rgb_to_luma(rgb: &[u8]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(rgb.len() / 3);
+    for px in rgb.as_chunks::<3>().0 {
+        out.push(luma_u8(px[0], px[1], px[2]));
+    }
+    out
+}
+
+fn extract_roi_rgb(frame: &Frame, rx: u32, ry: u32, rw: u32, rh: u32) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(rw as usize * rh as usize * 3);
+    let fw = frame.width as usize;
+    for y in ry..(ry + rh) {
+        let row_start = y as usize * fw * 4;
+        for x in rx..(rx + rw) {
+            let idx = row_start + x as usize * 4;
+            rgb.push(frame.bgra[idx + 2]);
+            rgb.push(frame.bgra[idx + 1]);
+            rgb.push(frame.bgra[idx]);
+        }
+    }
+    rgb
+}
+
+fn downsample_2x_rgb(rgb: &[u8], w: usize, h: usize) -> (usize, usize, Vec<u8>) {
+    let dw = w / 2;
+    let dh = h / 2;
+    let mut out = Vec::with_capacity(dw * dh * 3);
+    for y in 0..dh {
+        let sy = y * 2;
+        for x in 0..dw {
+            let sx = x * 2;
+            let i00 = (sy * w + sx) * 3;
+            let i01 = i00 + 3;
+            let i10 = ((sy + 1) * w + sx) * 3;
+            let i11 = i10 + 3;
+            for c in 0..3 {
+                let v = (rgb[i00 + c] as u16
+                    + rgb[i01 + c] as u16
+                    + rgb[i10 + c] as u16
+                    + rgb[i11 + c] as u16
+                    + 2)
+                    / 4;
+                out.push(v as u8);
+            }
+        }
+    }
+    (dw, dh, out)
+}
+
+fn downsample_2x_rgba(rgba: &[u8], w: usize, h: usize) -> (usize, usize, Vec<u8>) {
+    let dw = w / 2;
+    let dh = h / 2;
+    let mut out = Vec::with_capacity(dw * dh * 4);
+    for y in 0..dh {
+        let sy = y * 2;
+        for x in 0..dw {
+            let sx = x * 2;
+            let indices = [
+                (sy * w + sx) * 4,
+                (sy * w + sx + 1) * 4,
+                ((sy + 1) * w + sx) * 4,
+                ((sy + 1) * w + sx + 1) * 4,
+            ];
+            let mut sr = 0u16;
+            let mut sg = 0u16;
+            let mut sb = 0u16;
+            let mut valid = 0u16;
+            for idx in indices {
+                if rgba[idx + 3] >= ALPHA_MASK_THRESHOLD {
+                    sr += rgba[idx] as u16;
+                    sg += rgba[idx + 1] as u16;
+                    sb += rgba[idx + 2] as u16;
+                    valid += 1;
+                }
+            }
+            if valid >= 2 {
+                out.push((sr / valid) as u8);
+                out.push((sg / valid) as u8);
+                out.push((sb / valid) as u8);
+                out.push(255);
+            } else {
+                out.extend_from_slice(&[0, 0, 0, 0]);
+            }
+        }
+    }
+    (dw, dh, out)
+}
+
+/// 非极大值抑制（NMS）：按分数降序保留 IoU < `NMS_IOU_THRESHOLD` 的前 `max_results` 个命中。
+fn apply_nms(
+    mut hits: Vec<(usize, usize, f32)>,
+    w: usize,
+    h: usize,
+    max_results: usize,
+) -> Vec<(usize, usize, f32)> {
+    hits.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let area = (w * h) as f32;
+    let mut kept: Vec<(usize, usize, f32)> = Vec::with_capacity(max_results.min(hits.len()));
+    for cand in hits {
+        if kept.len() >= max_results {
+            break;
+        }
+        let overlaps = kept.iter().any(|&(kx, ky, _)| {
+            let ix0 = cand.0.max(kx);
+            let iy0 = cand.1.max(ky);
+            let ix1 = (cand.0 + w).min(kx + w);
+            let iy1 = (cand.1 + h).min(ky + h);
+            if ix1 <= ix0 || iy1 <= iy0 {
+                return false;
+            }
+            let inter = ((ix1 - ix0) * (iy1 - iy0)) as f32;
+            let union = 2.0 * area - inter;
+            union > 0.0 && (inter / union) >= NMS_IOU_THRESHOLD
+        });
+        if !overlaps {
+            kept.push(cand);
+        }
+    }
+    kept
+}
+
+/// 双线性插值缩放 RGBA 图像。
+fn resize_bilinear_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let sw_f = sw as f32;
+    let sh_f = sh as f32;
+    let dw_f = dw as f32;
+    let dh_f = dh as f32;
+    let max_x = (sw - 1) as f32;
+    let max_y = (sh - 1) as f32;
+    let mut dst = Vec::with_capacity(dw as usize * dh as usize * 4);
+
+    for dy in 0..dh {
+        let sy = (((dy as f32 + 0.5) * sh_f / dh_f) - 0.5).clamp(0.0, max_y);
+        let y0 = sy.floor() as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = sy - y0 as f32;
+        let iy = 1.0 - fy;
+
+        for dx in 0..dw {
+            let sx = (((dx as f32 + 0.5) * sw_f / dw_f) - 0.5).clamp(0.0, max_x);
+            let x0 = sx.floor() as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = sx - x0 as f32;
+            let ix = 1.0 - fx;
+
+            let i00 = (y0 as usize * sw as usize + x0 as usize) * 4;
+            let i01 = (y0 as usize * sw as usize + x1 as usize) * 4;
+            let i10 = (y1 as usize * sw as usize + x0 as usize) * 4;
+            let i11 = (y1 as usize * sw as usize + x1 as usize) * 4;
+
+            let w00 = ix * iy;
+            let w01 = fx * iy;
+            let w10 = ix * fy;
+            let w11 = fx * fy;
+
+            for c in 0..4 {
+                let v = src[i00 + c] as f32 * w00
+                    + src[i01 + c] as f32 * w01
+                    + src[i10 + c] as f32 * w10
+                    + src[i11 + c] as f32 * w11;
+                dst.push(v.round().clamp(0.0, 255.0) as u8);
+            }
+        }
+    }
+    dst
+}

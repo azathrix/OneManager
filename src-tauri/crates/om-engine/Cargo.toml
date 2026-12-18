@@ -15,6 +15,7 @@ mlua = { version = "0.11", features = ["lua54", "vendored", "serialize"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 jpeg-encoder = "0.6"
+image = { version = "0.25", default-features = false, features = ["png"] }
 windows = { version = "0.61.3", features = [
   "Foundation", "Graphics_Capture", "Graphics_DirectX_Direct3D11",
   "Win32_Foundation", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Dwm",

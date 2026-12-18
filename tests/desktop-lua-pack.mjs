@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { packLuaPlugin } from '../scripts/build-registry.mjs';
@@ -272,5 +272,75 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     expect(archived[0].oldTaskId).toBe('legacy-task');
     expect(archived[0].profilesJson).toContain('旧版任务表');
     expect(archived[0].groupRefsJson).toContain('旧版调度组');
+  });
+
+  test('开发者采集与调试工作台：加载静态图、裁剪模板、实时匹配预览与导出 features.json', {
+    skip: process.platform !== 'win32' && '需要 Windows WebView2',
+    timeout: 90_000,
+  }, async (t) => {
+    const data = await desktopData('desktop-dev-workbench');
+    const registryDir = join(data, 'lua-registry');
+    await writeLuaRegistry(registryDir, []);
+
+    const session = await launchDesktop(t, data, { repositoryDirectory: registryDir });
+    const page = session.page;
+    const id = key => page.getByTestId(key);
+
+    // 默认隐藏调试工具入口
+    await expect(id('nav-devtools')).toHaveCount(0);
+
+    // 在设置页开启开发者工具
+    await id('settings-nav').click();
+    await expect(id('dev-tools-toggle')).toBeVisible({ timeout: 10_000 });
+    await id('dev-tools-toggle').check();
+    await expect(id('nav-devtools')).toBeVisible();
+    await id('nav-devtools').click();
+    await expect(id('dev-workbench')).toBeVisible();
+
+    // 生成一张 160x90 带明显彩色图案的离线测试 PNG 写入隔离目录
+    const samplePngPath = join(data, 'sample-scene.png');
+    const pngBase64 = await page.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.width = 160;
+      c.height = 90;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#182230';
+      ctx.fillRect(0, 0, 160, 90);
+      ctx.fillStyle = '#f59e0b';
+      ctx.fillRect(40, 20, 32, 24);
+      ctx.fillStyle = '#10b981';
+      ctx.fillRect(48, 26, 16, 12);
+      return c.toDataURL('image/png').split(',')[1];
+    });
+    await writeFile(samplePngPath, Buffer.from(pngBase64, 'base64'));
+
+    // 通过 dev_load_image 加载静态图
+    await id('dev-image-path').fill(samplePngPath);
+    await id('dev-load-image').click();
+    await expect(id('dev-canvas-size')).toContainText('160', { timeout: 10_000 });
+
+    // 设置归一化选区覆盖图案 (40..72 / 160 = 0.25..0.45, 20..44 / 90 ≈ 0.2222..0.4889)
+    await id('dev-rect-x').fill('0.25');
+    await id('dev-rect-y').fill('0.2222');
+    await id('dev-rect-w').fill('0.2');
+    await id('dev-rect-h').fill('0.2667');
+
+    // 将当前选区裁为测试模板并运行纯 Rust 模板匹配
+    await id('dev-crop-template').click();
+    await id('dev-preview-match').click();
+    await expect(id('dev-match-result')).toContainText(/100\.00%|99\.\d+%/, { timeout: 10_000 });
+
+    // 导出特征到隔离插件目录并核对 features.json 与模板 PNG
+    const packDir = join(data, 'exported-pack');
+    await mkdir(packDir, { recursive: true });
+    await id('dev-pack-dir').fill(packDir);
+    await id('dev-feature-name').fill('sample_target');
+    await id('dev-export-feature').click();
+    await expect(id('dev-export-result')).toContainText('features.json', { timeout: 10_000 });
+
+    const featuresJson = JSON.parse(await readFile(join(packDir, 'assets', 'features.json'), 'utf8'));
+    expect(featuresJson.features.sample_target.template).toBe('templates/sample_target.png');
+    const exportedTemplate = await readFile(join(packDir, 'assets', 'templates', 'sample_target.png'));
+    expect(exportedTemplate.length).toBeGreaterThan(50);
   });
 }

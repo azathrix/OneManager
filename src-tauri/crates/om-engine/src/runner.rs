@@ -17,7 +17,7 @@ use crate::{
 use std::{
     collections::HashMap,
     io::{self, BufRead, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -316,9 +316,15 @@ fn handle_request(
             let capture = create_capture(&capture_id)?;
             let input = create_input(&input_id)?;
 
-            let storage = match context.data_dir.as_deref() {
-                Some(dir) if !dir.trim().is_empty() => PluginStorage::open_in_dir(Path::new(dir))?,
-                _ => PluginStorage::in_memory()?,
+            let data_dir = context
+                .data_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let storage = match data_dir.as_deref() {
+                Some(dir) => PluginStorage::open_in_dir(dir)?,
+                None => PluginStorage::in_memory()?,
             };
 
             let mut keymap = KeyMap::default();
@@ -340,6 +346,7 @@ fn handle_request(
                 last_scope: context.last_scope.clone(),
                 scripts_dir: None,
                 assets_dir: None,
+                data_dir,
                 storage,
                 target,
                 capture,

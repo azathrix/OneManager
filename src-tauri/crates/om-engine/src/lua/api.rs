@@ -8,11 +8,11 @@ use crate::{
     frame::{now_ms, ColorRange, Frame},
     geometry::{NormPoint, NormRect},
     input::{Held, HeldInputGuard, InputBackend, KeyMap, MouseButton},
-    package::validate_safe_rel_path,
+    package::{validate_safe_rel_path, FeatureCatalog},
     protocol::{LiveEvent, OverlayBox, Progress, StepStatus},
     storage::PluginStorage,
     target::WindowTarget,
-    vision,
+    vision::{self, PureRustTemplateMatcher, TemplateImage},
 };
 use mlua::{
     AnyUserData, Function, Lua, LuaSerdeExt, MetaMethod, MultiValue, Table, UserData,
@@ -20,6 +20,7 @@ use mlua::{
 };
 use serde_json::Value as JsonValue;
 use std::{
+    collections::HashMap,
     fs,
     path::PathBuf,
     sync::{
@@ -56,6 +57,7 @@ pub(crate) struct RuntimeState {
     pub run_id: Option<String>,
     pub last_scope: Option<JsonValue>,
     pub assets_dir: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
     pub control: ExecutionControl,
     pub preview_enabled: Arc<AtomicBool>,
     pub sink: Arc<dyn EventSink>,
@@ -67,9 +69,51 @@ pub(crate) struct RuntimeState {
     pub current_step: Mutex<Option<String>>,
     pub unknown_occurred: AtomicBool,
     pub last_preview: Mutex<Option<Instant>>,
+    pub feature_catalog: Mutex<Option<FeatureCatalog>>,
+    pub template_cache: Mutex<HashMap<String, Arc<TemplateImage>>>,
+    pub matcher: PureRustTemplateMatcher,
 }
 
 impl RuntimeState {
+    pub fn load_feature_catalog(&self) -> EngineResult<FeatureCatalog> {
+        let mut guard = self
+            .feature_catalog
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            return Ok(cached.clone());
+        }
+        let path = resolve_asset_path(&self.assets_dir, "features.json")?;
+        let catalog = FeatureCatalog::load_from_file(&path)?;
+        *guard = Some(catalog.clone());
+        Ok(catalog)
+    }
+
+    pub fn load_template_cached(
+        &self,
+        rel_path: &str,
+        ref_w: u32,
+        ref_h: u32,
+    ) -> EngineResult<Arc<TemplateImage>> {
+        let cache_key = format!("{rel_path}@{ref_w}x{ref_h}");
+        {
+            let guard = self
+                .template_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(tpl) = guard.get(&cache_key) {
+                return Ok(Arc::clone(tpl));
+            }
+        }
+        let path = resolve_asset_path(&self.assets_dir, rel_path)?;
+        let tpl = Arc::new(TemplateImage::from_file_with_ref(&path, ref_w, ref_h)?);
+        let mut guard = self
+            .template_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.insert(cache_key, Arc::clone(&tpl));
+        Ok(tpl)
+    }
     pub fn emit_log(&self, level: &str, target: &str, message: impl Into<String>) {
         self.sink.event(LiveEvent::Log {
             ts_ms: now_ms() as i64,
@@ -915,19 +959,43 @@ fn build_asset_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
         })?;
     }
 
-    // 预留：box(name), feature(name)
+    // box(name) -> { x, y, w, h }
     {
         let st = Arc::clone(&state);
-        set_fn(lua, &tbl, "box", move |_, _name: String| {
+        set_fn(lua, &tbl, "box", move |lua, name: String| {
             st.control.check().map_err(to_lua_err)?;
-            Err::<Value, _>(to_lua_err(EngineError::not_implemented("om.asset.box")))
+            let catalog = st.load_feature_catalog().map_err(to_lua_err)?;
+            let rect = catalog.boxes.get(&name).copied().ok_or_else(|| {
+                to_lua_err(EngineError::validation(format!(
+                    "features.json 中不存在命名区域 '{name}'"
+                )))
+            })?;
+            rect_to_lua_table(lua, rect)
         })?;
     }
+
+    // feature(name) -> { name, template, box?, threshold, description? }
     {
         let st = Arc::clone(&state);
-        set_fn(lua, &tbl, "feature", move |_, _name: String| {
+        set_fn(lua, &tbl, "feature", move |lua, name: String| {
             st.control.check().map_err(to_lua_err)?;
-            Err::<Value, _>(to_lua_err(EngineError::not_implemented("om.asset.feature")))
+            let catalog = st.load_feature_catalog().map_err(to_lua_err)?;
+            let spec = catalog.features.get(&name).ok_or_else(|| {
+                to_lua_err(EngineError::validation(format!(
+                    "features.json 中不存在特征 '{name}'"
+                )))
+            })?;
+            let out = lua.create_table()?;
+            out.set("name", name)?;
+            out.set("template", spec.template.as_str())?;
+            if let Some(rect) = spec.r#box {
+                out.set("box", rect_to_lua_table(lua, rect)?)?;
+            }
+            out.set("threshold", spec.threshold)?;
+            if !spec.description.is_empty() {
+                out.set("description", spec.description.as_str())?;
+            }
+            Ok(out)
         })?;
     }
 
@@ -1154,12 +1222,153 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         )?;
     }
 
-    // 预留接口：0.4.0 返回 not_implemented 错误。
+    // find_template(frame, name_or_list, opts?) -> { { name, x, y, w, h, score }, ... }
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "find_template",
+            move |lua, (ud, name_or_list, opts): (AnyUserData, Value, Option<Table>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let names = parse_name_or_list(&name_or_list).map_err(to_lua_err)?;
+                let override_box = match opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<Table>>("box").ok().flatten())
+                {
+                    Some(b) => Some(parse_rect(&b).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let override_threshold = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<f32>>("threshold").ok().flatten());
+                let max_results = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<usize>>("max_results").ok().flatten())
+                    .unwrap_or(10);
+
+                let catalog = st.load_feature_catalog().map_err(to_lua_err)?;
+                let frame = ud.borrow::<LuaFrame>()?;
+
+                let mut combined: Vec<(String, vision::MatchHit)> = Vec::new();
+                frame
+                    .with_frame(|f| {
+                        for name in &names {
+                            let spec = catalog.features.get(name).ok_or_else(|| {
+                                EngineError::validation(format!(
+                                    "features.json 中不存在特征 '{name}'"
+                                ))
+                            })?;
+                            let tpl = st.load_template_cached(
+                                &spec.template,
+                                catalog.reference_width,
+                                catalog.reference_height,
+                            )?;
+                            let roi = override_box.or(spec.r#box);
+                            let threshold = override_threshold.unwrap_or(spec.threshold);
+                            let hits = st.matcher.match_image(f, &tpl, roi, threshold, max_results)?;
+                            for hit in hits {
+                                combined.push((name.clone(), hit));
+                            }
+                        }
+                        Ok(())
+                    })
+                    .map_err(to_lua_err)?;
+
+                combined.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+                combined.truncate(max_results);
+
+                let out = lua.create_table()?;
+                for (idx, (name, hit)) in combined.into_iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set("name", name)?;
+                    row.set("x", hit.rect.x)?;
+                    row.set("y", hit.rect.y)?;
+                    row.set("w", hit.rect.w)?;
+                    row.set("h", hit.rect.h)?;
+                    row.set("score", hit.score)?;
+                    out.set(idx + 1, row)?;
+                }
+                Ok(out)
+            },
+        )?;
+    }
+
+    // save_debug(frame, tag, overlays?) -> string
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "save_debug",
+            move |_, (ud, tag, overlays_tbl): (AnyUserData, String, Option<Table>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let data_dir = st.data_dir.as_ref().ok_or_else(|| {
+                    to_lua_err(EngineError::validation(
+                        "当前运行上下文未配置 data_dir，无法保存调试截图",
+                    ))
+                })?;
+                let overlays = match overlays_tbl.as_ref() {
+                    Some(t) => parse_overlays(t).map_err(to_lua_err)?,
+                    None => Vec::new(),
+                };
+                let safe_tag: String = tag
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .take(64)
+                    .collect();
+                let safe_tag = if safe_tag.is_empty() {
+                    "debug".to_string()
+                } else {
+                    safe_tag
+                };
+
+                let frame = ud.borrow::<LuaFrame>()?;
+                let (png_bytes, preview_frame) = frame
+                    .with_frame(|f| {
+                        let annotated = if overlays.is_empty() {
+                            f.clone()
+                        } else {
+                            vision::draw_overlays(f, &overlays)
+                        };
+                        let png = vision::encode_png(&annotated)?;
+                        Ok((png, annotated))
+                    })
+                    .map_err(to_lua_err)?;
+
+                let debug_dir = data_dir.join("debug");
+                fs::create_dir_all(&debug_dir).map_err(|e| {
+                    to_lua_err(EngineError::failed(format!("创建调试截图目录失败：{e}")))
+                })?;
+                let ts = now_ms();
+                let file_path = debug_dir.join(format!("{ts}_{safe_tag}.png"));
+                fs::write(&file_path, &png_bytes).map_err(|e| {
+                    to_lua_err(EngineError::failed(format!("写入调试截图失败：{e}")))
+                })?;
+
+                if let Ok((width, height, jpeg_base64)) = vision::encode_preview_jpeg(
+                    &preview_frame,
+                    PREVIEW_MAX_WIDTH,
+                    PREVIEW_JPEG_QUALITY,
+                ) {
+                    st.sink.event(LiveEvent::FramePreview {
+                        ts_ms: ts as i64,
+                        width,
+                        height,
+                        jpeg_base64,
+                        overlays,
+                    });
+                }
+
+                Ok(file_path.to_string_lossy().to_string())
+            },
+        )?;
+    }
+
+    // 预留接口：0.4.2 实现 ONNX/OCR 前返回 not_implemented 错误。
     for (name, full) in [
-        ("find_template", "om.vision.find_template"),
         ("ocr", "om.vision.ocr"),
         ("yolo_detect", "om.vision.yolo_detect"),
-        ("save_debug", "om.vision.save_debug"),
     ] {
         let st = Arc::clone(&state);
         set_fn(lua, &tbl, name, move |_, _args: MultiValue| {
@@ -1202,6 +1411,58 @@ fn parse_rect(tbl: &Table) -> EngineResult<NormRect> {
         .get("h")
         .map_err(|_| EngineError::validation("区域对象缺少 h"))?;
     NormRect::new(x, y, w, h)
+}
+
+fn rect_to_lua_table(lua: &Lua, rect: NormRect) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    out.set("x", rect.x)?;
+    out.set("y", rect.y)?;
+    out.set("w", rect.w)?;
+    out.set("h", rect.h)?;
+    Ok(out)
+}
+
+fn parse_name_or_list(val: &Value) -> EngineResult<Vec<String>> {
+    match val {
+        Value::String(s) => {
+            let text = s
+                .to_str()
+                .map_err(|_| EngineError::validation("特征名称必须为有效 UTF-8 字符串"))?;
+            Ok(vec![text.to_string()])
+        }
+        Value::Table(tbl) => {
+            let mut out = Vec::new();
+            for item in tbl.sequence_values::<String>() {
+                let name = item
+                    .map_err(|_| EngineError::validation("特征列表元素必须为字符串"))?;
+                out.push(name);
+            }
+            if out.is_empty() {
+                return Err(EngineError::validation("特征名称列表不能为空"));
+            }
+            Ok(out)
+        }
+        _ => Err(EngineError::validation("特征参数必须为字符串或字符串数组")),
+    }
+}
+
+fn parse_overlays(tbl: &Table) -> EngineResult<Vec<OverlayBox>> {
+    let mut out = Vec::new();
+    for item in tbl.sequence_values::<Table>() {
+        let row = item.map_err(|_| EngineError::validation("overlays 元素必须为表"))?;
+        let rect = parse_rect(&row)?;
+        let label = row.get::<Option<String>>("label").ok().flatten();
+        let color = row.get::<Option<String>>("color").ok().flatten();
+        out.push(OverlayBox {
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: rect.h,
+            label,
+            color,
+        });
+    }
+    Ok(out)
 }
 
 fn parse_channel_range(tbl: &Table, name: &str) -> EngineResult<(u8, u8)> {

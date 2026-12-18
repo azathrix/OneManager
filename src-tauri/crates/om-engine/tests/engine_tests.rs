@@ -6,14 +6,20 @@ use om_engine::{
     geometry::{NormPoint, NormRect},
     input::{InputBackend, InputEvent, KeyMap, MouseButton, VirtualInput, WindowMessageInput},
     lua::{run_inline_script, EventSink, LuaRunRequest},
-    package::{read_manifest_from_ompkg, LoadedPackage, PackManifest},
+    package::{
+        read_manifest_from_ompkg, FeatureCatalog, FeatureSpec, LoadedPackage, PackManifest,
+    },
     protocol::{
         encode_frame, read_frame, Action, Input, LiveEvent, LuaContext, MigrateTarget, Output,
-        Progress, Reply, StepStatus, PROTOCOL_VERSION,
+        OverlayBox, Progress, Reply, StepStatus, PROTOCOL_VERSION,
     },
     runner::serve_io,
     storage::PluginStorage,
     target::WindowTarget,
+    vision::{
+        apply_mask, crop_frame_png, decode_png_to_frame, draw_overlays, encode_png,
+        PureRustTemplateMatcher, TemplateImage, TemplateMatcher, DEFAULT_UID_MASK_RECT,
+    },
     ENGINE_VERSION,
 };
 use serde_json::{json, Value};
@@ -60,6 +66,7 @@ fn make_inline_req(
         last_scope: None,
         scripts_dir: None,
         assets_dir: None,
+        data_dir: None,
         storage: PluginStorage::in_memory().unwrap(),
         target: WindowTarget::virtual_client(1280, 720),
         capture,
@@ -990,4 +997,325 @@ fn hidden_unfocusable_win32_window_print_window_and_message_input() {
 
     assert!(GOT_KEYDOWN.load(Ordering::Acquire), "expected WM_KEYDOWN");
     assert!(GOT_KEYUP.load(Ordering::Acquire), "expected WM_KEYUP");
+}
+
+/// 生成带有明显纹理图案的测试帧并在指定坐标按归一化比例绘制特征图案（模拟不同分辨率下的同一 UI 图标）。
+fn draw_pattern(frame: &mut Frame, ox: u32, oy: u32, w: u32, h: u32) {
+    for dy in 0..h {
+        for dx in 0..w {
+            let u = (dx as f32 + 0.5) / w as f32;
+            let v = (dy as f32 + 0.5) / h as f32;
+            let du = u - 0.5;
+            let dv = v - 0.5;
+            let dist = (du * du + dv * dv).sqrt();
+            let rgb = if dist < 0.24 {
+                [240, 200, 40]
+            } else if (((u * 6.0) as u32) + ((v * 6.0) as u32)) % 2 == 0 {
+                [40, 150, 230]
+            } else {
+                [220, 60, 90]
+            };
+            frame.set_rgb(ox + dx, oy + dy, rgb);
+        }
+    }
+}
+
+fn make_textured_bg(width: u32, height: u32) -> Frame {
+    let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            let r = ((x * 7 + y * 3) % 60 + 20) as u8;
+            let g = ((x * 5 + y * 11) % 60 + 25) as u8;
+            let b = ((x * 13 + y * 7) % 60 + 30) as u8;
+            bgra.extend_from_slice(&[b, g, r, 255]);
+        }
+    }
+    Frame::new(width, height, bgra, 1).unwrap()
+}
+
+#[test]
+fn pure_rust_template_matching_1080p_and_1440p_roi_accuracy_and_speed() {
+    let matcher = PureRustTemplateMatcher::new();
+
+    // 1. 1080p ROI 匹配
+    let mut frame_1080 = make_textured_bg(1920, 1080);
+    draw_pattern(&mut frame_1080, 1020, 460, 48, 48);
+    let tpl_rect = NormRect::from_ref(1020.0, 460.0, 48.0, 48.0, 1920.0, 1080.0).unwrap();
+    let tpl_png = crop_frame_png(&frame_1080, tpl_rect).unwrap();
+    let tpl = TemplateImage::from_png_bytes(&tpl_png).unwrap();
+
+    let roi_1080 = NormRect::from_ref(860.0, 340.0, 360.0, 280.0, 1920.0, 1080.0).unwrap();
+    let start_1080 = Instant::now();
+    let hits_1080 = matcher
+        .match_image(&frame_1080, &tpl, Some(roi_1080), 0.92, 5)
+        .unwrap();
+    let elapsed_1080 = start_1080.elapsed();
+    assert_eq!(hits_1080.len(), 1);
+    assert!(hits_1080[0].score > 0.99, "score={}", hits_1080[0].score);
+    let px = hits_1080[0].rect.to_pixel(1920, 1080);
+    assert!(px.x.abs_diff(1020) <= 1 && px.y.abs_diff(460) <= 1);
+    // 也验证 TemplateMatcher trait 接口
+    let trait_hit = matcher
+        .match_template(&frame_1080, &tpl_png, Some(roi_1080), 0.92)
+        .unwrap()
+        .unwrap();
+    assert!(trait_hit.score > 0.99);
+
+    // 2. 1440p 跨分辨率自动缩放匹配（模板仍为 1080p 基准，帧为 2560×1440，缩放比 4/3 -> 64×64）
+    let mut frame_1440 = make_textured_bg(2560, 1440);
+    let target_x = 1360u32;
+    let target_y = 613u32;
+    draw_pattern(&mut frame_1440, target_x, target_y, 64, 64);
+
+    let roi_1440 = NormRect::from_ref(1140.0, 460.0, 480.0, 360.0, 2560.0, 1440.0).unwrap();
+    let start_1440 = Instant::now();
+    let hits_1440 = matcher
+        .match_image(&frame_1440, &tpl, Some(roi_1440), 0.80, 5)
+        .unwrap();
+    let elapsed_1440 = start_1440.elapsed();
+    assert!(!hits_1440.is_empty(), "1440p 跨分辨率缩放未命中");
+    assert!(
+        hits_1440[0].score > 0.85,
+        "1440p score too low: {}",
+        hits_1440[0].score
+    );
+    let px_1440 = hits_1440[0].rect.to_pixel(2560, 1440);
+    assert!(
+        px_1440.x.abs_diff(target_x) <= 2 && px_1440.y.abs_diff(target_y) <= 2,
+        "1440p mismatch: got ({}, {}), expected ({target_x}, {target_y})",
+        px_1440.x,
+        px_1440.y
+    );
+
+    // 输出耗时便于核对性能（debug 模式较慢，release 模式一般在数毫秒内）
+    eprintln!(
+        "[bench] 1080p ROI match: {:?}, 1440p scaled ROI match: {:?}",
+        elapsed_1080, elapsed_1440
+    );
+}
+
+#[test]
+fn template_matching_alpha_mask_and_multi_target_nms() {
+    let matcher = PureRustTemplateMatcher::new();
+
+    // 1. Alpha 掩码忽略测试：制作 32×32 模板，外围边框透明（alpha=0），中心 20×20 不透明
+    let mut frame = make_textured_bg(320, 240);
+    draw_pattern(&mut frame, 100, 80, 32, 32);
+
+    let mut rgba_masked = Vec::with_capacity(32 * 32 * 4);
+    let mut rgba_opaque = Vec::with_capacity(32 * 32 * 4);
+    for dy in 0..32u32 {
+        for dx in 0..32u32 {
+            let rgb = frame.rgb_at(100 + dx, 80 + dy).unwrap();
+            let in_center = (6..26).contains(&dx) && (6..26).contains(&dy);
+            rgba_masked.extend_from_slice(&[rgb[0], rgb[1], rgb[2], if in_center { 255 } else { 0 }]);
+            rgba_opaque.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+    }
+    // 破坏帧中模板外围边框区域（用截然不同的反色），保留中心 20×20
+    for dy in 0..32u32 {
+        for dx in 0..32u32 {
+            let in_center = (6..26).contains(&dx) && (6..26).contains(&dy);
+            if !in_center {
+                frame.set_rgb(100 + dx, 80 + dy, [10, 250, 10]);
+            }
+        }
+    }
+
+    let tpl_masked = TemplateImage::from_rgba(32, 32, rgba_masked, 320, 240).unwrap();
+    let tpl_opaque = TemplateImage::from_rgba(32, 32, rgba_opaque, 320, 240).unwrap();
+
+    let hits_masked = matcher
+        .match_image(&frame, &tpl_masked, None, 0.95, 3)
+        .unwrap();
+    assert_eq!(hits_masked.len(), 1);
+    assert!(hits_masked[0].score > 0.99);
+
+    let hits_opaque = matcher
+        .match_image(&frame, &tpl_opaque, None, 0.95, 3)
+        .unwrap();
+    assert!(hits_opaque.is_empty(), "无掩码时外围变化应导致高阈值不命中");
+
+    // 2. 多目标 NMS 测试：同帧放置 3 个相同图案
+    let mut multi_frame = make_textured_bg(400, 300);
+    let positions = [(30u32, 40u32), (180, 90), (300, 200)];
+    for &(px, py) in &positions {
+        draw_pattern(&mut multi_frame, px, py, 32, 32);
+    }
+    let tpl_png = crop_frame_png(
+        &multi_frame,
+        NormRect::from_ref(30.0, 40.0, 32.0, 32.0, 400.0, 300.0).unwrap(),
+    )
+    .unwrap();
+    let multi_tpl = TemplateImage::from_png_bytes_with_ref(&tpl_png, 400, 300).unwrap();
+    let hits = matcher
+        .match_image(&multi_frame, &multi_tpl, None, 0.95, 5)
+        .unwrap();
+    assert_eq!(hits.len(), 3, "应命中 3 个不重叠目标，实际命中 {}", hits.len());
+    for win in hits.windows(2) {
+        assert!(win[0].score >= win[1].score, "结果必须按分数降序");
+    }
+    for &(ex, ey) in &positions {
+        assert!(
+            hits.iter().any(|h| {
+                let p = h.rect.to_pixel(400, 300);
+                p.x.abs_diff(ex) <= 1 && p.y.abs_diff(ey) <= 1
+            }),
+            "缺少目标 ({ex}, {ey})"
+        );
+    }
+}
+
+#[test]
+fn uid_mask_blacks_out_only_masked_region_and_overlay_draws_border() {
+    let original = make_textured_bg(200, 100);
+    let mut masked = original.clone();
+    apply_mask(&mut masked, DEFAULT_UID_MASK_RECT);
+
+    let px_rect = DEFAULT_UID_MASK_RECT.to_pixel(200, 100);
+    for y in 0..100u32 {
+        for x in 0..200u32 {
+            let in_mask = x >= px_rect.x
+                && x < px_rect.x + px_rect.w
+                && y >= px_rect.y
+                && y < px_rect.y + px_rect.h;
+            let got = masked.rgb_at(x, y).unwrap();
+            if in_mask {
+                assert_eq!(got, [0, 0, 0], "遮罩区域 ({x},{y}) 必须为纯黑");
+            } else {
+                assert_eq!(
+                    got,
+                    original.rgb_at(x, y).unwrap(),
+                    "遮罩外像素 ({x},{y}) 不应被修改"
+                );
+            }
+        }
+    }
+
+    // 叠加框与 PNG 编解码往返
+    let drawn = draw_overlays(
+        &original,
+        &[OverlayBox {
+            x: 0.25,
+            y: 0.2,
+            w: 0.5,
+            h: 0.5,
+            label: Some("target".into()),
+            color: Some("#ff3366".into()),
+        }],
+    );
+    assert_eq!(drawn.rgb_at(50, 20).unwrap(), [0xff, 0x33, 0x66]);
+    assert_eq!(
+        drawn.rgb_at(100, 45).unwrap(),
+        original.rgb_at(100, 45).unwrap(),
+        "框内部不应被填充"
+    );
+
+    let png = encode_png(&drawn).unwrap();
+    let decoded = decode_png_to_frame(&png).unwrap();
+    assert_eq!((decoded.width, decoded.height), (200, 100));
+    assert_eq!(decoded.rgb_at(50, 20).unwrap(), [0xff, 0x33, 0x66]);
+}
+
+#[test]
+fn features_json_roundtrip_and_lua_vision_end_to_end() {
+    let tmp = TempDir::new().unwrap();
+    let assets_dir = tmp.path().join("assets");
+    let templates_dir = assets_dir.join("templates");
+    let data_dir = tmp.path().join("data");
+    fs::create_dir_all(&templates_dir).unwrap();
+
+    // 准备 320×180 测试帧与模板文件
+    let mut frame = make_textured_bg(320, 180);
+    draw_pattern(&mut frame, 96, 54, 32, 32);
+    let feat_rect = NormRect::from_ref(96.0, 54.0, 32.0, 32.0, 320.0, 180.0).unwrap();
+    let roi_rect = NormRect::from_ref(64.0, 36.0, 128.0, 90.0, 320.0, 180.0).unwrap();
+    let tpl_png = crop_frame_png(&frame, feat_rect).unwrap();
+    fs::write(templates_dir.join("btn_claim.png"), &tpl_png).unwrap();
+
+    let mut catalog = FeatureCatalog {
+        reference_width: 320,
+        reference_height: 180,
+        ..Default::default()
+    };
+    catalog.boxes.insert("claim_roi".into(), roi_rect);
+    catalog.features.insert(
+        "btn_claim".into(),
+        FeatureSpec {
+            template: "templates/btn_claim.png".into(),
+            r#box: Some(roi_rect),
+            threshold: 0.9,
+            description: "领取按钮".into(),
+        },
+    );
+    let features_path = assets_dir.join("features.json");
+    catalog.save_to_file(&features_path).unwrap();
+
+    // 校验读写往返
+    let reloaded = FeatureCatalog::load_from_file(&features_path).unwrap();
+    assert_eq!(reloaded, catalog);
+
+    let frames = VirtualFrames::default();
+    frames.push(frame);
+    let vcap = VirtualCapture::with_frames(320, 180, frames);
+    let sink = Arc::new(RecordingSink::default());
+
+    let mut req = make_inline_req(
+        Box::new(vcap),
+        Arc::new(VirtualInput::new()),
+        ExecutionControl::new(),
+        Arc::clone(&sink) as Arc<dyn EventSink>,
+    );
+    req.assets_dir = Some(assets_dir);
+    req.data_dir = Some(data_dir.clone());
+
+    let script = r##"
+        local b = om.asset.box("claim_roi")
+        assert(b.w > 0.39 and b.h > 0.49)
+
+        local feat = om.asset.feature("btn_claim")
+        assert(feat.name == "btn_claim")
+        assert(feat.template == "templates/btn_claim.png")
+        assert(feat.threshold > 0.89)
+        assert(feat.description == "领取按钮")
+        assert(feat.box ~= nil)
+
+        local f <close> = om.window.capture()
+
+        -- 单个特征名匹配（自动使用特征自带 box 与 threshold）
+        local hits1 = om.vision.find_template(f, "btn_claim")
+        assert(#hits1 == 1, "expected 1 hit, got " .. tostring(#hits1))
+        assert(hits1[1].name == "btn_claim")
+        assert(hits1[1].score > 0.99)
+
+        -- 数组形式 + 显式 opts（命中内存缓存）
+        local hits2 = om.vision.find_template(f, { "btn_claim" }, { box = b, threshold = 0.95, max_results = 2 })
+        assert(#hits2 == 1 and hits2[1].score > 0.99)
+
+        -- 保存带叠加框调试截图
+        local saved = om.vision.save_debug(f, "claim_check", {
+            { x = hits1[1].x, y = hits1[1].y, w = hits1[1].w, h = hits1[1].h, label = "btn_claim", color = "#00ff88" }
+        })
+        assert(type(saved) == "string" and #saved > 0)
+        return { success = true, message = saved }
+    "##;
+
+    let res = run_inline_script(script, req).unwrap();
+    assert!(res.success, "Lua vision workflow failed: {}", res.message);
+
+    // 验证调试 PNG 已落盘并包含绘制的绿色边框
+    let saved_path = Path::new(&res.message);
+    assert!(saved_path.is_file(), "debug PNG not found: {}", res.message);
+    assert!(saved_path.starts_with(data_dir.join("debug")));
+    let saved_bytes = fs::read(saved_path).unwrap();
+    let saved_frame = decode_png_to_frame(&saved_bytes).unwrap();
+    assert_eq!((saved_frame.width, saved_frame.height), (320, 180));
+
+    // 验证同时推送了 LiveEvent::FramePreview
+    let live = sink.events.lock().unwrap().clone();
+    assert!(live.iter().any(|e| matches!(
+        e,
+        LiveEvent::FramePreview { overlays, jpeg_base64, .. }
+            if !jpeg_base64.is_empty() && overlays.len() == 1 && overlays[0].label.as_deref() == Some("btn_claim")
+    )));
 }

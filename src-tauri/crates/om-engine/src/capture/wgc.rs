@@ -88,12 +88,26 @@ impl WgcCapture {
     }
 }
 
+impl Drop for WgcCapture {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+struct StagingBuffer {
+    width: u32,
+    height: u32,
+    texture: ID3D11Texture2D,
+}
+
 struct Session {
     hwnd: isize,
     geometry: Geometry,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
+    capture_device: IDirect3DDevice,
     capture: Capture,
+    staging: Option<StagingBuffer>,
     last: Option<Frame>,
 }
 
@@ -120,11 +134,18 @@ impl CaptureBackend for WgcCapture {
     fn capture(&mut self, target: &WindowTarget) -> EngineResult<Frame> {
         self.open(target)?;
         let hwnd = target.hwnd().expect("open 已校验句柄");
-        // 窗口尺寸或位置变化后帧池尺寸失效，重建会话。
         let geometry = Geometry::inspect(hwnd)?;
-        if self.session.as_ref().is_some_and(|s| s.geometry != geometry) {
-            self.session = None;
-            self.open(target)?;
+        if let Some(session) = self.session.as_mut() {
+            if !session.geometry.same_dimensions(&geometry) {
+                // 仅客户区或窗口尺寸变化时重建帧池，复用已有 D3D11 设备。
+                if session.recreate_pool(hwnd, geometry).is_err() {
+                    self.session = None;
+                    self.open(target)?;
+                }
+            } else {
+                // 窗口仅平移、尺寸未变：保留帧池与 Staging Texture，只更新裁剪偏移。
+                session.geometry = geometry;
+            }
         }
         let session = self.session.as_mut().expect("会话已建立");
         let mut frame = session.next_frame()?;
@@ -188,9 +209,34 @@ impl Session {
             geometry,
             device,
             context,
+            capture_device,
             capture,
+            staging: None,
             last: None,
         })
+    }
+
+    /// 客户区或窗口尺寸变化时，复用已有 D3D11 设备重建 WGC 帧池与会话，并清空旧的 Staging Texture。
+    fn recreate_pool(&mut self, hwnd: HWND, geometry: Geometry) -> EngineResult<()> {
+        let interop = win(
+            factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>(),
+            "无法访问 Windows 窗口采集",
+            FAIL,
+        )?;
+        let item: GraphicsCaptureItem = win(
+            unsafe { interop.CreateForWindow(hwnd) },
+            "无法为目标窗口重建采集",
+            FAIL,
+        )?;
+        let size = win(item.Size(), "无法读取目标窗口采集尺寸", FAIL)?;
+        geometry.client_crop(size)?;
+        let capture = Capture::new(item, &self.capture_device, size)?;
+        win(capture.session.StartCapture(), "无法重新开始采集目标窗口", FAIL)?;
+        self.capture = capture;
+        self.geometry = geometry;
+        self.staging = None;
+        self.last = None;
+        Ok(())
     }
 
     /// 取尽量新的一帧：先拿帧池中已有的帧，再短暂等待更新的帧。
@@ -214,6 +260,7 @@ impl Session {
                     &self.device,
                     &self.context,
                     &self.geometry,
+                    &mut self.staging,
                     Instant::now() + FIRST_FRAME_TIMEOUT,
                 );
                 let _ = frame.Close();
@@ -230,11 +277,21 @@ impl Session {
 }
 
 /// 窗口几何与身份快照，用于计算客户区裁剪并检测窗口变化。
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct Geometry {
     window: RECT,
     frame: RECT,
     client: RECT,
+}
+
+impl Geometry {
+    /// 判断窗口总尺寸与客户区尺寸是否未发生变化（忽略纯平移位置变化）。
+    fn same_dimensions(&self, other: &Self) -> bool {
+        let dims = |r: RECT| (r.right - r.left, r.bottom - r.top);
+        dims(self.client) == dims(other.client)
+            && dims(self.frame) == dims(other.frame)
+            && dims(self.window) == dims(other.window)
+    }
 }
 
 /// Shell 可能临时隐藏仍在渲染的顶层窗口，此时仍可读取；应用主动隐藏则拒绝。
@@ -529,6 +586,7 @@ fn read_frame(
     device: &ID3D11Device,
     context: &ID3D11DeviceContext,
     geometry: &Geometry,
+    staging_cache: &mut Option<StagingBuffer>,
     deadline: Instant,
 ) -> EngineResult<Frame> {
     let size = win(frame.ContentSize(), "无法读取采集画面的尺寸", FAIL)?;
@@ -549,37 +607,49 @@ fn read_frame(
     }
     let width = crop.right - crop.left;
     let height = crop.bottom - crop.top;
-    let description = D3D11_TEXTURE2D_DESC {
-        Width: width,
-        Height: height,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: source_desc.Format,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_STAGING,
-        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-        ..Default::default()
-    };
-    let mut staging = None;
-    win(
-        unsafe { device.CreateTexture2D(&description, None, Some(&mut staging)) },
-        "无法创建客户区画面缓冲区",
-        FAIL,
-    )?;
-    let staging = staging.ok_or_else(|| EngineError::failed("无法获取客户区画面缓冲区"))?;
+    // 复用相同客户区尺寸的 Staging Texture，避免每帧重复分配显存/系统内存缓冲区。
+    let needs_new = staging_cache
+        .as_ref()
+        .is_none_or(|buf| buf.width != width || buf.height != height);
+    if needs_new {
+        let description = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: source_desc.Format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..Default::default()
+        };
+        let mut texture = None;
+        win(
+            unsafe { device.CreateTexture2D(&description, None, Some(&mut texture)) },
+            "无法创建客户区画面缓冲区",
+            FAIL,
+        )?;
+        let texture = texture.ok_or_else(|| EngineError::failed("无法获取客户区画面缓冲区"))?;
+        *staging_cache = Some(StagingBuffer {
+            width,
+            height,
+            texture,
+        });
+    }
+    let staging = &staging_cache.as_ref().expect("staging 已初始化").texture;
     // 只把客户区从显存拷回。
     unsafe {
-        context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &source, 0, Some(&crop));
+        context.CopySubresourceRegion(staging, 0, 0, 0, 0, &source, 0, Some(&crop));
         context.Flush();
     }
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
     loop {
         let result = unsafe {
             context.Map(
-                &staging,
+                staging,
                 0,
                 D3D11_MAP_READ,
                 D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
@@ -603,7 +673,7 @@ fn read_frame(
     }
     // 暂存纹理按本宽高映射，直到下方 Unmap 前都有效。
     let image = unsafe { copy_client_pixels(mapped, width as usize, height as usize) };
-    unsafe { context.Unmap(&staging, 0) };
+    unsafe { context.Unmap(staging, 0) };
     let bgra = image?;
     Frame::new(width, height, bgra, 0)
 }

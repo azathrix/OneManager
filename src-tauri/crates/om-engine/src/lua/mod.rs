@@ -15,12 +15,14 @@ use crate::{
     protocol::{MigrateTarget, TaskResult},
     storage::PluginStorage,
     target::WindowTarget,
+    vision::PureRustTemplateMatcher,
 };
 use api::{install_om_api, RuntimeState};
 use mlua::{Function, Lua, LuaSerdeExt, Value};
 use sandbox::{create_sandbox, extract_engine_error};
 use serde_json::Value as JsonValue;
 use std::{
+    collections::HashMap,
     fs,
     path::PathBuf,
     sync::{
@@ -38,6 +40,7 @@ pub struct LuaRunRequest {
     pub last_scope: Option<JsonValue>,
     pub scripts_dir: Option<PathBuf>,
     pub assets_dir: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
     pub storage: PluginStorage,
     pub target: WindowTarget,
     pub capture: Box<dyn CaptureBackend>,
@@ -167,6 +170,7 @@ fn setup_vm(req: LuaRunRequest) -> EngineResult<(Lua, Arc<RuntimeState>)> {
         run_id: req.run_id,
         last_scope: req.last_scope,
         assets_dir: req.assets_dir,
+        data_dir: req.data_dir,
         control: req.control,
         preview_enabled: req.preview_enabled,
         sink: req.sink,
@@ -178,6 +182,9 @@ fn setup_vm(req: LuaRunRequest) -> EngineResult<(Lua, Arc<RuntimeState>)> {
         current_step: Mutex::new(None),
         unknown_occurred: AtomicBool::new(false),
         last_preview: Mutex::new(None),
+        feature_catalog: Mutex::new(None),
+        template_cache: Mutex::new(HashMap::new()),
+        matcher: PureRustTemplateMatcher::new(),
     });
     install_om_api(&lua, Arc::clone(&state))?;
     Ok((lua, state))

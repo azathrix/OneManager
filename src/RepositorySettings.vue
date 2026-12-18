@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { Download, GitFork, LoaderCircle, Package, Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import { Download, GitFork, LoaderCircle, Package, Plus, RefreshCw, Trash2, Wrench } from '@lucide/vue'
 import packageInfo from '../package.json'
 import { isNewer, type RepositoryPreferences, type UpdatePolicy } from './updatePolicy'
 
@@ -26,8 +26,19 @@ const props = defineProps<{
   downloading: boolean
   downloadPath: string
   downloadError: string
+  devToolsEnabled?: boolean
 }>()
-const emit = defineEmits<{ refresh: []; update: [id: string]; saved: [policy: UpdatePolicy, sourcesChanged: boolean]; download: [] }>()
+const emit = defineEmits<{ refresh: []; update: [id: string]; saved: [policy: UpdatePolicy, sourcesChanged: boolean]; download: []; toggleDevTools: [enabled: boolean] }>()
+
+function onDevToolsChange(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  try {
+    localStorage.setItem('om_dev_tools_enabled', checked ? 'true' : 'false')
+  } catch {
+    // 忽略存储受限场景
+  }
+  emit('toggleDevTools', checked)
+}
 
 const official = 'azathrix/OneManager'
 const maxExtraSources = 7
@@ -243,6 +254,20 @@ onMounted(load)
       <p v-else class="muted no-plugins flex" role="status"><LoaderCircle v-if="loading" class="spin" :size="16"/>
         {{ loading ? '正在读取插件索引…' : '暂无远程插件。' }}</p>
     </section>
+
+    <section class="card dev-tools-card" aria-labelledby="repository-devtools-title">
+      <header class="card-title"><span class="card-icon"><Wrench :size="18"/></span><h2 id="repository-devtools-title">开发者工具</h2></header>
+      <div class="dev-tools-row">
+        <div class="dev-tools-info">
+          <h3>开发者调试工具</h3>
+          <p class="muted">开启后在顶栏显示「调试工具」入口，用于窗口静默采样、坐标标注、模板裁剪与实时识别预览。</p>
+        </div>
+        <label class="dev-switch">
+          <input type="checkbox" data-testid="dev-tools-toggle" :checked="Boolean(devToolsEnabled)" @change="onDevToolsChange">
+          <span>{{ devToolsEnabled ? '已开启' : '已关闭' }}</span>
+        </label>
+      </div>
+    </section>
   </section>
 </template>
 
@@ -294,6 +319,12 @@ h3 { margin: 0; font-size: 13px; }
 details { margin-top: 5px; }
 summary { cursor: pointer; color: var(--accent); font-size: 12px; }
 .no-plugins { padding: 14px 15px; border-top: 1px solid var(--line); }
+.dev-tools-card { margin-top: 14px; }
+.dev-tools-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 15px; }
+.dev-tools-info { min-width: 0; }
+.dev-tools-info p { margin-top: 4px; line-height: 1.5; }
+.dev-switch { display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: 13px; font-weight: 500; cursor: pointer; }
+.dev-switch input[type='checkbox'] { width: 16px; height: 16px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
 @media (max-width: 730px) {
   .settings-grid { grid-template-columns: minmax(0, 1fr); }
 }

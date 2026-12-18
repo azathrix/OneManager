@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod dev_tools;
 #[cfg(test)]
 mod game_window;
 mod plugins;
@@ -391,7 +392,13 @@ fn main() {
             set_paused,
             cancel_run,
             pause_run,
-            set_live_preview
+            set_live_preview,
+            dev_tools::dev_list_windows,
+            dev_tools::dev_capture_window,
+            dev_tools::dev_load_image,
+            dev_tools::dev_preview_match,
+            dev_tools::dev_preview_color,
+            dev_tools::dev_export_feature
         ])
         .setup(move |app| {
             if testing {

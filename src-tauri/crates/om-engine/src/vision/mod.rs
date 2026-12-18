@@ -1,4 +1,15 @@
-//! 基础视觉能力（取色、色域占比、预览帧 JPEG 编码）与后续识别/推理 trait 预留。
+//! 视觉能力：取色、色域占比、纯 Rust 模板匹配、调试绘制/UID 遮罩、PNG/JPEG 编解码与后续识别/推理 trait 预留。
+
+mod draw;
+mod template;
+
+pub use draw::{
+    apply_mask, crop_frame_png, decode_png_to_frame, draw_overlays, encode_png,
+    DEFAULT_UID_MASK_RECT,
+};
+pub use template::{
+    MatchHit, PureRustTemplateMatcher, TemplateImage, DEFAULT_REF_HEIGHT, DEFAULT_REF_WIDTH,
+};
 
 use crate::{
     error::{EngineError, EngineResult},
@@ -9,15 +20,10 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use jpeg_encoder::{ColorType, Encoder};
 use serde::{Deserialize, Serialize};
 
-/// 模板匹配结果（0.4.1 实现时使用）。
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TemplateMatch {
-    pub rect: NormRect,
-    pub score: f32,
-}
+/// 模板匹配结果（与 `MatchHit` 同义，保留兼容名称）。
+pub type TemplateMatch = MatchHit;
 
-/// OCR 识别行（0.4.1/0.4.2 实现时使用）。
+/// OCR 识别行（0.4.2 实现时使用）。
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrLine {
@@ -36,7 +42,7 @@ pub struct Detection {
     pub confidence: f32,
 }
 
-/// 预留：模板匹配后端 trait。
+/// 模板匹配后端 trait。
 pub trait TemplateMatcher: Send + Sync {
     fn match_template(
         &self,

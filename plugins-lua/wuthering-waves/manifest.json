@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.19",
+  "version": "0.4.20",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.19：适配 16:10/21:9 HUD 锚点、地图信标模板、培养目标过滤大世界掉落与滚动修正）。",
-  "releaseNotes": "0.4.19 移除硬性 16:9 宽高比限制，新增 16:10/21:9 锚点坐标自动换算（队标/头像/血条/协奏环/CD/技能盒全适配）；实机截取注册 map_way_point 地图信标模板并修复地图「探索度」误判大世界；修复培养目标跳过大世界掉落「前往」条目、OCR 识别「模拟领/凝素领」、滚轮刻度与 debugSkipClaim 退本逻辑。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.20：修复战斗中键锁敌与四技能位未锁敌识别、培养目标滚轮回弹与实时定位）。",
+  "releaseNotes": "0.4.20 配合引擎 0.4.3 后台 WM_ACTIVATE(WA_ACTIVE) 与 PostMessage 鼠标投递修复 3D 战斗普攻/重击/中键锁敌失效问题；放宽 no_target 识别框覆盖莉莉等 4 技能位角色并缩短中键补锁间隔至 1.2s；修复培养目标滚轮落在横向材料条及回弹过冲偏移。",
   "capabilities": {
     "capture": [
       "wgc",

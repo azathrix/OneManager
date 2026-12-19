@@ -2235,7 +2235,7 @@ function M.run_fight(opts)
     local fighting, reason = M.in_combat(frame, lines)
     if not fighting then
       if reason == "no_target" then
-        if auto_lock and not initial_check and (now - last_relock_at) >= 2.5 then
+        if auto_lock and not initial_check and (now - last_relock_at) >= 1.2 then
           last_relock_at = now
           om.task.log("info", "战斗中未锁敌（no_target），发送中键尝试重新锁敌")
           om.input.click(0.5, 0.5, { button = "middle" })

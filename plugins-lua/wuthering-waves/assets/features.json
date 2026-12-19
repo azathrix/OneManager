@@ -241,9 +241,9 @@
     "no_target": {
       "template": "templates/no_target.png",
       "box": {
-        "x": 0.72,
+        "x": 0.68,
         "y": 0.86,
-        "w": 0.06,
+        "w": 0.11,
         "h": 0.08
       },
       "threshold": 0.82,
@@ -1160,9 +1160,9 @@
     "no_target_1600x900": {
       "template": "templates/no_target_1600x900.png",
       "box": {
-        "x": 0.72,
+        "x": 0.68,
         "y": 0.86,
-        "w": 0.06,
+        "w": 0.11,
         "h": 0.08
       },
       "threshold": 0.8,
@@ -1173,9 +1173,9 @@
     "no_target_4k": {
       "template": "templates/no_target_4k.png",
       "box": {
-        "x": 0.72,
+        "x": 0.68,
         "y": 0.86,
-        "w": 0.06,
+        "w": 0.11,
         "h": 0.08
       },
       "threshold": 0.8,
@@ -1186,9 +1186,9 @@
     "no_target_cloud": {
       "template": "templates/no_target_cloud.png",
       "box": {
-        "x": 0.72,
+        "x": 0.68,
         "y": 0.86,
-        "w": 0.06,
+        "w": 0.11,
         "h": 0.08
       },
       "threshold": 0.78,

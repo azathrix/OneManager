@@ -3,20 +3,20 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.4.8",
+    "version": "0.4.9",
     "notes": "0.4.7 新增开发者本地调试桥接（仅监听 127.0.0.1:17420，配套 scripts/om-debug-mcp.mjs 供编辑器 MCP 接入）：支持本地 Lua 插件目录热加载免打包、调试免领奖（0 消耗）、实时抓帧/OCR/模板匹配/裁剪、向目标窗口发安全键鼠输入及实时拉取控制台日志。",
-    "sha256": "12f039d94ce1a4f600b57852e6538e475af9b5d214375022c6da621e17418756"
+    "sha256": "fd33bb5b8075dbc4c89d135d05887acb8469cab8572e5af5531756bc739e552d"
   },
   "plugins": [
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.19",
-      "notes": "0.4.19 移除硬性 16:9 宽高比限制，新增 16:10/21:9 锚点坐标自动换算（队标/头像/血条/协奏环/CD/技能盒全适配）；实机截取注册 map_way_point 地图信标模板并修复地图「探索度」误判大世界；修复培养目标跳过大世界掉落「前往」条目、OCR 识别「模拟领/凝素领」、滚轮刻度与 debugSkipClaim 退本逻辑。",
+      "version": "0.4.20",
+      "notes": "0.4.20 配合引擎 0.4.3 后台 WM_ACTIVATE(WA_ACTIVE) 与 PostMessage 鼠标投递修复 3D 战斗普攻/重击/中键锁敌失效问题；放宽 no_target 识别框覆盖莉莉等 4 技能位角色并缩短中键补锁间隔至 1.2s；修复培养目标滚轮落在横向材料条及回弹过冲偏移。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.1",
       "taskId": "lua-flow-v2",
-      "sha256": "e5625512ac3bae19a52486b2a3f0d0e59b77b19b2881647dbe248d0c47396ab7",
+      "sha256": "5e7118ae2bf1a7f924dc508b9120d8a877c6bee82274deaed75545f31ba3c779",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     }

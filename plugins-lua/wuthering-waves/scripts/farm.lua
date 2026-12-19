@@ -422,6 +422,22 @@ function M.handle_travel_and_enter(cfg, opts)
   return result
 end
 
+local function scroll_material_list(detents)
+  pcall(om.input.move, 0.45, 0.35)
+  om.task.sleep(40)
+  pcall(om.input.scroll, 0.45, 0.35, detents)
+end
+
+--- 先移动光标悬停再点击，确保虚幻引擎 UMG 按钮在后台窗口消息下正确触发 OnClicked。
+local function hover_click_box(box, cfg)
+  if type(box) ~= "table" then return end
+  local cx = box_center_x(box)
+  local cy = box_center_y(box)
+  pcall(om.input.move, cx, cy)
+  om.task.sleep(is_fast_mode(cfg) and 10 or 60)
+  om.input.click_box(box)
+end
+
 --- 在右侧列表中按目标名称翻页查找并点击同行「直接挑战」或「前往」，随后完成传送/进本。
 -- target_name: 留空或 nil 时选择当前列表首项
 -- max_scrolls: 最大翻页次数（默认 6）
@@ -488,7 +504,7 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
 
     if page < scrolls then
       om.task.progress(string.format("翻页查找目标（%d/%d）", page + 1, scrolls))
-      om.input.scroll(0.66, 0.55, -5)
+      scroll_material_list(-5)
       wait_short(cfg, 650)
     end
   end
@@ -1328,7 +1344,8 @@ local function parse_cultivation_entries(lines)
 
   local buttons = {}
   for _, line in ipairs(lines) do
-    if type(line) == "table" and box_center_x(line) >= 0.65 and box_center_y(line) >= 0.18
+    if type(line) == "table" and box_center_x(line) >= 0.65
+      and box_center_y(line) >= 0.18 and box_center_y(line) <= 0.85
       and ui.has_any_text({ line }, PROCEED_KEYWORDS, false)
     then
       local btn_c = ui.compact(line.text)
@@ -1365,16 +1382,15 @@ local function parse_cultivation_entries(lines)
       end
     end
     local title = table.concat(parts, " ")
-    if title == "" then
-      title = "培养材料"
+    if title ~= "" then
+      entries[#entries + 1] = {
+        title = title,
+        button = btn,
+        row_y = y,
+        is_direct_challenge = item_b.is_direct_challenge,
+        weekly_exhausted = is_weekly_exhausted_row(lines, y),
+      }
     end
-    entries[#entries + 1] = {
-      title = title,
-      button = btn,
-      row_y = y,
-      is_direct_challenge = item_b.is_direct_challenge,
-      weekly_exhausted = is_weekly_exhausted_row(lines, y),
-    }
   end
 
   return entries
@@ -1609,14 +1625,27 @@ function M.run_cultivation(step_id, params)
       end
     end
 
+    -- 非只读实机模式下先将右侧列表滚回顶部，并等待虚幻引擎 ScrollBox 弹性回弹彻底静止。
+    if not preview_only and not is_fast_mode(cfg) then
+      for _top = 1, 4 do
+        scroll_material_list(5)
+        wait_short(cfg, 80)
+      end
+      wait_short(cfg, 950)
+      snap = ui.capture_and_inspect()
+      check_danger(snap.lines)
+    end
+
     local entries = parse_cultivation_entries(snap.lines)
     -- 实机非只读模式下若开启声骸/免费聚落刷取，向下滚轮扫描最多 3 次以收录下方声骸条目（参考 OK-WW CultivationTask.find_echo_row）。
+    local did_scroll = false
     if not preview_only and not is_fast_mode(cfg) and (filters.farm_echo_set or filters.claim_free_nests_first) then
       local seen_titles = {}
       for _, e in ipairs(entries) do seen_titles[e.title] = true end
       for _scroll = 1, 3 do
-        pcall(om.input.scroll, 0.55, 0.55, -5)
-        wait_short(cfg, 450)
+        scroll_material_list(-5)
+        did_scroll = true
+        wait_short(cfg, 550)
         local s_snap = ui.capture_and_inspect()
         local more = parse_cultivation_entries(s_snap.lines)
         local added = 0
@@ -1629,11 +1658,12 @@ function M.run_cultivation(step_id, params)
         end
         if added == 0 then break end
       end
-      -- 滚回顶部便于常规条目点击
-      for _back = 1, 3 do
-        pcall(om.input.scroll, 0.55, 0.55, 5)
+      -- 在标题列 (0.45, 0.35) 滚回顶部，等待 950ms 让 UMG ScrollBox 弹性过冲彻底回弹静止。
+      for _back = 1, 5 do
+        scroll_material_list(5)
+        wait_short(cfg, 80)
       end
-      wait_short(cfg, 350)
+      wait_short(cfg, 950)
     end
     local cur_stamina = M.read_stamina(snap.lines)
     local backup_stamina = M.read_backup_stamina(snap.lines)
@@ -1712,35 +1742,75 @@ function M.run_cultivation(step_id, params)
         end
       end
 
-      -- 非首个目标需重新回到索拉指南培养目标页按标题/类别精准定位入口（避免重复进第 1 项）。
+      -- 滚动扫描后或非首个目标时，实时重新定位按钮坐标（先按标题键匹配当前页，必要时再向下滚轮找到下方声骸/聚落条目）。
+      local function normalize_entry_key(t)
+        local c = ui.compact(t or "")
+        return c:gsub("[%d/／%.:：%-]+", "")
+      end
+      local want_key = normalize_entry_key(item.title)
       local target_btn = item.button
-      if idx > 1 then
-        local re_snap = M.open_material_category({ "培养目标", "培養目標", "养成指南" }, CATEGORY_FALLBACK_Y.cultivation, cfg)
-        local fresh = parse_cultivation_entries(re_snap.lines)
-        target_btn = nil
-        local fallback_btn = nil
-        for _, f in ipairs(fresh) do
-          f.kind = classify_cultivation_entry(f)
-          if entry_allowed_by_filters(f, filters) then
-            if f.title == item.title then
-              target_btn = f.button
-              break
-            end
-            if fallback_btn == nil and f.kind == item.kind then
-              fallback_btn = f.button
+      if idx > 1 or did_scroll then
+        local re_snap = (idx > 1)
+          and M.open_material_category({ "培养目标", "培養目標", "养成指南" }, CATEGORY_FALLBACK_Y.cultivation, cfg)
+          or ui.capture_and_inspect()
+        local function match_live_entry(cur_lines)
+          local fresh = parse_cultivation_entries(cur_lines)
+          local exact_btn, key_btn, fallback_btn = nil, nil, nil
+          for _, f in ipairs(fresh) do
+            f.kind = classify_cultivation_entry(f)
+            if entry_allowed_by_filters(f, filters) then
+              if f.title == item.title then
+                exact_btn = f.button
+                break
+              end
+              if key_btn == nil and want_key ~= "" and normalize_entry_key(f.title) == want_key then
+                key_btn = f.button
+              end
+              if fallback_btn == nil and f.kind == item.kind then
+                fallback_btn = f.button
+              end
             end
           end
+          return exact_btn or key_btn, fallback_btn
         end
-        target_btn = target_btn or fallback_btn
+        local matched_btn, fallback_btn = match_live_entry(re_snap.lines)
+        if matched_btn == nil and not is_fast_mode(cfg) then
+          for _s = 1, 3 do
+            scroll_material_list(-5)
+            wait_short(cfg, 450)
+            local s_snap = ui.capture_and_inspect()
+            matched_btn = match_live_entry(s_snap.lines)
+            if matched_btn ~= nil then break end
+          end
+        end
+        target_btn = matched_btn or fallback_btn
         if target_btn == nil then
           break
         end
       end
 
       om.task.progress("培养模式进入：" .. item.title)
-      om.task.log("info", "点击培养目标入口「" .. item.title .. "」")
-      om.input.click_box(target_btn)
-      wait_short(cfg, 800)
+      om.task.log("info", string.format("点击培养目标入口「%s」(%.3f, %.3f)", item.title, box_center_x(target_btn), box_center_y(target_btn)))
+      hover_click_box(target_btn, cfg)
+      wait_short(cfg, 900)
+      -- 若仍停留在索拉指南（例如弹性回弹或首次点击仅选中行），重新采集按钮实时坐标后补点一次。
+      if not is_fast_mode(cfg) then
+        local chk = ui.capture_and_inspect()
+        if chk.scene == "guide_menu" and ui.has_any_text(chk.lines, { "培养目标", "培養目標", "素材获取" }, false) then
+          local retry_btn = target_btn
+          local fresh_chk = parse_cultivation_entries(chk.lines)
+          for _, f in ipairs(fresh_chk) do
+            f.kind = classify_cultivation_entry(f)
+            if entry_allowed_by_filters(f, filters) and (want_key == "" or normalize_entry_key(f.title) == want_key or f.kind == item.kind) then
+              retry_btn = f.button
+              break
+            end
+          end
+          om.task.log("info", string.format("首次点击未跳转，按最新坐标 (%.3f, %.3f) 补点「直接挑战」", box_center_x(retry_btn), box_center_y(retry_btn)))
+          hover_click_box(retry_btn, cfg)
+          wait_short(cfg, 800)
+        end
+      end
       M.handle_travel_and_enter(cfg)
 
       -- 1:1 对齐 OK-WW CultivationTask.COST：讨伐强敌(ascension)/周本(weekly_boss)/无音区(echo_set) 为 60 波片，凝素/模拟为 40，免费聚落 0 消耗跳过领奖。

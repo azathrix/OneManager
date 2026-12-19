@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.12",
+  "version": "0.4.13",
   "minEngineVersion": "0.4.0",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.12：1:1 对齐 OK-WW 副本模板、进本前队伍存活检查与信标复活回血、无目标脱战宽限期）。",
-  "releaseNotes": "0.4.12 新增 char_1_badge、in_realm_exit、pick_up_f、no_target 实机模板；进本前检测倒下队友并自动传送至信标复活回血；进本按住 W 轮询 [F] 并校验开战态；战斗接入无目标脱战宽限期与倒下复苏弹窗自动退本回血。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.13：1:1 对齐 OK-WW 视觉闭环战斗与战后寻路领奖）。",
+  "releaseNotes": "0.4.13 战斗引擎升级为 OK-WW 1:1 视觉闭环：接入 E/Q/R 技能就绪色域检测、共鸣解放演出动画等待、满协奏追打再切人、每 2.5 秒自动中键补锁敌；新增 [P] 挑战进行中模板与 6 秒脱战宽限期彻底防提前脱战；战后 1:1 移植 walk_to_treasure 寻路靠近领奖晶体。",
   "capabilities": {
     "capture": [
       "wgc",

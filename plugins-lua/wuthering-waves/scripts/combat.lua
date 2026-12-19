@@ -306,15 +306,94 @@ function M.build_context(cfg, stop_fn)
     return not is_done()
   end
 
+  local is_real_mode = (type(cfg) == "table" and (tonumber(cfg.step_timeout_ms) or 12000) >= 5000)
+  local WHITE_RANGE = { r = { 225, 255 }, g = { 225, 255 }, b = { 225, 255 } }
+  local CONCERTO_BRIGHT_RANGE = { r = { 170, 255 }, g = { 170, 255 }, b = { 170, 255 } }
+
+  --- 1:1 参考 OK-WW BaseCombatTask.available：通过技能图标高亮白色像素占比判断 E/Q/R 是否就绪。
+  local function available(skill_name)
+    if not is_real_mode then
+      return true
+    end
+    local box_key = "box_" .. tostring(skill_name)
+    local ok_box, box = pcall(om.asset.box, box_key)
+    if not ok_box or box == nil then
+      return true
+    end
+    local frame <close> = om.window.capture()
+    local ok_pct, ratio = pcall(om.vision.color_percent, frame, box, WHITE_RANGE)
+    if not ok_pct or type(ratio) ~= "number" then
+      return true
+    end
+    if skill_name == "liberation" then
+      return ratio >= 0.04
+    elseif skill_name == "echo" then
+      return ratio >= 0.06
+    else
+      return ratio >= 0.04
+    end
+  end
+
+  --- 1:1 参考 OK-WW is_con_full：检测血条左侧协奏能量环是否高亮满能。
+  local function is_con_full()
+    if not is_real_mode then
+      return true
+    end
+    local ok_box, box = pcall(om.asset.box, "box_concerto")
+    if not ok_box or box == nil then
+      return false
+    end
+    local frame <close> = om.window.capture()
+    local ok_pct, ratio = pcall(om.vision.color_percent, frame, box, CONCERTO_BRIGHT_RANGE)
+    return ok_pct and type(ratio) == "number" and ratio >= 0.22
+  end
+
+  --- 1:1 参考 OK-WW send_key_and_wait_animation：放共鸣解放后等待演出动画结束（右侧队标恢复）。
+  local function cast_liberation()
+    if is_real_mode and not available("liberation") then
+      return not is_done()
+    end
+    if not press(keys.liberation, 160) then
+      return false
+    end
+    if not is_real_mode or type(ui.count_char_badges) ~= "function" then
+      return not is_done()
+    end
+    local anim_started = false
+    local wait_start = os.clock()
+    while (os.clock() - wait_start) < 4.2 do
+      if is_done() then
+        return false
+      end
+      local frame <close> = om.window.capture()
+      local badges = ui.count_char_badges(frame)
+      if badges == 0 then
+        anim_started = true
+      elseif anim_started then
+        -- 演出动画已结束且队标恢复。
+        break
+      elseif (os.clock() - wait_start) >= 0.55 then
+        -- 未进入演出动画（例如被受击打断或刚差一点能量），立即继续输出。
+        break
+      end
+      if not sleep(120) then
+        return false
+      end
+    end
+    return not is_done()
+  end
+
   local function cast_skill()
+    if is_real_mode and not available("resonance") then
+      return not is_done()
+    end
     return press(keys.skill, 120)
   end
 
-  local function cast_liberation()
-    return press(keys.liberation, 160)
-  end
-
   local function cast_echo()
+    if is_real_mode and not available("echo") then
+      return not is_done()
+    end
     return press(keys.echo, 120)
   end
 
@@ -339,6 +418,8 @@ function M.build_context(cfg, stop_fn)
     jump = jump,
     sleep = sleep,
     is_done = is_done,
+    available = available,
+    is_con_full = is_con_full,
   }
 end
 
@@ -612,8 +693,8 @@ function M.run_fight(opts)
   local last_sig = nil
   local static_streak = 0
   local no_target_since = nil
-  local no_target_relocked = false
-  local no_target_grace_sec = (cfg.step_timeout_ms < 5000) and 0.0 or 3.5
+  local last_relock_at = start_clock
+  local no_target_grace_sec = (cfg.step_timeout_ms < 5000) and 0.0 or 6.0
 
   -- 节流状态检查：检测超时、取消、stop_when、结算画面与脱战状态。
   -- initial_check=true 时仅检查结算/非战斗弹窗，不因尚未锁敌的 no_target 提前退出。
@@ -649,17 +730,17 @@ function M.run_fight(opts)
     local fighting, reason = M.in_combat(frame, lines)
     if not fighting then
       if reason == "no_target" then
+        -- 战斗期间未锁敌时每 2.5 秒自动补按一次中键锁敌，避免开战初期刷怪延迟或换波丢锁导致空挥。
+        if auto_lock and not initial_check and (now - last_relock_at) >= 2.5 then
+          last_relock_at = now
+          om.input.click(0.5, 0.5, { button = "middle" })
+        end
         if initial_check or (keep_fighting_when ~= nil and keep_fighting_when(frame, lines)) then
           no_target_since = nil
-          no_target_relocked = false
           return false
         end
         if no_target_since == nil then
           no_target_since = now
-          no_target_relocked = false
-        elseif auto_lock and not no_target_relocked and (now - no_target_since) >= 0.8 then
-          no_target_relocked = true
-          om.input.click(0.5, 0.5, { button = "middle" })
         end
         if (now - no_target_since) >= no_target_grace_sec then
           finished_reason = "no_target"
@@ -671,7 +752,6 @@ function M.run_fight(opts)
       return true
     else
       no_target_since = nil
-      no_target_relocked = false
     end
 
     -- 可选的大世界连续多帧无变化脱战保护。
@@ -752,6 +832,18 @@ function M.run_fight(opts)
           end
         elseif not chars.execute_turn(char_id, ctx) then
           break
+        elseif cfg.step_timeout_ms >= 5000 and not ctx.is_con_full() then
+          -- 1:1 参考 OK-WW：本轮打完协奏未满时补打一段快速普攻+技能攒满协奏再切人吃变奏/延奏。
+          if ctx.available("liberation") then
+            ctx.cast_liberation()
+          end
+          if ctx.available("resonance") then
+            ctx.cast_skill()
+          end
+          ctx.click_attack(4, 150)
+          if not ctx.is_con_full() then
+            ctx.hold_attack(600)
+          end
         end
       end
     end

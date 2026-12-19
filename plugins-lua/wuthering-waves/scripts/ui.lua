@@ -533,6 +533,22 @@ function M.find_pick_up_f(frame)
   return nil
 end
 
+--- 检测副本挑战进行中左上角白色 [P] 放弃键模板（比 OCR 稳定，不受背景花瓣干扰）。
+function M.has_challenge_p(frame)
+  if frame == nil then
+    return false
+  end
+  local ok_feat = pcall(om.asset.feature, "in_challenge_p")
+  if not ok_feat then
+    return false
+  end
+  local ok, matched = pcall(om.vision.find_template, frame, "in_challenge_p", { max_results = 1 })
+  return ok and type(matched) == "table" and #matched > 0
+end
+
+--- 导出给 combat.lua 检查大招演出动画期间右侧队标是否消失。
+M.count_char_badges = count_char_badges
+
 --- 抓单帧并返回 { scene, lines, activity, in_team_badges, badge_scores, in_realm, has_pick_up_f, pick_up_f_box }。
 function M.capture_and_inspect(box_name)
   local frame <close> = om.window.capture()

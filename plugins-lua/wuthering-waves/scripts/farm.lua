@@ -570,31 +570,122 @@ local function try_trigger_challenge_start(cfg)
   return false
 end
 
+--- 查找战后领奖晶体上方的悬浮宝箱图标（1:1 参考 OK-WW find_treasure_icon）。
+local function find_treasure_icon(frame)
+  if frame == nil then
+    return nil
+  end
+  local ok_feat = pcall(om.asset.feature, "treasure_icon")
+  if not ok_feat then
+    return nil
+  end
+  local ok, matched = pcall(om.vision.find_template, frame, "treasure_icon", { max_results = 1 })
+  if ok and type(matched) == "table" and #matched > 0 then
+    return matched[1]
+  end
+  return nil
+end
+
+--- 1:1 参考 OK-WW walk_to_box / walk_to_treasure：朝 treasure_icon 移动直到命中 [F] 交互键。
+local function walk_to_treasure(cfg)
+  local fast = is_fast_mode(cfg)
+  if fast then
+    return false
+  end
+  local deadline = os.clock() + 18.0
+  local has_treasure_feat = pcall(om.asset.feature, "treasure_icon")
+  local sweep_dirs = { "W", "S", "A", "D", "W", "W" }
+  local sweep_idx = 0
+
+  while os.clock() < deadline do
+    om.task.check_cancelled()
+    local frame <close> = om.window.capture()
+    if ui.find_pick_up_f(frame) ~= nil then
+      return true
+    end
+
+    local next_dir = nil
+    local hold_ms = 420
+    if has_treasure_feat then
+      local icon = find_treasure_icon(frame)
+      if icon ~= nil then
+        local cx = box_center_x(icon)
+        local cy = box_center_y(icon)
+        if cx < 0.44 then
+          next_dir = "A"
+          hold_ms = 260
+        elseif cx > 0.56 then
+          next_dir = "D"
+          hold_ms = 260
+        elseif cy > 0.58 then
+          next_dir = "S"
+          hold_ms = 360
+        else
+          next_dir = "W"
+          hold_ms = 480
+        end
+      end
+    end
+
+    if next_dir == nil then
+      sweep_idx = sweep_idx + 1
+      if sweep_idx > #sweep_dirs then
+        break
+      end
+      next_dir = sweep_dirs[sweep_idx]
+      hold_ms = 900
+    end
+
+    om.task.log("info", string.format("寻路靠近领奖晶体：向 %s 移动 %dms", next_dir, hold_ms))
+    om.input.hold_key(next_dir, hold_ms, function()
+      local f <close> = om.window.capture()
+      return ui.find_pick_up_f(f) == nil
+    end)
+    om.task.sleep(200)
+  end
+
+  local final_frame <close> = om.window.capture()
+  return ui.find_pick_up_f(final_frame) ~= nil
+end
+
 --- 领取副本奖励并严格核对回执；无法核实回执时返回 unknown 停止不重放。
 local function claim_domain_reward(opts, cfg)
   local double_claim = opts.double_claim == true
+  local interact_key = cfg.interact_key or "F"
   local snap = ui.capture_and_inspect()
   check_danger(snap.lines)
 
-  -- 若当前还在场地中未打开领奖框，尝试靠近并按 F 领取奖励。
+  -- 若当前还在场地中未打开领奖框，先按 OK-WW walk_to_treasure 寻路靠近领奖晶体并按 F。
   if not ui.has_any_text(snap.lines, { "单倍领取", "双倍领取", "领取奖励", "消耗结晶波片", "领取" }, false)
     and snap.scene ~= "reward_popup"
   then
-    for attempt = 1, 3 do
-      om.task.check_cancelled()
-      if ui.has_any_text(snap.lines, { "领取", "奖励", "吸收" }, false) then
-        om.task.log("info", "检测到领奖交互提示，按 " .. (cfg.interact_key or "F") .. " 打开领奖界面")
-        om.input.key_press(cfg.interact_key or "F")
-        wait_short(cfg, 900)
+    if not is_fast_mode(cfg) then
+      om.task.progress("寻路靠近领奖晶体")
+      local reached = snap.has_pick_up_f or walk_to_treasure(cfg)
+      if reached then
+        om.task.log("info", "已到达领奖晶体旁，按 " .. interact_key .. " 打开领奖弹窗")
+        om.input.key_press(interact_key, 80)
+        wait_short(cfg, 1100)
         snap = ui.capture_and_inspect()
         check_danger(snap.lines)
-        break
       end
-      if attempt < 3 then
-        om.input.hold_key("W", is_fast_mode(cfg) and 180 or 600)
-        wait_short(cfg, 300)
-        snap = ui.capture_and_inspect()
-        check_danger(snap.lines)
+    else
+      for attempt = 1, 3 do
+        om.task.check_cancelled()
+        if snap.has_pick_up_f or ui.has_any_text(snap.lines, { "领取", "奖励", "吸收" }, false) then
+          om.task.log("info", "检测到领奖交互提示，按 " .. interact_key .. " 打开领奖界面")
+          om.input.key_press(interact_key, 80)
+          wait_short(cfg, 900)
+          snap = ui.capture_and_inspect()
+          check_danger(snap.lines)
+          break
+        end
+        if attempt < 3 then
+          om.input.hold_key("W", cfg.sample_interval_ms)
+          wait_short(cfg, 300)
+          snap = ui.capture_and_inspect()
+          check_danger(snap.lines)
+        end
       end
     end
   end
@@ -755,7 +846,10 @@ function M.run_domain_loop(opts, cfg)
     local fight_res = combat.run_fight({
       max_duration_ms = 180000,
       team_preset = opts.teamPreset,
-      keep_fighting_when = function(_frame, lines)
+      keep_fighting_when = function(frame, lines)
+        if frame ~= nil and ui.has_challenge_p(frame) then
+          return true
+        end
         return is_challenge_active(lines)
       end,
       stop_when = function(frame, lines)

@@ -620,64 +620,76 @@ function M.refresh_cd(state, frame, char_index)
     return filtered
   end
 
-  local lines = nil
-  if state.cd_dim_text then
-    lines = ocr_with_preprocess(pre.ISOLATE_DIM_TEXT_TO_BLACK)
-    if #lines == 0 then
-      state.cd_dim_text = false
-      lines = ocr_with_preprocess(pre.ISOLATE_WHITE_TEXT_TO_BLACK)
-    end
-  else
-    lines = ocr_with_preprocess(pre.ISOLATE_WHITE_TEXT_TO_BLACK)
-    if #lines == 0 then
-      local dim_lines = ocr_with_preprocess(pre.ISOLATE_DIM_TEXT_TO_BLACK)
-      if #dim_lines > 0 then
-        state.cd_dim_text = true
-        lines = dim_lines
+  local function parse_cd_lines(lines, cds, crossed, only_fill_missing)
+    local split_res_echo = cd_boundary_x(frame, 0.86)
+    local split_echo_lib = cd_boundary_x(frame, 0.91)
+    for _, line in ipairs(lines) do
+      if type(line) == "table" then
+        local left = tonumber(line.x) or 0
+        local right = left + (tonumber(line.w) or 0)
+        if (left < split_res_echo and right > split_res_echo) or (left < split_echo_lib and right > split_echo_lib) then
+          for _, slot in ipairs(CD_SLOTS) do
+            local sx1 = cd_boundary_x(frame, slot.x1)
+            local sx2 = cd_boundary_x(frame, slot.x2)
+            if left < sx2 and right > sx1 and (not only_fill_missing or cds[slot.name] == 0) then
+              crossed[slot.name] = true
+            end
+          end
+        else
+          local cd = parse_cd_value(line.text)
+          if cd ~= nil then
+            if left < split_res_echo then
+              if not only_fill_missing or cds.resonance == 0 then cds.resonance = cd end
+            elseif left > split_echo_lib then
+              if not only_fill_missing or cds.liberation == 0 then cds.liberation = cd end
+            else
+              if not only_fill_missing or cds.echo == 0 then cds.echo = cd end
+            end
+          end
+        end
       end
     end
   end
 
+  local function fill_crossed(crossed, active_pre)
+    for _, slot in ipairs(CD_SLOTS) do
+      if crossed[slot.name] then
+        local sb = ui.hud_box(slot.box, frame)
+        if sb ~= nil then
+          local ok_s, slines = pcall(om.vision.ocr, frame, { box = sb, preprocess = active_pre })
+          if ok_s and type(slines) == "table" and #slines > 0 then
+            cds[slot.name] = parse_cd_value(slines[1].text)
+          end
+        end
+      end
+    end
+  end
+
+  local primary_pre = state.cd_dim_text and pre.ISOLATE_DIM_TEXT_TO_BLACK or pre.ISOLATE_WHITE_TEXT_TO_BLACK
+  local alt_pre = state.cd_dim_text and pre.ISOLATE_WHITE_TEXT_TO_BLACK or pre.ISOLATE_DIM_TEXT_TO_BLACK
+  local primary_lines = ocr_with_preprocess(primary_pre)
   local cds = { time = now, resonance = 0, echo = 0, liberation = 0 }
   local crossed = {}
-  local split_res_echo = cd_boundary_x(frame, 0.86)
-  local split_echo_lib = cd_boundary_x(frame, 0.91)
-  for _, line in ipairs(lines) do
-    if type(line) == "table" then
-      local left = tonumber(line.x) or 0
-      local right = left + (tonumber(line.w) or 0)
-      if (left < split_res_echo and right > split_res_echo) or (left < split_echo_lib and right > split_echo_lib) then
-        for _, slot in ipairs(CD_SLOTS) do
-          local sx1 = cd_boundary_x(frame, slot.x1)
-          local sx2 = cd_boundary_x(frame, slot.x2)
-          if left < sx2 and right > sx1 then
-            crossed[slot.name] = true
-          end
-        end
-      else
-        local cd = parse_cd_value(line.text)
-        if cd ~= nil then
-          if left < split_res_echo then
-            cds.resonance = cd
-          elseif left > split_echo_lib then
-            cds.liberation = cd
-          else
-            cds.echo = cd
-          end
-        end
-      end
-    end
-  end
+  local active_pre = primary_pre
 
-  local active_pre = state.cd_dim_text and pre.ISOLATE_DIM_TEXT_TO_BLACK or pre.ISOLATE_WHITE_TEXT_TO_BLACK
-  for _, slot in ipairs(CD_SLOTS) do
-    if crossed[slot.name] then
-      local sb = ui.hud_box(slot.box, frame)
-      if sb ~= nil then
-        local ok_s, slines = pcall(om.vision.ocr, frame, { box = sb, preprocess = active_pre })
-        if ok_s and type(slines) == "table" and #slines > 0 then
-          cds[slot.name] = parse_cd_value(slines[1].text)
-        end
+  if #primary_lines == 0 then
+    local alt_lines = ocr_with_preprocess(alt_pre)
+    if #alt_lines > 0 then
+      state.cd_dim_text = not state.cd_dim_text
+      active_pre = alt_pre
+      parse_cd_lines(alt_lines, cds, crossed, false)
+      fill_crossed(crossed, active_pre)
+    end
+  else
+    parse_cd_lines(primary_lines, cds, crossed, false)
+    fill_crossed(crossed, active_pre)
+    -- 某技能 CD 偏亮而另一技能偏暗时（如白底阈值 240 漏读半透明 E 冷却），用另一通道仅补齐仍为 0 的槽位，避免 E=0.0 抖动。
+    if cds.resonance == 0 or cds.echo == 0 or cds.liberation == 0 then
+      local alt_lines = ocr_with_preprocess(alt_pre)
+      if #alt_lines > 0 then
+        local alt_crossed = {}
+        parse_cd_lines(alt_lines, cds, alt_crossed, true)
+        fill_crossed(alt_crossed, alt_pre)
       end
     end
   end

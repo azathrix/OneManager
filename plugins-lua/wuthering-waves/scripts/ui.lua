@@ -1023,26 +1023,66 @@ function M.has_target_enemy_long(frame)
   return ok and type(matched) == "table" and #matched > 0
 end
 
---- 检测右侧已锁敌红/橙骷髅图标（兼容 1600x900 与云游戏变体）。
 local HAS_TARGET_FEATURES = { Labels.has_target, Labels.has_target_169, Labels.has_target_cloud }
+local NO_TARGET_FEATURES = { Labels.no_target, Labels.no_target_169, Labels.no_target_cloud }
+local LOCKED_TARGET_GOLD_HSV = { h = { 12, 42 }, s = { 85, 255 }, v = { 85, 255 } }
+
+local function best_target_match(frame, feature_names, threshold)
+  local best_hit = nil
+  local best_score = 0
+  for _, name in ipairs(feature_names) do
+    if pcall(om.asset.feature, name) then
+      local q = { max_results = 1, threshold = threshold }
+      local abox = M.feature_box(name, frame)
+      if abox ~= nil then q.box = abox end
+      local ok, matched = pcall(om.vision.find_template, frame, name, q)
+      if ok and type(matched) == "table" and #matched > 0 then
+        local hit = matched[1]
+        local score = tonumber(hit.score) or 0
+        if score > best_score then
+          best_score = score
+          best_hit = hit
+        end
+      end
+    end
+  end
+  return best_hit, best_score
+end
+
+--- 检测命中的锁敌骷髅区域是否具备金色准星环像素（实测已锁敌模板占比 12.7%–15.3%，未锁敌白骷髅 0.0%）。
+local function has_gold_lock_ring(frame, hit)
+  if frame == nil or type(hit) ~= "table" then
+    return false
+  end
+  local rect = {
+    x = tonumber(hit.x) or 0,
+    y = tonumber(hit.y) or 0,
+    w = tonumber(hit.w) or 0,
+    h = tonumber(hit.h) or 0,
+  }
+  if rect.w <= 0 or rect.h <= 0 then
+    return false
+  end
+  local ok, ratio = pcall(om.vision.color_percent, frame, rect, LOCKED_TARGET_GOLD_HSV)
+  return ok and type(ratio) == "number" and ratio >= 0.04
+end
+
+--- 检测右侧已锁敌金圈骷髅图标（各变体使用各自检索框，并与未锁敌变体比高分 + 金环 HSV 校验）。
 function M.has_locked_target(frame)
   if frame == nil then
     return false
   end
-  local names = {}
-  for _, name in ipairs(HAS_TARGET_FEATURES) do
-    if pcall(om.asset.feature, name) then
-      names[#names + 1] = name
-    end
-  end
-  if #names == 0 then
+  local has_hit, has_score = best_target_match(frame, HAS_TARGET_FEATURES, 0.78)
+  if has_hit == nil then
     return false
   end
-  local q = { max_results = 1 }
-  local abox = M.feature_box(names[1], frame)
-  if abox ~= nil then q.box = abox end
-  local ok, matched = pcall(om.vision.find_template, frame, names, q)
-  return ok and type(matched) == "table" and #matched > 0
+  -- 白骷髅轮廓与金圈锁敌骷髅几乎一致，单跑 RGB NCC 会把未锁敌白骷髅误打到 0.90–0.96；
+  -- 必须同时满足已锁敌得分高于未锁敌变体且命中框存在金色准星环像素。
+  local _, no_score = best_target_match(frame, NO_TARGET_FEATURES, 0.70)
+  if no_score >= has_score then
+    return false
+  end
+  return has_gold_lock_ring(frame, has_hit)
 end
 
 --- 检测全队阵亡复苏确认按钮模板（零 OCR 毫秒级判定）。
@@ -1117,26 +1157,16 @@ function M.click_skip_dialog_confirm(frame)
   return true
 end
 
---- 检测右侧未锁敌白骷髅图标（兼容 1080p / 1600x900 / 云游戏变体）。
-local NO_TARGET_FEATURES = { Labels.no_target, Labels.no_target_169, Labels.no_target_cloud }
+--- 检测右侧未锁敌白骷髅图标（兼容 1080p / 1600x900 / 云游戏变体，并排除带金色准星环的已锁敌图标）。
 function M.has_no_target(frame)
   if frame == nil then
     return false
   end
-  local names = {}
-  for _, name in ipairs(NO_TARGET_FEATURES) do
-    if pcall(om.asset.feature, name) then
-      names[#names + 1] = name
-    end
-  end
-  if #names == 0 then
+  local no_hit = best_target_match(frame, NO_TARGET_FEATURES, 0.78)
+  if no_hit == nil then
     return false
   end
-  local q = { max_results = 1 }
-  local abox = M.feature_box(names[1], frame)
-  if abox ~= nil then q.box = abox end
-  local ok, matched = pcall(om.vision.find_template, frame, names, q)
-  return ok and type(matched) == "table" and #matched > 0
+  return not has_gold_lock_ring(frame, no_hit)
 end
 
 --- 基于右侧 1/2/3 白色数字标（char_1_text/char_2_text/char_3_text）判定是否在队伍 HUD 中及当前场上角色槽位。

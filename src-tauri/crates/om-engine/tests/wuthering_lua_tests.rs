@@ -340,7 +340,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.32");
+    assert_eq!(pkg.manifest.version, "0.4.33");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 18);
@@ -3809,7 +3809,7 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     let manifest_json: Value =
         serde_json::from_str(&fs::read_to_string(pack_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest_json["version"], "0.4.32");
+    assert_eq!(manifest_json["version"], "0.4.33");
     let fields = manifest_json["settingsSchema"]["fields"]
         .as_array()
         .expect("settingsSchema.fields 应为数组");
@@ -4699,6 +4699,136 @@ fn wuthering_combat_no_combat_signal_grace_period() {
     req.scripts_dir = Some(pack_dir.join("scripts"));
     let res = om_engine::lua::run_inline_script(script, req).unwrap();
     assert!(res.success, "no_combat_signal 宽限期回归测试失败：{}", res.message);
+}
+
+#[test]
+fn wuthering_target_lock_distinguishes_gold_ring_and_merges_partial_cd() {
+    let pack_dir = wuthering_pack_dir();
+    let script = r#"
+      local ui = require("ui")
+      local combat = require("combat")
+      local pre = require("preprocess")
+
+      -- 1. 实机 1080p 未锁敌白骷髅帧：不能误判为 has_locked_target，且必须识别为 has_no_target
+      local f_no <close> = om.window.capture()
+      assert(ui.has_locked_target(f_no) == false, "未锁敌白骷髅不能误判为 has_locked_target")
+      assert(ui.has_no_target(f_no) == true, "未锁敌白骷髅必须识别为 has_no_target")
+
+      -- 2. refresh_cd 混合亮度合并：白字通道只读出 Q=17.2 时，需用暗字通道补齐 E=16.5，避免 E=0.0 抖动
+      local orig_ocr = om.vision.ocr
+      om.vision.ocr = function(_frame, opts)
+        if opts and opts.preprocess == pre.ISOLATE_WHITE_TEXT_TO_BLACK then
+          return { { text = "17.2", x = 0.875, y = 0.88, w = 0.025, h = 0.02 } }
+        end
+        if opts and opts.preprocess == pre.ISOLATE_DIM_TEXT_TO_BLACK then
+          return {
+            { text = "16.5", x = 0.830, y = 0.88, w = 0.025, h = 0.02 },
+            { text = "17.0", x = 0.875, y = 0.88, w = 0.025, h = 0.02 },
+          }
+        end
+        return {}
+      end
+      local st = combat.new_state({}, { stateful = true, now_fn = function() return 10.0 end })
+      local cds = combat.refresh_cd(st, f_no, 1)
+      om.vision.ocr = orig_ocr
+      assert(math.abs(cds.resonance - 16.5) < 0.01, "暗字通道应补齐漏读的 E CD，实际：" .. tostring(cds.resonance))
+      assert(math.abs(cds.echo - 17.2) < 0.01, "白字通道已读出的 Q CD 不应被覆盖，实际：" .. tostring(cds.echo))
+      assert(cds.liberation == 0, "未在冷却的 R 应保持 0，实际：" .. tostring(cds.liberation))
+
+      return { success = true, message = "ok" }
+    "#;
+    let combat_bytes = fs::read(fixture_png_path("ww_combat_4mobs_1080p.png")).unwrap();
+    let combat_frame = om_engine::vision::decode_png_to_frame(&combat_bytes).unwrap();
+    let mut req = make_request(
+        "lua-flow-v2",
+        json!({}),
+        fast_settings(),
+        Arc::new(VirtualInput::new()),
+        Arc::new(StaticOcr { lines: vec![] }),
+        Arc::new(RecordingSink::default()),
+        false,
+    );
+    let cf_frames = VirtualFrames::default();
+    cf_frames.push(combat_frame);
+    req.target = Some(WindowTarget::virtual_client(1920, 1080));
+    req.capture = Box::new(VirtualCapture::with_frames(1920, 1080, cf_frames));
+    req.assets_dir = Some(pack_dir.join("assets"));
+    req.scripts_dir = Some(pack_dir.join("scripts"));
+    let res = om_engine::lua::run_inline_script(script, req).unwrap();
+    assert!(res.success, "目标锁敌/CD合并回归测试失败：{}", res.message);
+
+    // 3. 用真实 has_target.png (61x58 @ 4K) 按 2x2 均值缩放到 1080p 合成带金环的锁敌帧，确认 ui.has_locked_target == true 且 ui.has_no_target == false
+    let mut locked = Frame::solid(1920, 1080, [25, 25, 30], 1);
+    let tpl_img = image_bytes_to_rgba(&pack_dir.join("assets/templates/okww/has_target.png"));
+    let x0 = (0.746875f32 * 1920.0).round() as usize;
+    let y0 = (0.8875f32 * 1080.0).round() as usize;
+    let dst_w = tpl_img.0 / 2;
+    let dst_h = tpl_img.1 / 2;
+    for dy in 0..dst_h {
+        for dx in 0..dst_w {
+            let mut sum = [0u32; 3];
+            let mut cnt = 0u32;
+            for oy in 0..2 {
+                for ox in 0..2 {
+                    let sx = (dx * 2 + ox).min(tpl_img.0 - 1);
+                    let sy = (dy * 2 + oy).min(tpl_img.1 - 1);
+                    let si = (sy * tpl_img.0 + sx) * 4;
+                    sum[0] += tpl_img.2[si + 2] as u32;
+                    sum[1] += tpl_img.2[si + 1] as u32;
+                    sum[2] += tpl_img.2[si] as u32;
+                    cnt += 1;
+                }
+            }
+            let tx = x0 + dx;
+            let ty = y0 + dy;
+            if tx < 1920 && ty < 1080 {
+                let di = (ty * 1920 + tx) * 4;
+                locked.bgra[di] = (sum[0] / cnt) as u8;
+                locked.bgra[di + 1] = (sum[1] / cnt) as u8;
+                locked.bgra[di + 2] = (sum[2] / cnt) as u8;
+                locked.bgra[di + 3] = 255;
+            }
+        }
+    }
+    let script_locked = r#"
+      local ui = require("ui")
+      local f <close> = om.window.capture()
+      local h1 = om.vision.find_template(f, "has_target", { max_results = 1, threshold = 0.5 })
+      local n1 = om.vision.find_template(f, "no_target", { max_results = 1, threshold = 0.5 })
+      local hs = (h1 and h1[1] and h1[1].score) or -1
+      local ns = (n1 and n1[1] and n1[1].score) or -1
+      local ratio = (h1 and h1[1]) and om.vision.color_percent(f, h1[1], { h = { 12, 42 }, s = { 85, 255 }, v = { 85, 255 } }) or -1
+      assert(ui.has_locked_target(f) == true, string.format("金环锁敌骷髅必须识别为 has_locked_target (has=%.3f no=%.3f gold=%.3f)", hs, ns, ratio))
+      assert(ui.has_no_target(f) == false, "金环锁敌骷髅不能误判为 has_no_target")
+      return { success = true, message = "ok" }
+    "#;
+    let mut req2 = make_request(
+        "lua-flow-v2",
+        json!({}),
+        fast_settings(),
+        Arc::new(VirtualInput::new()),
+        Arc::new(StaticOcr { lines: vec![] }),
+        Arc::new(RecordingSink::default()),
+        false,
+    );
+    let lk_frames = VirtualFrames::default();
+    lk_frames.push(locked);
+    req2.target = Some(WindowTarget::virtual_client(1920, 1080));
+    req2.capture = Box::new(VirtualCapture::with_frames(1920, 1080, lk_frames));
+    req2.assets_dir = Some(pack_dir.join("assets"));
+    req2.scripts_dir = Some(pack_dir.join("scripts"));
+    let res2 = om_engine::lua::run_inline_script(script_locked, req2).unwrap();
+    assert!(res2.success, "金环锁敌回归测试失败：{}", res2.message);
+}
+
+fn image_bytes_to_rgba(path: &std::path::Path) -> (usize, usize, Vec<u8>) {
+    let bytes = fs::read(path).unwrap();
+    let frame = om_engine::vision::decode_png_to_frame(&bytes).unwrap();
+    let mut rgba = frame.bgra.clone();
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    (frame.width as usize, frame.height as usize, rgba)
 }
 
 #[test]

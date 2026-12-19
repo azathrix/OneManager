@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.32",
+  "version": "0.4.33",
   "minEngineVersion": "0.4.5",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
   "description": "鸣潮单账号 Lua 自动化插件。",
-  "releaseNotes": "0.4.32 战斗误判与识别依赖完善：为 no_combat_signal 增加 3.5s 宽限期，避免切人/受击/大招起手单帧无队标误判脱战；修正 has_target_169 / no_target_169 / has_target_cloud 检索框范围；新增可选 onnxruntime (1.20.1) 与 PP-OCRv4 中文 ocr-pack 依赖（可在插件依赖面板下载启用 ONNX OCR 与声骸识别，未下载时自动回退系统 OCR）。",
+  "releaseNotes": "0.4.33 修复打完不停止与 CD 抖动：ui.has_locked_target / has_no_target 改为各变体独立检索框、比对锁敌与未锁敌得分并校验金色准星环 HSV 占比（避免白色未锁敌骷髅被 has_target 误打到 0.90–0.96 导致不脱战）；refresh_cd 在单通道漏读部分技能 CD 时用另一通道补齐仍为 0 的槽位，避免 E=0.0 抖动。",
   "capabilities": {
     "capture": [
       "wgc",

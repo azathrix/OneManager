@@ -348,18 +348,30 @@ function M.run_resident(step_id, params)
         end
       end
 
-      -- 5. 自动战斗单拍（整场战斗复用持久化 session，脱战或离开队伍 HUD 后自动 end_session 重置）
+      -- 5. 自动战斗紧循环（1:1 对齐 OK-WW AutoCombatTask.py:82-98：一旦进战即持续执行直到脱战，不再每拍退回 350~500ms 外层轮询）
       if not acted and auto_combat and detect_in_combat(combat, snap) then
         om.task.watch("resident_state", "combat", "常驻状态")
-        if execute_combat_beat(combat, combat_session_ref, {
-          is_open_world = not snap.in_realm,
-          use_liberation = snap.in_realm or use_liberation_ow,
-          auto_lock = auto_lock_ow,
-        }) then
-          counts.combat_beats = counts.combat_beats + 1
-          total_actions = total_actions + 1
-          acted = true
+        while not om.task.is_cancelled() do
+          local beat_ok = execute_combat_beat(combat, combat_session_ref, {
+            is_open_world = not snap.in_realm,
+            use_liberation = snap.in_realm or use_liberation_ow,
+            auto_lock = auto_lock_ow,
+          })
+          if beat_ok then
+            counts.combat_beats = counts.combat_beats + 1
+            total_actions = total_actions + 1
+            acted = true
+          end
+          if not beat_ok or combat_session_ref.session == nil then
+            break
+          end
+          om.task.watch("resident_actions", total_actions, "累计触发次数")
+          om.task.sleep(30)
+          if not detect_in_combat(combat, ui.capture_and_inspect()) then
+            break
+          end
         end
+        close_combat_session()
       elseif combat_session_ref.session ~= nil then
         close_combat_session()
       end

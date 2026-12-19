@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.25",
+  "version": "0.4.26",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",

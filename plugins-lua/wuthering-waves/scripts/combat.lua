@@ -394,7 +394,9 @@ function M.load_chars(state, frame, fallback_team)
     return available_tpls
   end
 
-  local slot_limit = in_team and detected_count or 3
+  -- 避免进场首帧某个队标尚未渲染完就将 3 人队误截断为 2 人队（如丢掉 3 号位莉莉）：
+  -- 始终扫描全部 3 个槽位，由头像模板匹配结果决定实际人数。
+  local slot_limit = 3
   for slot = 1, slot_limit do
     local meta = nil
     local char_id = team_fallback[slot] or DEFAULT_TEAM[slot]
@@ -1017,28 +1019,29 @@ function M.build_context(cfg, stop_fn, state)
     return not is_done()
   end
 
-  local function hold_attack(ms)
+  local function hold_attack(ms, cond_fn)
     if is_done() then
       return abort_if_needed()
     end
     M.invalidate_frame(st)
     local duration = math.max(80, math.floor(tonumber(ms) or 700))
     local upper = tostring(keys.basic or "LMB"):upper()
+    local function keep_holding()
+      M.invalidate_frame(st)
+      if is_done() then
+        return false
+      end
+      if type(cond_fn) == "function" then
+        return cond_fn() ~= false
+      end
+      return true
+    end
     if upper == "LMB" or upper == "MOUSE_LEFT" then
-      om.input.hold_mouse(0.5, 0.5, duration, { button = "left" }, function()
-        M.invalidate_frame(st)
-        return not is_done()
-      end)
+      om.input.hold_mouse(0.5, 0.5, duration, { button = "left" }, keep_holding)
     elseif upper == "RMB" or upper == "MOUSE_RIGHT" then
-      om.input.hold_mouse(0.5, 0.5, duration, { button = "right" }, function()
-        M.invalidate_frame(st)
-        return not is_done()
-      end)
+      om.input.hold_mouse(0.5, 0.5, duration, { button = "right" }, keep_holding)
     else
-      om.input.hold_key(keys.basic, duration, function()
-        M.invalidate_frame(st)
-        return not is_done()
-      end)
+      om.input.hold_key(keys.basic, duration, keep_holding)
     end
     M.invalidate_frame(st)
     if is_done() then
@@ -1206,7 +1209,7 @@ function M.build_context(cfg, stop_fn, state)
     local post_sleep = tonumber(opts.post_sleep) or 0
     local req_timeout = tonumber(opts.time_out) or 0
     local the_timeout = req_timeout > 0 and req_timeout or 15.0
-    local still_ready_timeout = 2.0
+    local still_ready_timeout = 0.25
 
     if req_timeout == 0 and not has_anim then
       if check_cd and has_cd(char_obj, "resonance") then

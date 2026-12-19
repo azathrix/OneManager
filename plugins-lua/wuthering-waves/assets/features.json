@@ -2013,12 +2013,12 @@
     "treasure_icon": {
       "template": "templates/okww/treasure_icon.png",
       "box": {
-        "x": 0.04,
-        "y": 0.08,
-        "w": 0.92,
-        "h": 0.8
+        "x": 0.03,
+        "y": 0.1,
+        "w": 0.94,
+        "h": 0.71
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
       "description": "OK-WW 战斗与状态模板：treasure_icon"

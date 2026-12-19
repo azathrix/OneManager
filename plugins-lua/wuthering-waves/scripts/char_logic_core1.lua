@@ -53,7 +53,7 @@ local function heavy_click_mouse_forte(self, ctx)
 end
 
 -- ==================== 1. 心 Hsin.py (252 行) ====================
--- 模板：hsin_lib1 / hsin_lib2 / hsin_h1 / hsin_h2（未收录时回退到通用 liberation_available + is_mouse_forte_full/is_forte_full）。
+-- 1:1 严格对齐 Hsin.py：模板 hsin_lib1 / hsin_lib2 / hsin_h1 / hsin_h2 已全部收录，移除多余回退与盲按。
 
 local function hsin_enhanced_e_ready(self, ctx)
   return ctx.is_e_forte_full(self) == true
@@ -64,13 +64,6 @@ local function hsin_heavy_available(self, ctx)
     return 2
   end
   if ctx.find_one("hsin_h1", { threshold = 0.7 }) ~= nil then
-    return 1
-  end
-  -- 专属模板未收录时的安全回退：根据回路提示与当前阶段判定 H1 / H2
-  if ctx.is_mouse_forte_full(self) or ctx.is_forte_full(self) then
-    if self.finisher_start ~= nil and self.finisher_e_sent then
-      return 2
-    end
     return 1
   end
   return 0
@@ -105,13 +98,6 @@ end
 local function hsin_lib(self, ctx, after_heavy)
   local is_lib2 = (after_heavy == true) or (ctx.find_one("hsin_lib2", { threshold = 0.7 }) ~= nil)
   local has_feature = is_lib2 or (ctx.find_one("hsin_lib1", { threshold = 0.7 }) ~= nil)
-  -- 专属模板未收录时的安全回退：大招图标就绪即按阶段判定 R1 / R2
-  if not has_feature and ctx.liberation_available(self) then
-    has_feature = true
-    if self.finisher_start ~= nil and (self.h2_completed or self.finisher_e_sent) then
-      is_lib2 = true
-    end
-  end
   local available = has_feature and ctx.liberation_available(self)
   if not has_feature or not available then
     return false
@@ -132,27 +118,30 @@ local function hsin_heavy_wait_highlight_down(self, ctx, time_out, protect_anima
   if protect_animation then
     self.h2_guard_until = ctx.now() + 4.0
   end
-  -- 用安全长按原语替代裸 mouse_down/mouse_up，避免取消或异常卡键
-  if ctx.is_forte_full(self) then
-    ctx.heavy_click_forte(self)
-  end
-  if not ctx.is_done() and hsin_heavy_available(self, ctx) ~= 0 then
-    ctx.heavy_attack(self, time_out or 1.2)
-  end
+  local hold_ms = math.max(120, math.floor((tonumber(time_out) or 1.2) * 1000))
   local confirmed = true
   if ctx.is_real_mode then
     local gone_since = nil
-    confirmed = ctx.wait_until(function()
+    local cleared = false
+    -- 1:1 对应 Hsin.py:211-225：安全长按左键，检测到 hsin_h1/h2 消失满 0.25s 立刻松开，不再盲按满 1.2s+0.45s
+    ctx.hold_attack(hold_ms, function()
       if hsin_heavy_available(self, ctx) == 0 then
         local now = ctx.now()
         if gone_since == nil then
           gone_since = now
         end
-        return (now - gone_since) >= 0.25
+        if (now - gone_since) >= 0.25 then
+          cleared = true
+          return false
+        end
+      else
+        gone_since = nil
       end
-      gone_since = nil
-      return false
-    end, 0.45, { interval = 0.06 })
+      return true
+    end)
+    confirmed = cleared
+  else
+    ctx.hold_attack(hold_ms)
   end
   if not confirmed then
     self.h2_guard_until = 0.0
@@ -284,7 +273,7 @@ M.hsin = {
 }
 
 -- ==================== 2. 锁明 Suoming.py (71 行) ====================
--- 模板：suoming_forte_e（未收录时回退到 ctx.is_e_forte_full）。
+-- 1:1 对齐 Suoming.py：suoming_forte_e 模板已收录，移除多余回退。
 
 local SUOMING_FORTE_TIMEOUT = 15.0
 local SUOMING_RESONANCE_HOLD_TIMEOUT = 6.0
@@ -296,10 +285,7 @@ local function suoming_is_dps(self, ctx)
 end
 
 local function suoming_forte_available(self, ctx)
-  if ctx.find_one("suoming_forte_e") ~= nil then
-    return true
-  end
-  return ctx.is_e_forte_full(self) == true
+  return ctx.find_one("suoming_forte_e") ~= nil
 end
 
 local function suoming_hold_forte_resonance(self, ctx)
@@ -357,7 +343,7 @@ M.suoming = {
         ctx.click_echo(self, { time_out = 0 })
       end
       if dps then
-        ctx.click_resonance(self, { send_click = false, time_out = 1.0 })
+        ctx.click_resonance(self, { send_click = true, time_out = 0 })
       end
       suoming_perform_forte(self, ctx)
     else
@@ -368,7 +354,7 @@ M.suoming = {
 }
 
 -- ==================== 3. 莉莉 Lily.py (249 行) ====================
--- 模板：lily_heavy / lily_slumberland / lily_liberation（未收录时回退到通用 is_mouse_forte_full + liberation_available + slumberland 计时锁）。
+-- 1:1 对齐 Lily.py：lily_heavy / lily_slumberland / lily_liberation 模板已全部收录。
 
 local LILY_FORTE_TIMEOUT = 10.0
 local LILY_HEAVY_START_TIMEOUT = 2.0
@@ -406,9 +392,8 @@ local function lily_liberation_available(self, ctx)
   if lily_in_slumberland(ctx) then
     return false
   end
-  -- 若 lily_liberation 模板已收录则优先校验，未收录时直接以通用 liberation_available 为准
-  local _ = ctx.find_one("lily_liberation", { threshold = 0.8 })
-  return ctx.liberation_available(self) == true
+  return (ctx.find_one("lily_liberation", { threshold = 0.8 }) ~= nil)
+    and (ctx.liberation_available(self) == true)
 end
 
 local function lily_on_field(self, ctx)
@@ -429,7 +414,7 @@ local function lily_build_forte(self, ctx)
     if ctx.is_mouse_forte_full(self) or ctx.is_forte_full(self) then
       return true
     end
-    local clicked_e = ctx.click_resonance(self, { send_click = false, time_out = 0.8 })
+    local clicked_e = ctx.click_resonance(self, { send_click = true, time_out = 0 })
     if not clicked_e then
       ctx.click(0.1)
     end
@@ -448,7 +433,7 @@ local function lily_fill_concerto(self, ctx, target)
     if ctx.get_current_con(self) >= goal then
       return true
     end
-    local clicked_e = ctx.click_resonance(self, { send_click = false, time_out = 0.8 })
+    local clicked_e = ctx.click_resonance(self, { send_click = true, time_out = 0 })
     if not clicked_e then
       ctx.click(0.1)
     end
@@ -608,7 +593,7 @@ M.lily = {
 }
 
 -- ==================== 4. 椿 Camellya.py (360 行) ====================
--- 模板：camellya_budding（未收录时仅以 budding 计时窗口 5.1s 控制）。
+-- 1:1 对齐 Camellya.py：camellya_budding 模板已收录。
 
 local CAMELLYA_RED_COLOR = { r = { 234, 245 }, g = { 71, 82 }, b = { 168, 179 } }
 local CAMELLYA_FORTE_COLOR = { r = { 193, 255 }, g = { 46, 93 }, b = { 127, 163 } }

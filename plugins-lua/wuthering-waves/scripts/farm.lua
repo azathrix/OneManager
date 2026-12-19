@@ -515,14 +515,8 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
         om.input.click(0.915, 0.310)
       end
       wait_short(cfg, 850)
-      if not is_fast_mode(cfg) and first_btn ~= nil then
-        local chk = ui.capture_and_inspect()
-        if chk.scene == "guide_menu" and ui.has_any_text(chk.lines, { "素材获取", "无音清剿", "凝素领域", "模拟领域", "讨伐强敌", "战歌重奏" }, false) then
-          om.task.log("info", "首次点击首项未离开索拉指南，补点一次")
-          hover_click_box(first_btn, cfg)
-          wait_short(cfg, 850)
-        end
-      end
+      -- 1:1 参考 OK-WW：点击一次「直接挑战 / 前往」后直接进入等待编队/传送状态，
+      -- 不再在过场帧上盲目补点首项坐标（曾导致已切到编队界面时误点 3 号位把角色换下场）。
       return M.handle_travel_and_enter(cfg)
     end
 
@@ -558,17 +552,7 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
 
       click_entry(proceed_btn, row_y)
       wait_short(cfg, 850)
-      if not is_fast_mode(cfg) then
-        local chk = ui.capture_and_inspect()
-        if chk.scene == "guide_menu" and ui.has_any_text(chk.lines, { "素材获取", "无音清剿", "凝素领域", "模拟领域", "讨伐强敌", "战歌重奏" }, false) then
-          local retry_row = find_matching_row(chk.lines) or matched_row
-          local retry_y = box_center_y(retry_row)
-          local retry_btn = find_row_proceed_button(chk.lines, retry_y) or proceed_btn
-          om.task.log("info", "首次点击未离开索拉指南，补点一次目标入口")
-          click_entry(retry_btn, retry_y)
-          wait_short(cfg, 850)
-        end
-      end
+      -- 1:1 参考 OK-WW：点击一次目标入口后直接进入等待编队/传送状态，不再在过场帧上盲目补点（防误点编队 3 号位）。
       return M.handle_travel_and_enter(cfg)
     end
 
@@ -1122,17 +1106,9 @@ function M.run_domain_loop(opts, cfg)
               return true, "domain_settled"
             end
           end
-          -- 1:1 对齐 OK-WW：禁止用裸 [F] 图标结束战斗（易被掉落声骸或特效误触发导致 8s 提前退本）。
-          -- 仅在未处于挑战进行中且刷出领奖宝箱图标 treasure_icon 时提前收战；其余交由 combat.lua 的脱战/no_target 超时自然结束。
-          if frame ~= nil and (os.clock() - fight_started_at) >= 6.0
-            and not ui.has_challenge_p(frame)
-            and not has_left_start_quest(lines)
-            and not is_challenge_active(lines)
-          then
-            if find_treasure_icon(frame) ~= nil then
-              return true, "treasure_spawned"
-            end
-          end
+          -- 1:1 对齐 OK-WW TacetTask.py:125 / DomainTask.py:94：
+          -- 战斗中禁止用 pick_up_f 或 treasure_icon 提前收战（特效/粒子易误命中导致打一半退出），
+          -- 仅在结算界面（domain_settled）或 combat.lua 自身脱战（no_target）后结束战斗，再去 walk_to_treasure。
           if type(lines) ~= "table" then
             return M.is_domain_settled(ui.capture_and_inspect())
           end
@@ -1966,24 +1942,7 @@ function M.run_cultivation(step_id, params)
       om.task.log("info", string.format("点击培养目标入口「%s」(%.3f, %.3f)", item.title, box_center_x(target_btn), box_center_y(target_btn)))
       hover_click_box(target_btn, cfg)
       wait_short(cfg, 900)
-      -- 若仍停留在索拉指南（例如弹性回弹或首次点击仅选中行），重新采集按钮实时坐标后补点一次。
-      if not is_fast_mode(cfg) then
-        local chk = ui.capture_and_inspect()
-        if chk.scene == "guide_menu" and ui.has_any_text(chk.lines, { "培养目标", "培養目標", "素材获取" }, false) then
-          local retry_btn = target_btn
-          local fresh_chk = parse_cultivation_entries(chk.lines)
-          for _, f in ipairs(fresh_chk) do
-            f.kind = classify_cultivation_entry(f)
-            if entry_allowed_by_filters(f, filters) and (want_key == "" or normalize_entry_key(f.title) == want_key or f.kind == item.kind) then
-              retry_btn = f.button
-              break
-            end
-          end
-          om.task.log("info", string.format("首次点击未跳转，按最新坐标 (%.3f, %.3f) 补点「直接挑战」", box_center_x(retry_btn), box_center_y(retry_btn)))
-          hover_click_box(retry_btn, cfg)
-          wait_short(cfg, 800)
-        end
-      end
+      -- 1:1 参考 OK-WW：点击一次培养目标入口后直接进入等待编队/传送状态，不再在过场帧上盲目补点（防误点编队 3 号位）。
       M.handle_travel_and_enter(cfg)
 
       -- 1:1 对齐 OK-WW CultivationTask：仅凝素领域（武器与技能素材，skill）需要 [F] 开启挑战；讨伐强敌(ascension)、战歌重奏(weekly_boss)、无音区(echo_set)与残象聚落均进场直接刷怪开打。

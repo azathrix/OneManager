@@ -276,8 +276,7 @@ local function augusta_lib_available(self, ctx)
   if ctx.find_one("Augusta_lib2", { threshold = 0.5 }) ~= nil then
     return false
   end
-  -- Augusta_lib1/lib2 模板未收录时回退通用解放可用判定
-  return ctx.liberation_available(self)
+  return false
 end
 
 local function augusta_check_prowess(ctx)
@@ -750,10 +749,6 @@ M.denia = {
         -- 已施放共鸣技能
       elseif ctx.liberation_available(self) then
         local is_lib2 = ctx.find_one("denia_end_lib") ~= nil
-        -- denia_end_lib 未收录时按 lib_1_casted 状态机回退识别二段解放
-        if not is_lib2 and self.lib_1_casted then
-          is_lib2 = true
-        end
         if ctx.click_liberation(self, { wait_if_cd_ready = 0 }) then
           if is_lib2 then
             self.lib_2 = ctx.now()

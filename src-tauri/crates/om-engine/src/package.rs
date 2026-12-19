@@ -162,6 +162,8 @@ pub struct ClientSpec {
     pub require_signature: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aspect_ratio: Option<AspectRatioSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid_mask_rect: Option<NormRect>,
     #[serde(default)]
     pub discover: DiscoverSpec,
     #[serde(default)]
@@ -215,6 +217,8 @@ pub struct TaskSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<String>,
@@ -252,6 +256,8 @@ pub struct PresetSpec {
     pub options: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -487,6 +493,9 @@ impl PackManifest {
             if ratio.width == 0 || ratio.height == 0 {
                 return Err(EngineError::validation("client.aspectRatio 的宽高必须大于 0"));
             }
+        }
+        if let Some(mask) = &self.client.uid_mask_rect {
+            NormRect::new(mask.x, mask.y, mask.w, mask.h)?;
         }
         if let Some(pat) = &self.client.title_pattern {
             Regex::new(pat).map_err(|e| {
@@ -1171,6 +1180,16 @@ pub struct FeatureSpec {
     pub ref_width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preprocess: Option<crate::vision::ImagePreprocess>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h_variance: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v_variance: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h_center: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v_center: Option<bool>,
     #[serde(default)]
     pub description: String,
 }
@@ -1243,6 +1262,23 @@ impl FeatureCatalog {
                 _ => {
                     return Err(EngineError::validation(format!(
                         "特征 '{name}' 的 refWidth 与 refHeight 必须同时设置且大于 0"
+                    )));
+                }
+            }
+            if let Some(ref pre) = spec.preprocess {
+                pre.validate()?;
+            }
+            if let Some(hv) = spec.h_variance {
+                if !hv.is_finite() || !(0.0..=1.0).contains(&hv) {
+                    return Err(EngineError::validation(format!(
+                        "特征 '{name}' 的 hVariance 必须在 [0.0, 1.0] 范围内"
+                    )));
+                }
+            }
+            if let Some(vv) = spec.v_variance {
+                if !vv.is_finite() || !(0.0..=1.0).contains(&vv) {
+                    return Err(EngineError::validation(format!(
+                        "特征 '{name}' 的 vVariance 必须在 [0.0, 1.0] 范围内"
                     )));
                 }
             }

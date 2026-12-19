@@ -94,6 +94,8 @@ where
     let writer = Arc::new(Mutex::new(writer));
     let active: Arc<Mutex<HashMap<u64, ExecutionControl>>> = Arc::new(Mutex::new(HashMap::new()));
     let preview_enabled = Arc::new(AtomicBool::new(false));
+    let sessions: Arc<Mutex<HashMap<String, Arc<Mutex<HashMap<String, serde_json::Value>>>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
     let mut exit_code = 0;
 
@@ -167,6 +169,13 @@ where
                 let writer_clone = Arc::clone(&writer);
                 let active_clone = Arc::clone(&active);
                 let preview_clone = Arc::clone(&preview_enabled);
+                let session_store = context.run_id.as_deref().map(|rid| {
+                    let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                    Arc::clone(
+                        map.entry(rid.to_string())
+                            .or_insert_with(|| Arc::new(Mutex::new(HashMap::new()))),
+                    )
+                });
 
                 workers.push(thread::spawn(move || {
                     let sink: Arc<dyn EventSink> = Arc::new(IoSink {
@@ -179,6 +188,7 @@ where
                         action,
                         control,
                         preview_clone,
+                        session_store,
                         sink,
                         options,
                     )
@@ -227,6 +237,7 @@ fn handle_request(
     action: Action,
     control: ExecutionControl,
     preview_enabled: Arc<AtomicBool>,
+    session_store: Option<Arc<Mutex<HashMap<String, serde_json::Value>>>>,
     sink: Arc<dyn EventSink>,
     options: RunnerOptions,
 ) -> EngineResult<Reply> {
@@ -420,6 +431,8 @@ fn handle_request(
                 preview_enabled,
                 sink,
                 declared_retryable,
+                is_test_mode: false,
+                session_store,
             };
             let result = run_package_task(&pkg, req)?;
             Ok(Reply::Task(result))

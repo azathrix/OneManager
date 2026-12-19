@@ -872,7 +872,7 @@ fn rpc_input(params: Value) -> Result<Value, String> {
                 .get("ms")
                 .and_then(Value::as_u64)
                 .unwrap_or(if action == "click" { 30 } else { 500 });
-            let guard = HeldInputGuard::press(input.as_ref(), &target, Held::Mouse(button, pt))
+            let guard = HeldInputGuard::press(input.as_ref(), &target, Held::mouse(button, pt))
                 .map_err(|e| e.to_string())?;
             thread::sleep(Duration::from_millis(ms.min(10_000)));
             guard.release().map_err(|e| e.to_string())?;
@@ -1092,6 +1092,8 @@ fn build_debug_lua_req(
         preview_enabled: Arc::new(AtomicBool::new(false)),
         sink,
         declared_retryable: false,
+        is_test_mode: false,
+        session_store: None,
     };
     Ok((pkg, req))
 }

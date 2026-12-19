@@ -15,10 +15,10 @@ use windows::Win32::{
         Input::KeyboardAndMouse::{
             MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
             KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
-            MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-            MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+            KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+            MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
             MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
-            MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+            MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, MOUSE_EVENT_FLAGS,
         },
         WindowsAndMessaging::{
             GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
@@ -130,22 +130,26 @@ impl InputBackend for ForegroundSendInput {
         } else {
             target.check()?;
         }
-        let flag = match (button, down) {
-            (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
-            (MouseButton::Left, false) => MOUSEEVENTF_LEFTUP,
-            (MouseButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
-            (MouseButton::Right, false) => MOUSEEVENTF_RIGHTUP,
-            (MouseButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
-            (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP,
+        let (flag, data) = match (button, down) {
+            (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+            (MouseButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
+            (MouseButton::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+            (MouseButton::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
+            (MouseButton::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+            (MouseButton::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+            (MouseButton::XButton1, true) => (MOUSEEVENTF_XDOWN, 1),
+            (MouseButton::XButton1, false) => (MOUSEEVENTF_XUP, 1),
+            (MouseButton::XButton2, true) => (MOUSEEVENTF_XDOWN, 2),
+            (MouseButton::XButton2, false) => (MOUSEEVENTF_XUP, 2),
         };
         if down {
             let (x, y) = absolute(target, point)?;
             send(&[
                 mouse(x, y, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
-                mouse(0, 0, 0, flag),
+                mouse(0, 0, data, flag),
             ])
         } else {
-            send(&[mouse(0, 0, 0, flag)])
+            send(&[mouse(0, 0, data, flag)])
         }
     }
 
@@ -191,5 +195,40 @@ impl InputBackend for ForegroundSendInput {
                 },
             },
         }])
+    }
+
+    fn input_text(&self, target: &WindowTarget, text: &str) -> EngineResult<()> {
+        require_foreground(target)?;
+        if text.is_empty() {
+            return Ok(());
+        }
+        let mut inputs = Vec::with_capacity(text.encode_utf16().count() * 2);
+        for unit in text.encode_utf16() {
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: Default::default(),
+                        wScan: unit,
+                        dwFlags: KEYEVENTF_UNICODE,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: Default::default(),
+                        wScan: unit,
+                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+        }
+        send(&inputs)
     }
 }

@@ -5,6 +5,7 @@ mod draw;
 mod ocr_onnx;
 mod ocr_win;
 mod onnx;
+mod preprocess;
 mod template;
 
 pub use draw::{
@@ -22,8 +23,12 @@ pub use onnx::{
     box_iou, decode_yolo_output, letterbox_bgra_to_nchw, letterbox_box_to_frame_rect,
     nms_by_class, resolve_ort_dll, softmax_topk, LetterboxTransform, OrtModelRuntime, RawYoloBox,
 };
+pub use preprocess::{
+    apply_preprocess_bgra, apply_preprocess_rgba, rgb_in_hsv_range, rgb_in_range, ImagePreprocess,
+};
 pub use template::{
-    MatchHit, PureRustTemplateMatcher, TemplateImage, DEFAULT_REF_HEIGHT, DEFAULT_REF_WIDTH,
+    MatchHit, PureRustTemplateMatcher, TemplateImage, TemplateMatchOptions, DEFAULT_REF_HEIGHT,
+    DEFAULT_REF_WIDTH,
 };
 
 use crate::{
@@ -58,6 +63,76 @@ pub struct OcrOptions {
     pub digits_only: bool,
     #[serde(default)]
     pub color_mask: Option<ColorRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preprocess: Option<ImagePreprocess>,
+}
+
+/// 通用颜色过滤规格（RGB 或 OpenCV 口径 HSV）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ColorSpec {
+    Rgb(ColorRange),
+    Hsv {
+        h: (u8, u8),
+        s: (u8, u8),
+        v: (u8, u8),
+    },
+}
+
+impl ColorSpec {
+    #[inline]
+    pub fn matches(&self, r: u8, g: u8, b: u8) -> bool {
+        match *self {
+            Self::Rgb(range) => rgb_in_range(r, g, b, range),
+            Self::Hsv { h, s, v } => rgb_in_hsv_range(r, g, b, h, s, v),
+        }
+    }
+}
+
+/// 连通色块矩形检测选项。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FindRectOptions {
+    pub min_width: u32,
+    pub min_height: u32,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
+    pub min_fill_ratio: f32,
+    pub dilate_x: u32,
+    pub dilate_y: u32,
+    pub max_results: usize,
+}
+
+impl Default for FindRectOptions {
+    fn default() -> Self {
+        Self {
+            min_width: 1,
+            min_height: 1,
+            max_width: None,
+            max_height: None,
+            min_fill_ratio: 0.0,
+            dilate_x: 0,
+            dilate_y: 0,
+            max_results: 32,
+        }
+    }
+}
+
+/// 检测到的连通色块外接矩形（归一化坐标）。
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorRect {
+    pub rect: NormRect,
+    pub area: u64,
+    pub fill_ratio: f32,
+}
+
+/// 区域灰度统计指标。
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrayStats {
+    pub mean: f64,
+    pub std_dev: f64,
+    pub min: u8,
+    pub max: u8,
 }
 
 /// 目标检测框。
@@ -79,6 +154,8 @@ pub struct DetectOptions {
     pub max_results: usize,
     #[serde(default)]
     pub labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_id: Option<u32>,
 }
 
 impl Default for DetectOptions {
@@ -88,6 +165,7 @@ impl Default for DetectOptions {
             iou_threshold: 0.45,
             max_results: 100,
             labels: Vec::new(),
+            class_id: None,
         }
     }
 }
@@ -171,6 +249,317 @@ pub fn pixel_rgb(frame: &Frame, point: NormPoint) -> EngineResult<[u8; 3]> {
 pub fn color_percent(frame: &Frame, rect: NormRect, range: ColorRange) -> f64 {
     let pixel_rect = rect.to_pixel(frame.width, frame.height);
     frame.color_ratio(pixel_rect, range)
+}
+
+/// 计算归一化区域（可选中心圆环面积掩码）内命中 RGB 或 HSV 颜色规格的像素占比（0.0–1.0）。
+pub fn color_percent_spec(
+    frame: &Frame,
+    rect: NormRect,
+    spec: ColorSpec,
+    ring: Option<(f32, f32)>,
+) -> EngineResult<f64> {
+    let pr = rect.to_pixel(frame.width, frame.height);
+    if pr.w == 0 || pr.h == 0 {
+        return Ok(0.0);
+    }
+    if let Some((inner_ratio, outer_ratio)) = ring {
+        if !inner_ratio.is_finite()
+            || !outer_ratio.is_finite()
+            || inner_ratio < 0.0
+            || outer_ratio <= inner_ratio
+        {
+            return Err(EngineError::validation(
+                "color_percent 圆环参数 inner_ratio / outer_ratio 无效",
+            ));
+        }
+    }
+    let cx = (pr.w as f32 - 1.0) * 0.5;
+    let cy = (pr.h as f32 - 1.0) * 0.5;
+    let r_base = pr.w.min(pr.h) as f32;
+    let right = (pr.x + pr.w).min(frame.width);
+    let bottom = (pr.y + pr.h).min(frame.height);
+    let mut total = 0u64;
+    let mut hit = 0u64;
+    for y in pr.y..bottom {
+        let dy = (y - pr.y) as f32 - cy;
+        for x in pr.x..right {
+            if let Some((inner_ratio, outer_ratio)) = ring {
+                let dx = (x - pr.x) as f32 - cx;
+                let dist = dy.hypot(dx);
+                if dist < r_base * inner_ratio || dist > r_base * outer_ratio {
+                    continue;
+                }
+            }
+            if let Some([r, g, b]) = frame.rgb_at(x, y) {
+                total += 1;
+                if spec.matches(r, g, b) {
+                    hit += 1;
+                }
+            }
+        }
+    }
+    if total == 0 {
+        Ok(0.0)
+    } else {
+        Ok(hit as f64 / total as f64)
+    }
+}
+
+/// 沿指定轴计算颜色掩码的一维密度投影（`horizontal_x = true` 时按列求平均，长度等于区域宽度）。
+pub fn color_projection(
+    frame: &Frame,
+    rect: NormRect,
+    spec: ColorSpec,
+    along_x: bool,
+) -> Vec<f64> {
+    let pr = rect.to_pixel(frame.width, frame.height);
+    if pr.w == 0 || pr.h == 0 {
+        return Vec::new();
+    }
+    let right = (pr.x + pr.w).min(frame.width);
+    let bottom = (pr.y + pr.h).min(frame.height);
+    let w = (right - pr.x) as usize;
+    let h = (bottom - pr.y) as usize;
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    if along_x {
+        let mut sums = vec![0u64; w];
+        for y in pr.y..bottom {
+            for (ix, x) in (pr.x..right).enumerate() {
+                if let Some([r, g, b]) = frame.rgb_at(x, y) {
+                    if spec.matches(r, g, b) {
+                        sums[ix] += 1;
+                    }
+                }
+            }
+        }
+        sums.into_iter().map(|s| s as f64 / h as f64).collect()
+    } else {
+        let mut out = Vec::with_capacity(h);
+        for y in pr.y..bottom {
+            let mut sum = 0u64;
+            for x in pr.x..right {
+                if let Some([r, g, b]) = frame.rgb_at(x, y) {
+                    if spec.matches(r, g, b) {
+                        sum += 1;
+                    }
+                }
+            }
+            out.push(sum as f64 / w as f64);
+        }
+        out
+    }
+}
+
+/// 在归一化区域内检测命中颜色规格的连通矩形外接框（按面积降序排列）。
+pub fn find_color_rectangles(
+    frame: &Frame,
+    rect: NormRect,
+    spec: ColorSpec,
+    opts: &FindRectOptions,
+) -> EngineResult<Vec<ColorRect>> {
+    if opts.max_results == 0 || frame.width == 0 || frame.height == 0 {
+        return Ok(Vec::new());
+    }
+    let pr = rect.to_pixel(frame.width, frame.height);
+    let right = (pr.x + pr.w).min(frame.width);
+    let bottom = (pr.y + pr.h).min(frame.height);
+    let w = (right - pr.x) as usize;
+    let h = (bottom - pr.y) as usize;
+    if w == 0 || h == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut mask = vec![false; w * h];
+    for (iy, y) in (pr.y..bottom).enumerate() {
+        for (ix, x) in (pr.x..right).enumerate() {
+            if let Some([r, g, b]) = frame.rgb_at(x, y) {
+                if spec.matches(r, g, b) {
+                    mask[iy * w + ix] = true;
+                }
+            }
+        }
+    }
+
+    if opts.dilate_x > 0 || opts.dilate_y > 0 {
+        let dx = opts.dilate_x as usize;
+        let dy = opts.dilate_y as usize;
+        let mut h_dilated = vec![false; w * h];
+        for y in 0..h {
+            let row = y * w;
+            for x in 0..w {
+                if mask[row + x] {
+                    let x0 = x.saturating_sub(dx);
+                    let x1 = (x + dx).min(w - 1);
+                    for nx in x0..=x1 {
+                        h_dilated[row + nx] = true;
+                    }
+                }
+            }
+        }
+        let mut v_dilated = vec![false; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                if h_dilated[y * w + x] {
+                    let y0 = y.saturating_sub(dy);
+                    let y1 = (y + dy).min(h - 1);
+                    for ny in y0..=y1 {
+                        v_dilated[ny * w + x] = true;
+                    }
+                }
+            }
+        }
+        mask = v_dilated;
+    }
+
+    // 使用非递归栈式 4-连通区域标记，避免大图栈溢出。
+    let mut visited = vec![false; w * h];
+    let mut stack = Vec::new();
+    let mut results = Vec::new();
+
+    for sy in 0..h {
+        for sx in 0..w {
+            let start = sy * w + sx;
+            if !mask[start] || visited[start] {
+                continue;
+            }
+            visited[start] = true;
+            stack.push((sx, sy));
+            let mut min_x = sx;
+            let mut max_x = sx;
+            let mut min_y = sy;
+            let mut max_y = sy;
+            let mut count = 0u64;
+
+            while let Some((cx, cy)) = stack.pop() {
+                count += 1;
+                min_x = min_x.min(cx);
+                max_x = max_x.max(cx);
+                min_y = min_y.min(cy);
+                max_y = max_y.max(cy);
+
+                if cx > 0 {
+                    let ni = cy * w + (cx - 1);
+                    if mask[ni] && !visited[ni] {
+                        visited[ni] = true;
+                        stack.push((cx - 1, cy));
+                    }
+                }
+                if cx + 1 < w {
+                    let ni = cy * w + (cx + 1);
+                    if mask[ni] && !visited[ni] {
+                        visited[ni] = true;
+                        stack.push((cx + 1, cy));
+                    }
+                }
+                if cy > 0 {
+                    let ni = (cy - 1) * w + cx;
+                    if mask[ni] && !visited[ni] {
+                        visited[ni] = true;
+                        stack.push((cx, cy - 1));
+                    }
+                }
+                if cy + 1 < h {
+                    let ni = (cy + 1) * w + cx;
+                    if mask[ni] && !visited[ni] {
+                        visited[ni] = true;
+                        stack.push((cx, cy + 1));
+                    }
+                }
+            }
+
+            let bw = (max_x - min_x + 1) as u32;
+            let bh = (max_y - min_y + 1) as u32;
+            if bw < opts.min_width || bh < opts.min_height {
+                continue;
+            }
+            if opts.max_width.is_some_and(|mw| bw > mw)
+                || opts.max_height.is_some_and(|mh| bh > mh)
+            {
+                continue;
+            }
+            let box_area = bw as u64 * bh as u64;
+            let fill_ratio = count as f32 / box_area.max(1) as f32;
+            if fill_ratio < opts.min_fill_ratio {
+                continue;
+            }
+            let nr = NormRect::from_ref(
+                (pr.x + min_x as u32) as f64,
+                (pr.y + min_y as u32) as f64,
+                bw as f64,
+                bh as f64,
+                frame.width as f64,
+                frame.height as f64,
+            )?;
+            results.push(ColorRect {
+                rect: nr,
+                area: count,
+                fill_ratio,
+            });
+        }
+    }
+
+    results.sort_by(|a, b| b.area.cmp(&a.area));
+    results.truncate(opts.max_results);
+    Ok(results)
+}
+
+/// 计算归一化区域（省略时为整帧）的 BT.601 灰度均值、标准差、最小与最大值。
+pub fn gray_stats(frame: &Frame, rect: Option<NormRect>) -> GrayStats {
+    let pr = match rect {
+        Some(r) => r.to_pixel(frame.width, frame.height),
+        None => crate::geometry::PixelRect {
+            x: 0,
+            y: 0,
+            w: frame.width,
+            h: frame.height,
+        },
+    };
+    let right = (pr.x + pr.w).min(frame.width);
+    let bottom = (pr.y + pr.h).min(frame.height);
+    let mut count = 0u64;
+    let mut sum = 0.0f64;
+    let mut sum_sq = 0.0f64;
+    let mut min_v = 255u8;
+    let mut max_v = 0u8;
+    for y in pr.y..bottom {
+        for x in pr.x..right {
+            if let Some([r, g, b]) = frame.rgb_at(x, y) {
+                let gray = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                let gf = gray as f64;
+                count += 1;
+                sum += gf;
+                sum_sq += gf * gf;
+                min_v = min_v.min(gray);
+                max_v = max_v.max(gray);
+            }
+        }
+    }
+    if count == 0 {
+        return GrayStats {
+            mean: 0.0,
+            std_dev: 0.0,
+            min: 0,
+            max: 0,
+        };
+    }
+    let mean = sum / count as f64;
+    let var = (sum_sq / count as f64 - mean * mean).max(0.0);
+    GrayStats {
+        mean,
+        std_dev: var.sqrt(),
+        min: min_v,
+        max: max_v,
+    }
+}
+
+/// 判断区域（或整帧）是否为纯黑画面（默认最大亮度 <= 10）。
+pub fn is_pure_black(frame: &Frame, rect: Option<NormRect>, max_threshold: u8) -> bool {
+    let stats = gray_stats(frame, rect);
+    stats.max <= max_threshold
 }
 
 /// 环形色域覆盖率测量参数（HSV 采用与 OpenCV 一致的范围：H 0..179，S/V 0..255）。

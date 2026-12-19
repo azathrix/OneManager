@@ -2465,7 +2465,7 @@ dependencies = [
 
 [[package]]
 name = "om-engine"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "base64 0.23.1",
  "image",

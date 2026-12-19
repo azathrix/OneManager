@@ -68,7 +68,16 @@ pub(crate) fn ensure_ort_env(dll_path: &Path) -> EngineResult<Environment> {
     }
     let cell = ORT_ENV_STATE.get_or_init(|| Mutex::new(None));
     let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, env)) = guard.as_ref() {
+    let requested = fs_canonical_or_raw(dll_path);
+    if let Some((existing, env)) = guard.as_ref() {
+        let bound = fs_canonical_or_raw(existing);
+        if bound != requested {
+            return Err(EngineError::failed(format!(
+                "ONNX Runtime 已绑定到动态库 '{}'，无法切换到 '{}'",
+                existing.display(),
+                dll_path.display()
+            )));
+        }
         return Ok(env.clone());
     }
     let env = ort::init_from(dll_path)
@@ -81,8 +90,12 @@ pub(crate) fn ensure_ort_env(dll_path: &Path) -> EngineResult<Environment> {
         .with_name("om-engine")
         .build()
         .map_err(|e| EngineError::failed(format!("初始化 ONNX Runtime 环境失败：{e}")))?;
-    *guard = Some((dll_path.to_path_buf(), env.clone()));
+    *guard = Some((requested, env.clone()));
     Ok(env)
+}
+
+fn fs_canonical_or_raw(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// 基于 `ort` 的通用 ONNX 模型推理运行时，按 `model_id` 缓存已加载的 `Session`。
@@ -254,6 +267,9 @@ impl OrtModelRuntime {
 
         let mut detections = Vec::with_capacity(raw_boxes.len());
         for b in raw_boxes {
+            if opts.class_id.is_some_and(|cid| b.class_id != cid) {
+                continue;
+            }
             if let Some(rect) = letterbox_box_to_frame_rect(
                 b.x1,
                 b.y1,

@@ -405,6 +405,7 @@ fn preview_ocr_sync(
         lang: None,
         digits_only: digits_only.unwrap_or(false),
         color_mask: None,
+        preprocess: None,
     };
     let runtime_paths = crate::repository::data_dir()
         .map(|dir| crate::runtimes::scan_cached_runtime_paths(&dir))
@@ -527,6 +528,11 @@ pub fn dev_export_feature(
                     threshold: thr,
                     ref_width: None,
                     ref_height: None,
+                    preprocess: None,
+                    h_variance: None,
+                    v_variance: None,
+                    h_center: None,
+                    v_center: None,
                     description: description.unwrap_or_default(),
                 },
             );

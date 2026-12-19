@@ -21,9 +21,9 @@ use windows::Win32::{
         Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC},
         WindowsAndMessaging::{
             GetCursorPos, GetForegroundWindow, IsWindow, PostMessageW, SetCursorPos, WA_ACTIVE,
-            WM_ACTIVATE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-            WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
-            WM_SYSKEYDOWN, WM_SYSKEYUP,
+            WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+            WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+            WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
         },
     },
 };
@@ -49,7 +49,9 @@ pub struct WindowMessageInput {
     /// 记录最近一次投递过 WM_ACTIVATE(WA_ACTIVE) 的 `(目标 hwnd, 当时前台 hwnd)`，
     /// 仅在目标或前台切换时按需补发（1:1 参考 OK-WW PostMessageInteraction.try_activate），避免高频重复发送重置游戏输入状态。
     activated_pair: Mutex<(isize, isize)>,
-    /// 后台防抢鼠标守卫（通用逻辑，参考 OK-WW MouseResetTask）：
+    /// 是否启用后台防抢光标守卫（默认关闭，由插件按需通过 `om.window.set_cursor_guard(true)` 开启）。
+    cursor_guard_enabled: AtomicBool,
+    /// 后台防抢鼠标守卫：
     /// 部分 3D 引擎窗口在后台收到激活/点击消息后会自行调用 SetCursorPos 将光标拉到窗口中心，
     /// 若目标窗口不在前台且光标被突然拉向目标中心，立即恢复到用户原位置。
     cursor_guard: Mutex<Option<(isize, CursorSnapGuard)>>,
@@ -61,6 +63,9 @@ impl WindowMessageInput {
     }
 
     fn ensure_cursor_guard(&self, hwnd: HWND, (w, h): (u32, u32)) {
+        if !self.cursor_guard_enabled.load(Ordering::Acquire) {
+            return;
+        }
         // 仅针对正常客户端尺寸启用，跳过小型测试窗口。
         if w < 640 || h < 360 {
             return;
@@ -217,18 +222,30 @@ impl InputBackend for WindowMessageInput {
         down: bool,
     ) -> EngineResult<()> {
         let hwnd = hwnd_of(target)?;
-        let (down_msg, up_msg, mask) = match button {
-            MouseButton::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, 0x0001),
-            MouseButton::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, 0x0002),
-            MouseButton::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, 0x0010),
+        let (down_msg, up_msg, down_wparam, up_wparam) = match button {
+            MouseButton::Left => (WM_LBUTTONDOWN, WM_LBUTTONUP, 0x0001usize, 0usize),
+            MouseButton::Right => (WM_RBUTTONDOWN, WM_RBUTTONUP, 0x0002usize, 0usize),
+            MouseButton::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, 0x0010usize, 0usize),
+            MouseButton::XButton1 => (
+                WM_XBUTTONDOWN,
+                WM_XBUTTONUP,
+                (0x0001usize << 16) | 0x0020usize,
+                0x0001usize << 16,
+            ),
+            MouseButton::XButton2 => (
+                WM_XBUTTONDOWN,
+                WM_XBUTTONUP,
+                (0x0002usize << 16) | 0x0040usize,
+                0x0002usize << 16,
+            ),
         };
         let lparam = client_lparam(point, target.client_size()?);
         if down {
             self.ensure_activated(target, hwnd)?;
             post(hwnd, WM_MOUSEMOVE, WPARAM(0), lparam)?;
-            post(hwnd, down_msg, WPARAM(mask), lparam)
+            post(hwnd, down_msg, WPARAM(down_wparam), lparam)
         } else {
-            post(hwnd, up_msg, WPARAM(0), lparam)
+            post(hwnd, up_msg, WPARAM(up_wparam), lparam)
         }
     }
 
@@ -265,6 +282,30 @@ impl InputBackend for WindowMessageInput {
             (false, true) => WM_SYSKEYUP,
         };
         post(hwnd, message, WPARAM(vk.into()), key_lparam(scan, is_extended(vk), down))
+    }
+
+    fn input_text(&self, target: &WindowTarget, text: &str) -> EngineResult<()> {
+        let hwnd = hwnd_of(target)?;
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.ensure_activated(target, hwnd)?;
+        for unit in text.encode_utf16() {
+            post(hwnd, WM_CHAR, WPARAM(unit as usize), LPARAM(1))?;
+        }
+        Ok(())
+    }
+
+    fn set_cursor_guard(&self, enabled: bool) {
+        self.cursor_guard_enabled.store(enabled, Ordering::Release);
+        if !enabled {
+            let mut guard = self.cursor_guard.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = None;
+        }
+    }
+
+    fn cursor_guard_enabled(&self) -> bool {
+        self.cursor_guard_enabled.load(Ordering::Acquire)
     }
 }
 

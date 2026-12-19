@@ -1,6 +1,7 @@
 //! PP-OCRv4 ONNX 识别后端（DBNet 检测 + CRNN/SVTR 识别 + CTC 贪心解码）与自动回退组合识别器。
 
 use super::{
+    apply_preprocess_bgra,
     ocr_win::{
         apply_color_mask_bgra, crop_frame_bgra, filter_digits_only, WindowsOcrRecognizer,
     },
@@ -144,6 +145,10 @@ impl OcrRecognizer for OnnxPaddleOcrRecognizer {
         if let Some(mask) = opts.color_mask {
             bgra = apply_color_mask_bgra(&bgra, roi_px.w, roi_px.h, mask);
         }
+        if let Some(ref pre) = opts.preprocess {
+            pre.validate()?;
+            bgra = apply_preprocess_bgra(&bgra, roi_px.w, roi_px.h, pre);
+        }
 
         let (det_nchw, det_w, det_h) =
             dbnet_preprocess_bgra(&bgra, roi_px.w, roi_px.h, DB_MAX_SIDE_LEN);
@@ -251,48 +256,44 @@ impl OcrRecognizer for OnnxPaddleOcrRecognizer {
 }
 
 /// 统一 OCR 识别器：若 `runtime_paths` 中同时具备有效的 `onnxruntime` 与 `ocr-pack`
-/// 目录（含 `det.onnx`/`rec.onnx`/`keys.txt`），优先使用 PP-OCRv4 ONNX，否则自动回退到 Windows OCR。
+/// 目录（含 `det.onnx`/`rec.onnx`/`keys.txt`），优先使用 PP-OCRv4 ONNX；若加载失败则自动回退到 Windows OCR。
 pub struct CompositeOcrRecognizer {
-    backend: CompositeOcrBackend,
-}
-
-enum CompositeOcrBackend {
-    Onnx(OnnxPaddleOcrRecognizer),
-    Windows(WindowsOcrRecognizer),
+    onnx: Option<OnnxPaddleOcrRecognizer>,
+    windows: WindowsOcrRecognizer,
+    degraded: std::sync::atomic::AtomicBool,
 }
 
 impl CompositeOcrRecognizer {
     pub fn from_runtime_paths(runtime_paths: &HashMap<String, String>) -> Self {
-        if let (Ok(dll_path), Some(model_dir)) = (
+        let onnx = match (
             resolve_ort_dll(runtime_paths),
             resolve_ocr_pack_dir(runtime_paths),
         ) {
-            let onnx = OnnxPaddleOcrRecognizer::new(dll_path, model_dir);
-            if onnx.check_dependencies().is_ok() {
-                return Self {
-                    backend: CompositeOcrBackend::Onnx(onnx),
-                };
+            (Ok(dll_path), Some(model_dir)) => {
+                let candidate = OnnxPaddleOcrRecognizer::new(dll_path, model_dir);
+                candidate.check_dependencies().ok().map(|_| candidate)
             }
-        }
+            _ => None,
+        };
         Self {
-            backend: CompositeOcrBackend::Windows(WindowsOcrRecognizer::new()),
+            onnx,
+            windows: WindowsOcrRecognizer::new(),
+            degraded: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     pub fn backend_name(&self) -> &'static str {
-        match &self.backend {
-            CompositeOcrBackend::Onnx(_) => "onnx-ppocr",
-            CompositeOcrBackend::Windows(_) => "windows-ocr",
+        if self.onnx.is_some() && !self.degraded.load(std::sync::atomic::Ordering::Acquire) {
+            "onnx-ppocr"
+        } else {
+            "windows-ocr"
         }
     }
 }
 
 impl OcrRecognizer for CompositeOcrRecognizer {
     fn recognize(&self, frame: &Frame, region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
-        match &self.backend {
-            CompositeOcrBackend::Onnx(r) => r.recognize(frame, region),
-            CompositeOcrBackend::Windows(r) => r.recognize(frame, region),
-        }
+        self.recognize_with_options(frame, region, &OcrOptions::default())
     }
 
     fn recognize_with_options(
@@ -301,10 +302,26 @@ impl OcrRecognizer for CompositeOcrRecognizer {
         region: Option<NormRect>,
         opts: &OcrOptions,
     ) -> EngineResult<Vec<OcrLine>> {
-        match &self.backend {
-            CompositeOcrBackend::Onnx(r) => r.recognize_with_options(frame, region, opts),
-            CompositeOcrBackend::Windows(r) => r.recognize_with_options(frame, region, opts),
+        if let Some(ref onnx) = self.onnx {
+            if !self.degraded.load(std::sync::atomic::Ordering::Acquire) {
+                match onnx.recognize_with_options(frame, region, opts) {
+                    Ok(lines) => return Ok(lines),
+                    Err(err)
+                        if err.kind != crate::error::ErrorKind::Validation
+                            && onnx
+                                .loaded
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .is_none() =>
+                    {
+                        self.degraded
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
         }
+        self.windows.recognize_with_options(frame, region, opts)
     }
 }
 

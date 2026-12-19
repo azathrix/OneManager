@@ -21,8 +21,8 @@ use crate::{
     storage::PluginStorage,
     target::WindowTarget,
     vision::{
-        self, DetectOptions, ModelRuntime, OcrOptions, OcrRecognizer, PureRustTemplateMatcher,
-        TemplateImage,
+        self, ColorSpec, DetectOptions, FindRectOptions, ImagePreprocess, ModelRuntime, OcrOptions,
+        OcrRecognizer, PureRustTemplateMatcher, TemplateImage, TemplateMatchOptions,
     },
 };
 use mlua::{
@@ -31,7 +31,7 @@ use mlua::{
 };
 use serde_json::Value as JsonValue;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::PathBuf,
     sync::{
@@ -60,6 +60,31 @@ impl EventSink for NoopSink {
     fn event(&self, _event: LiveEvent) {}
 }
 
+/// 当前仍处于按下状态的键鼠集合，供任务结束、取消或异常析构时统一抬起。
+#[derive(Default)]
+pub(crate) struct HeldSet {
+    pub keys: HashSet<u16>,
+    pub mouse: Vec<(MouseButton, NormPoint)>,
+}
+
+impl HeldSet {
+    fn set_mouse_down(&mut self, button: MouseButton, pt: NormPoint) {
+        if let Some((_, existing)) = self.mouse.iter_mut().find(|(b, _)| *b == button) {
+            *existing = pt;
+        } else {
+            self.mouse.push((button, pt));
+        }
+    }
+
+    fn take_mouse(&mut self, button: MouseButton) -> Option<NormPoint> {
+        if let Some(pos) = self.mouse.iter().position(|(b, _)| *b == button) {
+            Some(self.mouse.remove(pos).1)
+        } else {
+            None
+        }
+    }
+}
+
 /// Lua 运行时共享状态，由 `om.*` 各子模块共同持有。
 pub(crate) struct RuntimeState {
     pub task_id: String,
@@ -86,6 +111,17 @@ pub(crate) struct RuntimeState {
     pub matcher: PureRustTemplateMatcher,
     pub ocr: Arc<dyn OcrRecognizer>,
     pub model_runtime: Arc<dyn ModelRuntime>,
+    pub started_at: Instant,
+    pub is_test_mode: bool,
+    pub session_store: Arc<Mutex<HashMap<String, JsonValue>>>,
+    pub held_set: Mutex<HeldSet>,
+    pub active_overlays: Mutex<Vec<OverlayBox>>,
+}
+
+impl Drop for RuntimeState {
+    fn drop(&mut self) {
+        self.release_all_held();
+    }
 }
 
 impl RuntimeState {
@@ -218,6 +254,35 @@ impl RuntimeState {
         });
     }
 
+    pub fn release_all_held(&self) {
+        let (keys, mouse) = {
+            let mut held = self.held_set.lock().unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<u16> = held.keys.drain().collect();
+            let mouse: Vec<(MouseButton, NormPoint)> = held.mouse.drain(..).collect();
+            (keys, mouse)
+        };
+        if keys.is_empty() && mouse.is_empty() {
+            return;
+        }
+        let target_opt = self
+            .target
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(target) = target_opt else {
+            return;
+        };
+        if target.check().is_err() {
+            return;
+        }
+        for vk in keys {
+            let _ = self.input.key_event(&target, vk, false);
+        }
+        for (button, pt) in mouse {
+            let _ = self.input.mouse_button(&target, pt, button, false);
+        }
+    }
+
     pub fn maybe_emit_preview(&self, frame: &Frame) {
         if !self.preview_enabled.load(Ordering::Acquire) {
             return;
@@ -230,6 +295,11 @@ impl RuntimeState {
         *last = Some(now);
         drop(last);
 
+        let overlays = self
+            .active_overlays
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         if let Ok((width, height, jpeg_base64)) =
             vision::encode_preview_jpeg(frame, PREVIEW_MAX_WIDTH, PREVIEW_JPEG_QUALITY)
         {
@@ -238,27 +308,43 @@ impl RuntimeState {
                 width,
                 height,
                 jpeg_base64,
-                overlays: Vec::new(),
+                overlays,
             });
         }
     }
 }
 
-/// 暴露给 Lua 的画面帧 UserData，支持 `frame:close()` 与 Lua 5.4 `<close>`。
+/// 暴露给 Lua 的画面帧 UserData，支持 `frame:close()`、`frame:clone()`、`frame:age_ms()`、`frame:is_closed()` 与 Lua 5.4 `<close>`。
 pub struct LuaFrame {
     inner: Mutex<Option<Frame>>,
+    captured_at: Instant,
 }
 
 impl LuaFrame {
     fn new(frame: Frame) -> Self {
         Self {
             inner: Mutex::new(Some(frame)),
+            captured_at: Instant::now(),
+        }
+    }
+
+    fn new_with_time(frame: Frame, captured_at: Instant) -> Self {
+        Self {
+            inner: Mutex::new(Some(frame)),
+            captured_at,
         }
     }
 
     fn close(&self) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         *guard = None;
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
     }
 
     fn with_frame<R>(&self, f: impl FnOnce(&Frame) -> EngineResult<R>) -> EngineResult<R> {
@@ -291,6 +377,14 @@ impl UserData for LuaFrame {
             this.close();
             Ok(())
         });
+        methods.add_method("is_closed", |_, this, ()| Ok(this.is_closed()));
+        methods.add_method("age_ms", |_, this, ()| {
+            Ok(this.captured_at.elapsed().as_secs_f64() * 1000.0)
+        });
+        methods.add_method("clone", |_, this, ()| {
+            let cloned = this.with_frame(|f| Ok(f.clone())).map_err(to_lua_err)?;
+            Ok(LuaFrame::new_with_time(cloned, this.captured_at))
+        });
         methods.add_meta_method(MetaMethod::Close, |_, this, _: Value| {
             this.close();
             Ok(())
@@ -311,8 +405,25 @@ pub(crate) fn install_om_api(lua: &Lua, state: Arc<RuntimeState>) -> EngineResul
     )
     .map_err(|e| EngineError::failed(format!("注册 om.error_kind 失败：{e}")))?;
 
+    // notify(level, title, message)
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &om,
+            "notify",
+            move |_, (level, title, message): (String, String, String)| {
+                st.control.check_cancelled().map_err(to_lua_err)?;
+                st.emit_log(&level, &format!("notify:{title}"), message);
+                Ok(())
+            },
+        )?;
+    }
+
     om.set("task", build_task_table(lua, Arc::clone(&state))?)
         .map_err(|e| EngineError::failed(format!("注册 om.task 失败：{e}")))?;
+    om.set("session", build_session_table(lua, Arc::clone(&state))?)
+        .map_err(|e| EngineError::failed(format!("注册 om.session 失败：{e}")))?;
     om.set("window", build_window_table(lua, Arc::clone(&state))?)
         .map_err(|e| EngineError::failed(format!("注册 om.window 失败：{e}")))?;
     om.set("input", build_input_table(lua, Arc::clone(&state))?)
@@ -659,6 +770,108 @@ fn build_task_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table> 
         )?;
     }
 
+    // monotonic_ms() -> f64
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "monotonic_ms", move |_, ()| {
+            Ok(st.started_at.elapsed().as_secs_f64() * 1000.0)
+        })?;
+    }
+
+    // is_test_mode() -> bool
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "is_test_mode", move |_, ()| Ok(st.is_test_mode))?;
+    }
+
+    // pause(msg?)
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "pause", move |_, msg: Option<String>| {
+            st.control.check_cancelled().map_err(to_lua_err)?;
+            let changed = st.control.set_paused(true);
+            if let Some(text) = msg {
+                st.emit_log("info", &st.task_id, text);
+            }
+            if changed {
+                st.sink.event(LiveEvent::Paused { paused: true });
+            }
+            Ok(())
+        })?;
+    }
+
+    Ok(tbl)
+}
+
+fn build_session_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table> {
+    let tbl = lua
+        .create_table()
+        .map_err(|e| EngineError::failed(format!("创建 om.session 失败：{e}")))?;
+
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "get", move |lua, key: String| {
+            st.control.check().map_err(to_lua_err)?;
+            let guard = st.session_store.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.get(&key) {
+                Some(v) => lua.to_value(v),
+                None => Ok(Value::Nil),
+            }
+        })?;
+    }
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "set", move |lua, (key, val): (String, Value)| {
+            st.control.check().map_err(to_lua_err)?;
+            let json: JsonValue = lua
+                .from_value(val)
+                .map_err(|e| to_lua_err(EngineError::validation(format!("session 值无法序列化：{e}"))))?;
+            let mut guard = st.session_store.lock().unwrap_or_else(|e| e.into_inner());
+            if json.is_null() {
+                guard.remove(&key);
+            } else {
+                guard.insert(key, json);
+            }
+            Ok(())
+        })?;
+    }
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "delete", move |_, key: String| {
+            st.control.check().map_err(to_lua_err)?;
+            st.session_store
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            Ok(())
+        })?;
+    }
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "keys", move |_, prefix: Option<String>| {
+            st.control.check().map_err(to_lua_err)?;
+            let guard = st.session_store.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out: Vec<String> = guard
+                .keys()
+                .filter(|k| prefix.as_deref().is_none_or(|p| k.starts_with(p)))
+                .cloned()
+                .collect();
+            out.sort();
+            Ok(out)
+        })?;
+    }
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "clear", move |_, ()| {
+            st.control.check().map_err(to_lua_err)?;
+            st.session_store
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            Ok(())
+        })?;
+    }
+
     Ok(tbl)
 }
 
@@ -741,6 +954,50 @@ fn build_window_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         })?;
     }
 
+    // title() -> string
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "title", move |_, ()| {
+            st.control.check().map_err(to_lua_err)?;
+            let target = st.require_target().map_err(to_lua_err)?;
+            Ok(target.title().to_string())
+        })?;
+    }
+
+    // is_virtual() -> bool
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "is_virtual", move |_, ()| {
+            st.control.check().map_err(to_lua_err)?;
+            let target = st.require_target().map_err(to_lua_err)?;
+            Ok(target.is_virtual())
+        })?;
+    }
+
+    // set_cursor_guard(enabled)
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "set_cursor_guard", move |_, enabled: bool| {
+            st.control.check_cancelled().map_err(to_lua_err)?;
+            st.input.set_cursor_guard(enabled);
+            Ok(())
+        })?;
+    }
+
+    // set_overlays(overlays_tbl?)
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "set_overlays", move |_, overlays_tbl: Option<Table>| {
+            st.control.check_cancelled().map_err(to_lua_err)?;
+            let overlays = match overlays_tbl.as_ref() {
+                Some(t) => parse_overlays(t).map_err(to_lua_err)?,
+                None => Vec::new(),
+            };
+            *st.active_overlays.lock().unwrap_or_else(|e| e.into_inner()) = overlays;
+            Ok(())
+        })?;
+    }
+
     Ok(tbl)
 }
 
@@ -811,7 +1068,7 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
                 let guard = HeldInputGuard::press(
                     st.input.as_ref(),
                     &target,
-                    Held::Mouse(button, pt),
+                    Held::mouse(button, pt),
                 )
                 .map_err(to_lua_err)?;
                 if hold_ms > 0 {
@@ -854,7 +1111,7 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
                 let guard = HeldInputGuard::press(
                     st.input.as_ref(),
                     &target,
-                    Held::Mouse(button, pt),
+                    Held::mouse(button, pt),
                 )
                 .map_err(to_lua_err)?;
                 if hold_ms > 0 {
@@ -978,11 +1235,190 @@ fn build_input_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
             let guard = HeldInputGuard::press(
                 st.input.as_ref(),
                 &target,
-                Held::Mouse(button, pt),
+                Held::mouse(button, pt),
             )
             .map_err(to_lua_err)?;
             hold_loop(&st.control, Duration::from_millis(ms.round() as u64), inspect)?;
             guard.release().map_err(to_lua_err)
+        })?;
+    }
+
+    // key_down(key)
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "key_down", move |_, key: String| {
+            st.control.check().map_err(to_lua_err)?;
+            let vk = st
+                .keymap
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .resolve(&key)
+                .map_err(to_lua_err)?;
+            let target = st.require_target().map_err(to_lua_err)?;
+            st.input.preflight(&target).map_err(to_lua_err)?;
+            st.input.key_event(&target, vk, true).map_err(to_lua_err)?;
+            st.held_set
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys
+                .insert(vk);
+            Ok(())
+        })?;
+    }
+
+    // key_up(key)
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "key_up", move |_, key: String| {
+            st.control.check_cancelled().map_err(to_lua_err)?;
+            let vk = st
+                .keymap
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .resolve(&key)
+                .map_err(to_lua_err)?;
+            let target = st.require_target().map_err(to_lua_err)?;
+            st.held_set
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys
+                .remove(&vk);
+            st.input.key_event(&target, vk, false).map_err(to_lua_err)
+        })?;
+    }
+
+    // mouse_down(x, y, opts?)
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "mouse_down",
+            move |_, (x, y, opts): (f64, f64, Option<Table>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let pt = parse_point(x, y, opts.as_ref()).map_err(to_lua_err)?;
+                let button = parse_button(opts.as_ref()).map_err(to_lua_err)?;
+                let target = st.require_target().map_err(to_lua_err)?;
+                st.input.preflight(&target).map_err(to_lua_err)?;
+                st.input
+                    .mouse_button(&target, pt, button, true)
+                    .map_err(to_lua_err)?;
+                st.held_set
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_mouse_down(button, pt);
+                Ok(())
+            },
+        )?;
+    }
+
+    // mouse_up(x?, y?, opts?)
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "mouse_up",
+            move |_, (x, y, opts): (Option<f64>, Option<f64>, Option<Table>)| {
+                st.control.check_cancelled().map_err(to_lua_err)?;
+                let button = parse_button(opts.as_ref()).map_err(to_lua_err)?;
+                let recorded = st
+                    .held_set
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take_mouse(button);
+                let pt = match (x, y) {
+                    (Some(px), Some(py)) => parse_point(px, py, opts.as_ref()).map_err(to_lua_err)?,
+                    _ => recorded.unwrap_or(NormPoint::new(0.5, 0.5).expect("valid point")),
+                };
+                let target = st.require_target().map_err(to_lua_err)?;
+                st.input
+                    .mouse_button(&target, pt, button, false)
+                    .map_err(to_lua_err)
+            },
+        )?;
+    }
+
+    // release_all()
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "release_all", move |_, ()| {
+            st.release_all_held();
+            Ok(())
+        })?;
+    }
+
+    // swipe(x1, y1, x2, y2, duration_ms?, opts?)
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "swipe",
+            move |_,
+                  (x1, y1, x2, y2, duration_ms, opts): (
+                f64,
+                f64,
+                f64,
+                f64,
+                Option<f64>,
+                Option<Table>,
+            )| {
+                st.control.check().map_err(to_lua_err)?;
+                let p1 = parse_point(x1, y1, opts.as_ref()).map_err(to_lua_err)?;
+                let p2 = parse_point(x2, y2, opts.as_ref()).map_err(to_lua_err)?;
+                let button = parse_button(opts.as_ref()).map_err(to_lua_err)?;
+                let dur = duration_ms.unwrap_or(300.0);
+                if !dur.is_finite() || dur < 0.0 {
+                    return Err(to_lua_err(EngineError::validation("swipe 时长必须为非负数")));
+                }
+                let steps = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<usize>>("steps").ok().flatten())
+                    .unwrap_or_else(|| ((dur / 16.0).round() as usize).clamp(4, 60))
+                    .max(1);
+                let end_hold_ms = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<u64>>("end_hold_ms").ok().flatten())
+                    .unwrap_or(0);
+                let target = st.require_target().map_err(to_lua_err)?;
+                st.input.preflight(&target).map_err(to_lua_err)?;
+                let guard = HeldInputGuard::press(
+                    st.input.as_ref(),
+                    &target,
+                    Held::mouse(button, p1),
+                )
+                .map_err(to_lua_err)?;
+                let step_delay = Duration::from_secs_f64((dur / 1000.0) / steps as f64);
+                for i in 1..=steps {
+                    st.control.check().map_err(to_lua_err)?;
+                    let t = i as f32 / steps as f32;
+                    let nx = p1.x + (p2.x - p1.x) * t;
+                    let ny = p1.y + (p2.y - p1.y) * t;
+                    let cur = NormPoint::new(nx, ny).map_err(to_lua_err)?;
+                    st.input.mouse_move(&target, cur).map_err(to_lua_err)?;
+                    if !step_delay.is_zero() {
+                        st.control.sleep(step_delay).map_err(to_lua_err)?;
+                    }
+                }
+                if end_hold_ms > 0 {
+                    st.control
+                        .sleep(Duration::from_millis(end_hold_ms))
+                        .map_err(to_lua_err)?;
+                }
+                guard.release().map_err(to_lua_err)
+            },
+        )?;
+    }
+
+    // input_text(text)
+    {
+        let st = Arc::clone(&state);
+        set_fn(lua, &tbl, "input_text", move |_, text: String| {
+            st.control.check().map_err(to_lua_err)?;
+            let target = st.require_target().map_err(to_lua_err)?;
+            st.input.preflight(&target).map_err(to_lua_err)?;
+            st.input.input_text(&target, &text).map_err(to_lua_err)
         })?;
     }
 
@@ -1087,6 +1523,21 @@ fn build_asset_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table>
                 out.set("box", rect_to_lua_table(lua, rect)?)?;
             }
             out.set("threshold", spec.threshold)?;
+            if let Some(ref pre) = spec.preprocess {
+                out.set("preprocess", lua.to_value(pre)?)?;
+            }
+            if let Some(hv) = spec.h_variance {
+                out.set("h_variance", hv)?;
+            }
+            if let Some(vv) = spec.v_variance {
+                out.set("v_variance", vv)?;
+            }
+            if let Some(hc) = spec.h_center {
+                out.set("h_center", hc)?;
+            }
+            if let Some(vc) = spec.v_center {
+                out.set("v_center", vc)?;
+            }
             if !spec.description.is_empty() {
                 out.set("description", spec.description.as_str())?;
             }
@@ -1297,22 +1748,167 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         )?;
     }
 
-    // color_percent(frame, box, range) -> f64
+    // color_percent(frame, box, range_or_hsv, opts?) -> f64
     {
         let st = Arc::clone(&state);
         set_fn(
             lua,
             &tbl,
             "color_percent",
-            move |_, (ud, box_tbl, range_tbl): (AnyUserData, Table, Table)| {
+            move |_, (ud, box_tbl, range_tbl, opts): (AnyUserData, Table, Table, Option<Table>)| {
                 st.control.check().map_err(to_lua_err)?;
                 let rect = parse_rect(&box_tbl).map_err(to_lua_err)?;
-                let range = parse_color_range(&range_tbl).map_err(to_lua_err)?;
+                let spec = parse_color_spec(&range_tbl).map_err(to_lua_err)?;
+                let ring = match opts.as_ref() {
+                    Some(t) => {
+                        let inner = t.get::<Option<f32>>("inner_ratio").ok().flatten();
+                        let outer = t.get::<Option<f32>>("outer_ratio").ok().flatten();
+                        match (inner, outer) {
+                            (Some(i), Some(o)) => Some((i, o)),
+                            (None, None) => None,
+                            _ => {
+                                return Err(to_lua_err(EngineError::validation(
+                                    "inner_ratio 与 outer_ratio 必须同时提供",
+                                )));
+                            }
+                        }
+                    }
+                    None => None,
+                };
                 let frame = ud.borrow::<LuaFrame>()?;
                 let ratio = frame
-                    .with_frame(|f| Ok(vision::color_percent(f, rect, range)))
+                    .with_frame(|f| vision::color_percent_spec(f, rect, spec, ring))
                     .map_err(to_lua_err)?;
                 Ok(ratio)
+            },
+        )?;
+    }
+
+    // find_color_rectangles(frame, box, range_or_hsv, opts?) -> { { x, y, w, h, area, fill_ratio }, ... }
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "find_color_rectangles",
+            move |lua, (ud, box_tbl, color_tbl, opts): (AnyUserData, Table, Table, Option<Table>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let rect = parse_rect(&box_tbl).map_err(to_lua_err)?;
+                let spec = parse_color_spec(&color_tbl).map_err(to_lua_err)?;
+                let mut fopts = FindRectOptions::default();
+                if let Some(t) = opts.as_ref() {
+                    if let Some(v) = t.get::<Option<u32>>("min_width").ok().flatten() {
+                        fopts.min_width = v;
+                    }
+                    if let Some(v) = t.get::<Option<u32>>("min_height").ok().flatten() {
+                        fopts.min_height = v;
+                    }
+                    fopts.max_width = t.get::<Option<u32>>("max_width").ok().flatten();
+                    fopts.max_height = t.get::<Option<u32>>("max_height").ok().flatten();
+                    if let Some(v) = t.get::<Option<f32>>("min_fill_ratio").ok().flatten() {
+                        fopts.min_fill_ratio = v;
+                    }
+                    if let Some(v) = t.get::<Option<u32>>("dilate_x").ok().flatten() {
+                        fopts.dilate_x = v;
+                    }
+                    if let Some(v) = t.get::<Option<u32>>("dilate_y").ok().flatten() {
+                        fopts.dilate_y = v;
+                    }
+                    if let Some(v) = t.get::<Option<usize>>("max_results").ok().flatten() {
+                        fopts.max_results = v;
+                    }
+                }
+                let frame = ud.borrow::<LuaFrame>()?;
+                let rects = frame
+                    .with_frame(|f| vision::find_color_rectangles(f, rect, spec, &fopts))
+                    .map_err(to_lua_err)?;
+                let out = lua.create_table()?;
+                for (idx, r) in rects.into_iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set("x", r.rect.x)?;
+                    row.set("y", r.rect.y)?;
+                    row.set("w", r.rect.w)?;
+                    row.set("h", r.rect.h)?;
+                    row.set("area", r.area)?;
+                    row.set("fill_ratio", r.fill_ratio)?;
+                    out.set(idx + 1, row)?;
+                }
+                Ok(out)
+            },
+        )?;
+    }
+
+    // color_projection(frame, box, range_or_hsv, axis?) -> { f64, ... }
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "color_projection",
+            move |lua, (ud, box_tbl, color_tbl, axis): (AnyUserData, Table, Table, Option<String>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let rect = parse_rect(&box_tbl).map_err(to_lua_err)?;
+                let spec = parse_color_spec(&color_tbl).map_err(to_lua_err)?;
+                let along_x = !matches!(axis.as_deref(), Some("y") | Some("Y") | Some("row"));
+                let frame = ud.borrow::<LuaFrame>()?;
+                let profile = frame
+                    .with_frame(|f| Ok(vision::color_projection(f, rect, spec, along_x)))
+                    .map_err(to_lua_err)?;
+                let out = lua.create_table()?;
+                for (i, v) in profile.into_iter().enumerate() {
+                    out.set(i + 1, v)?;
+                }
+                Ok(out)
+            },
+        )?;
+    }
+
+    // gray_stats(frame, box?) -> { mean, std_dev, min, max }
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "gray_stats",
+            move |lua, (ud, box_tbl): (AnyUserData, Option<Table>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let rect = match box_tbl.as_ref() {
+                    Some(b) => Some(parse_rect(b).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let frame = ud.borrow::<LuaFrame>()?;
+                let stats = frame
+                    .with_frame(|f| Ok(vision::gray_stats(f, rect)))
+                    .map_err(to_lua_err)?;
+                let out = lua.create_table()?;
+                out.set("mean", stats.mean)?;
+                out.set("std_dev", stats.std_dev)?;
+                out.set("min", stats.min)?;
+                out.set("max", stats.max)?;
+                Ok(out)
+            },
+        )?;
+    }
+
+    // is_pure_black(frame, box?, threshold?) -> bool
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "is_pure_black",
+            move |_, (ud, box_tbl, threshold): (AnyUserData, Option<Table>, Option<u8>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let rect = match box_tbl.as_ref() {
+                    Some(b) => Some(parse_rect(b).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let th = threshold.unwrap_or(10);
+                let frame = ud.borrow::<LuaFrame>()?;
+                let black = frame
+                    .with_frame(|f| Ok(vision::is_pure_black(f, rect, th)))
+                    .map_err(to_lua_err)?;
+                Ok(black)
             },
         )?;
     }
@@ -1372,7 +1968,7 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         )?;
     }
 
-    // find_template(frame, name_or_list, opts?) -> { { name, x, y, w, h, score }, ... }
+    // find_template(frame, name_or_list, opts?) -> { { name, x, y, w, h, score, angle? }, ... } [, best_score]
     {
         let st = Arc::clone(&state);
         set_fn(
@@ -1396,11 +1992,52 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
                     .as_ref()
                     .and_then(|t| t.get::<Option<usize>>("max_results").ok().flatten())
                     .unwrap_or(10);
+                let use_gray_scale = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<bool>>("use_gray_scale").ok().flatten())
+                    .unwrap_or(false);
+                let override_hv = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<f32>>("h_variance").ok().flatten());
+                let override_vv = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<f32>>("v_variance").ok().flatten());
+                let scale = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<f32>>("scale").ok().flatten());
+                let target_height = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<u32>>("target_height").ok().flatten());
+                let template_crop = match opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<Table>>("template_crop").ok().flatten())
+                {
+                    Some(c) => Some(parse_rect(&c).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let override_preprocess = parse_preprocess_opt(
+                    lua,
+                    opts.as_ref(),
+                    "preprocess",
+                )
+                .map_err(to_lua_err)?;
+                let override_frame_preprocess = parse_preprocess_opt(
+                    lua,
+                    opts.as_ref(),
+                    "frame_preprocess",
+                )
+                .map_err(to_lua_err)?;
+                let angles = parse_angles_opt(opts.as_ref()).map_err(to_lua_err)?;
+                let return_best = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<bool>>("return_best_score").ok().flatten())
+                    .unwrap_or(false);
 
                 let catalog = st.load_feature_catalog().map_err(to_lua_err)?;
                 let frame = ud.borrow::<LuaFrame>()?;
 
                 let mut combined: Vec<(String, vision::MatchHit)> = Vec::new();
+                let mut best_overall = 0.0f32;
                 frame
                     .with_frame(|f| {
                         for name in &names {
@@ -1416,9 +2053,28 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
                                 tpl_ref_w,
                                 tpl_ref_h,
                             )?;
-                            let roi = override_box.or(spec.r#box);
-                            let threshold = override_threshold.unwrap_or(spec.threshold);
-                            let hits = st.matcher.match_image(f, &tpl, roi, threshold, max_results)?;
+                            let pre = override_preprocess.clone().or_else(|| spec.preprocess.clone());
+                            let frame_pre = override_frame_preprocess.clone().or_else(|| pre.clone());
+                            let mopts = TemplateMatchOptions {
+                                region: override_box.or(spec.r#box),
+                                threshold: override_threshold.unwrap_or(spec.threshold),
+                                max_results,
+                                use_gray_scale,
+                                h_variance: override_hv.or(spec.h_variance).unwrap_or(0.0),
+                                v_variance: override_vv.or(spec.v_variance).unwrap_or(0.0),
+                                scale,
+                                target_height,
+                                template_crop,
+                                frame_preprocess: frame_pre,
+                                template_preprocess: pre,
+                                angles: angles.clone(),
+                            };
+                            let (hits, best) = st
+                                .matcher
+                                .match_with_options_best(f, &tpl, &mopts, true)?;
+                            if best > best_overall {
+                                best_overall = best;
+                            }
                             for hit in hits {
                                 combined.push((name.clone(), hit));
                             }
@@ -1439,9 +2095,165 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
                     row.set("w", hit.rect.w)?;
                     row.set("h", hit.rect.h)?;
                     row.set("score", hit.score)?;
+                    if let Some(a) = hit.angle {
+                        row.set("angle", a)?;
+                    }
                     out.set(idx + 1, row)?;
                 }
-                Ok(out)
+                if return_best {
+                    Ok(MultiValue::from_vec(vec![
+                        Value::Table(out),
+                        Value::Number(best_overall as f64),
+                    ]))
+                } else {
+                    Ok(MultiValue::from_vec(vec![Value::Table(out)]))
+                }
+            },
+        )?;
+    }
+
+    // match_crop(frame, src_box, search_box?, opts?) -> { { x, y, w, h, score }, ... }, best_score
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "match_crop",
+            move |lua, (ud, src_tbl, search_tbl, opts): (AnyUserData, Table, Option<Table>, Option<Table>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let src_box = parse_rect(&src_tbl).map_err(to_lua_err)?;
+                let search_box = match search_tbl.as_ref() {
+                    Some(b) => Some(parse_rect(b).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let pre = parse_preprocess_opt(lua, opts.as_ref(), "preprocess").map_err(to_lua_err)?;
+                let mopts = TemplateMatchOptions {
+                    region: search_box,
+                    threshold: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<f32>>("threshold").ok().flatten())
+                        .unwrap_or(0.8),
+                    max_results: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<usize>>("max_results").ok().flatten())
+                        .unwrap_or(5),
+                    use_gray_scale: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<bool>>("use_gray_scale").ok().flatten())
+                        .unwrap_or(false),
+                    frame_preprocess: pre.clone(),
+                    template_preprocess: pre,
+                    angles: parse_angles_opt(opts.as_ref()).map_err(to_lua_err)?,
+                    ..Default::default()
+                };
+                let frame = ud.borrow::<LuaFrame>()?;
+                let (hits, best) = frame
+                    .with_frame(|f| st.matcher.match_crop(f, src_box, search_box, &mopts))
+                    .map_err(to_lua_err)?;
+                let out = lua.create_table()?;
+                for (idx, hit) in hits.into_iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set("x", hit.rect.x)?;
+                    row.set("y", hit.rect.y)?;
+                    row.set("w", hit.rect.w)?;
+                    row.set("h", hit.rect.h)?;
+                    row.set("score", hit.score)?;
+                    if let Some(a) = hit.angle {
+                        row.set("angle", a)?;
+                    }
+                    out.set(idx + 1, row)?;
+                }
+                Ok((out, best))
+            },
+        )?;
+    }
+
+    // match_rotated(frame, name, angles, opts?) -> { { name, x, y, w, h, score, angle }, ... }, best_score
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "match_rotated",
+            move |lua, (ud, name, angles_tbl, opts): (AnyUserData, String, Table, Option<Table>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let angles = parse_angles_table(&angles_tbl).map_err(to_lua_err)?;
+                let override_box = match opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<Table>>("box").ok().flatten())
+                {
+                    Some(b) => Some(parse_rect(&b).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let pre = parse_preprocess_opt(lua, opts.as_ref(), "preprocess").map_err(to_lua_err)?;
+                let catalog = st.load_feature_catalog().map_err(to_lua_err)?;
+                let spec = catalog.features.get(&name).ok_or_else(|| {
+                    to_lua_err(EngineError::validation(format!(
+                        "features.json 中不存在特征 '{name}'"
+                    )))
+                })?;
+                let tpl = st
+                    .load_template_cached(
+                        &spec.template,
+                        spec.ref_width.unwrap_or(catalog.reference_width),
+                        spec.ref_height.unwrap_or(catalog.reference_height),
+                    )
+                    .map_err(to_lua_err)?;
+                let effective_pre = pre.or_else(|| spec.preprocess.clone());
+                let mopts = TemplateMatchOptions {
+                    region: override_box.or(spec.r#box),
+                    threshold: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<f32>>("threshold").ok().flatten())
+                        .unwrap_or(spec.threshold),
+                    max_results: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<usize>>("max_results").ok().flatten())
+                        .unwrap_or(1),
+                    use_gray_scale: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<bool>>("use_gray_scale").ok().flatten())
+                        .unwrap_or(false),
+                    h_variance: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<f32>>("h_variance").ok().flatten())
+                        .or(spec.h_variance)
+                        .unwrap_or(0.0),
+                    v_variance: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<f32>>("v_variance").ok().flatten())
+                        .or(spec.v_variance)
+                        .unwrap_or(0.0),
+                    scale: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<f32>>("scale").ok().flatten()),
+                    target_height: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<u32>>("target_height").ok().flatten()),
+                    frame_preprocess: effective_pre.clone(),
+                    template_preprocess: effective_pre,
+                    angles: Some(angles),
+                    ..Default::default()
+                };
+                let frame = ud.borrow::<LuaFrame>()?;
+                let (hits, best) = frame
+                    .with_frame(|f| st.matcher.match_with_options_best(f, &tpl, &mopts, true))
+                    .map_err(to_lua_err)?;
+                let out = lua.create_table()?;
+                for (idx, hit) in hits.into_iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set("name", name.as_str())?;
+                    row.set("x", hit.rect.x)?;
+                    row.set("y", hit.rect.y)?;
+                    row.set("w", hit.rect.w)?;
+                    row.set("h", hit.rect.h)?;
+                    row.set("score", hit.score)?;
+                    if let Some(a) = hit.angle {
+                        row.set("angle", a)?;
+                    }
+                    out.set(idx + 1, row)?;
+                }
+                Ok((out, best))
             },
         )?;
     }
@@ -1547,10 +2359,13 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
                     Some(cm) => Some(parse_color_range(&cm).map_err(to_lua_err)?),
                     None => None,
                 };
+                let preprocess = parse_preprocess_opt(lua, opts.as_ref(), "preprocess")
+                    .map_err(to_lua_err)?;
                 let ocr_opts = OcrOptions {
                     lang,
                     digits_only,
                     color_mask,
+                    preprocess,
                 };
 
                 let frame = ud.borrow::<LuaFrame>()?;
@@ -1601,6 +2416,9 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
                     if let Some(max) = t.get::<Option<usize>>("max_results").ok().flatten() {
                         detect_opts.max_results = max;
                     }
+                    if let Some(cid) = t.get::<Option<u32>>("class_id").ok().flatten() {
+                        detect_opts.class_id = Some(cid);
+                    }
                     if let Some(labels_tbl) = t.get::<Option<Table>>("labels").ok().flatten() {
                         let mut labels = Vec::new();
                         for item in labels_tbl.sequence_values::<String>() {
@@ -1632,6 +2450,43 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
                     row.set("w", det.rect.w)?;
                     row.set("h", det.rect.h)?;
                     row.set("score", det.confidence)?;
+                    out.set(idx + 1, row)?;
+                }
+                Ok(out)
+            },
+        )?;
+    }
+
+    // classify(frame, model_id, opts?) -> { { class_id, score }, ... }
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "classify",
+            move |lua, (ud, model_id, opts): (AnyUserData, String, Option<Table>)| {
+                st.control.check().map_err(to_lua_err)?;
+                let roi = match opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<Table>>("box").ok().flatten())
+                {
+                    Some(b) => Some(parse_rect(&b).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let top_k = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<usize>>("top_k").ok().flatten())
+                    .unwrap_or(5)
+                    .max(1);
+                let frame = ud.borrow::<LuaFrame>()?;
+                let scores = frame
+                    .with_frame(|f| st.model_runtime.classify(f, &model_id, roi, top_k))
+                    .map_err(to_lua_err)?;
+                let out = lua.create_table()?;
+                for (idx, (class_id, score)) in scores.into_iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set("class_id", class_id)?;
+                    row.set("score", score)?;
                     out.set(idx + 1, row)?;
                 }
                 Ok(out)
@@ -1760,6 +2615,114 @@ fn parse_color_range(tbl: &Table) -> EngineResult<ColorRange> {
         parse_channel_range(tbl, "g")?,
         parse_channel_range(tbl, "b")?,
     ])
+}
+
+fn parse_color_spec(tbl: &Table) -> EngineResult<ColorSpec> {
+    let has_hsv = tbl.contains_key("h").unwrap_or(false)
+        || tbl.contains_key("s").unwrap_or(false)
+        || tbl.contains_key("v").unwrap_or(false);
+    if has_hsv {
+        let h = parse_channel_range_max(tbl, "h", 179)?;
+        let s = parse_channel_range(tbl, "s")?;
+        let v = parse_channel_range(tbl, "v")?;
+        Ok(ColorSpec::Hsv { h, s, v })
+    } else {
+        Ok(ColorSpec::Rgb(parse_color_range(tbl)?))
+    }
+}
+
+fn parse_channel_range_max(tbl: &Table, name: &str, max_allowed: u8) -> EngineResult<(u8, u8)> {
+    let Ok(val) = tbl.get::<Value>(name) else {
+        return Ok((0, max_allowed));
+    };
+    let Value::Table(ch) = val else {
+        return Ok((0, max_allowed));
+    };
+    let min: u8 = ch
+        .get::<Option<u8>>("min")
+        .ok()
+        .flatten()
+        .or_else(|| ch.get::<Option<u8>>(1).ok().flatten())
+        .unwrap_or(0);
+    let max: u8 = ch
+        .get::<Option<u8>>("max")
+        .ok()
+        .flatten()
+        .or_else(|| ch.get::<Option<u8>>(2).ok().flatten())
+        .unwrap_or(max_allowed);
+    if min > max_allowed || max > max_allowed {
+        return Err(EngineError::validation(format!(
+            "颜色通道 {name} 超出范围 0..={max_allowed}"
+        )));
+    }
+    Ok((min, max))
+}
+
+fn parse_preprocess_opt(
+    lua: &Lua,
+    opts: Option<&Table>,
+    field: &str,
+) -> EngineResult<Option<ImagePreprocess>> {
+    let Some(t) = opts else {
+        return Ok(None);
+    };
+    let Ok(val) = t.get::<Value>(field) else {
+        return Ok(None);
+    };
+    if matches!(val, Value::Nil) {
+        return Ok(None);
+    }
+    let pre: ImagePreprocess = lua
+        .from_value(val)
+        .map_err(|e| EngineError::validation(format!("预处理参数 '{field}' 无效：{e}")))?;
+    pre.validate()?;
+    Ok(Some(pre))
+}
+
+fn parse_angles_opt(opts: Option<&Table>) -> EngineResult<Option<Vec<f32>>> {
+    let Some(t) = opts else {
+        return Ok(None);
+    };
+    let Ok(Some(angles_tbl)) = t.get::<Option<Table>>("angles") else {
+        return Ok(None);
+    };
+    Ok(Some(parse_angles_table(&angles_tbl)?))
+}
+
+fn parse_angles_table(tbl: &Table) -> EngineResult<Vec<f32>> {
+    if tbl.contains_key("start").unwrap_or(false) && tbl.contains_key("stop").unwrap_or(false) {
+        let start: f32 = tbl
+            .get("start")
+            .map_err(|_| EngineError::validation("angles.start 必须是数值"))?;
+        let stop: f32 = tbl
+            .get("stop")
+            .map_err(|_| EngineError::validation("angles.stop 必须是数值"))?;
+        let step: f32 = tbl
+            .get::<Option<f32>>("step")
+            .ok()
+            .flatten()
+            .unwrap_or(15.0);
+        if !step.is_finite() || step <= 0.0 || !start.is_finite() || !stop.is_finite() || stop < start
+        {
+            return Err(EngineError::validation("angles range 参数无效"));
+        }
+        let mut out = Vec::new();
+        let mut a = start;
+        while a <= stop + 1e-4 && out.len() < 360 {
+            out.push(a);
+            a += step;
+        }
+        return Ok(out);
+    }
+    let mut out = Vec::new();
+    for item in tbl.sequence_values::<f32>() {
+        let a = item.map_err(|_| EngineError::validation("angles 元素必须是数值"))?;
+        if !a.is_finite() {
+            return Err(EngineError::validation("angles 元素必须为有限数值"));
+        }
+        out.push(a);
+    }
+    Ok(out)
 }
 
 fn set_fn<F, A, R>(lua: &Lua, tbl: &Table, name: &str, func: F) -> EngineResult<()>

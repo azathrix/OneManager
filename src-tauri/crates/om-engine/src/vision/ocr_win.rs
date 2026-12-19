@@ -1,6 +1,6 @@
 //! Windows 内置 OCR 后端（`Windows.Media.Ocr`），作为无需额外模型下载的回退识别器。
 
-use super::{OcrLine, OcrOptions, OcrRecognizer};
+use super::{apply_preprocess_bgra, OcrLine, OcrOptions, OcrRecognizer};
 use crate::{
     error::{EngineError, EngineResult, ErrorKind},
     frame::{ColorRange, Frame},
@@ -72,6 +72,10 @@ impl OcrRecognizer for WindowsOcrRecognizer {
         let (roi_px, mut bgra) = crop_frame_bgra(frame, region);
         if let Some(mask) = opts.color_mask {
             bgra = apply_color_mask_bgra(&bgra, roi_px.w, roi_px.h, mask);
+        }
+        if let Some(ref pre) = opts.preprocess {
+            pre.validate()?;
+            bgra = apply_preprocess_bgra(&bgra, roi_px.w, roi_px.h, pre);
         }
 
         let preferred_lang = opts
@@ -239,8 +243,15 @@ where
     }))
     .map_err(|_| EngineError::failed("Windows OCR 工作线程不可用"))?;
     res_rx
-        .recv()
-        .map_err(|_| EngineError::failed("Windows OCR 工作线程异常退出"))?
+        .recv_timeout(OCR_TIMEOUT + Duration::from_secs(2))
+        .map_err(|err| match err {
+            mpsc::RecvTimeoutError::Timeout => {
+                EngineError::new(ErrorKind::Timeout, "Windows OCR 工作线程响应超时")
+            }
+            mpsc::RecvTimeoutError::Disconnected => {
+                EngineError::failed("Windows OCR 工作线程异常退出")
+            }
+        })?
 }
 
 fn language_candidates(tag: &str) -> Vec<&str> {

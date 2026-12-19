@@ -91,6 +91,8 @@ fn make_inline_req(
         preview_enabled: Arc::new(AtomicBool::new(false)),
         sink,
         declared_retryable: true,
+        is_test_mode: false,
+        session_store: None,
     }
 }
 
@@ -1263,6 +1265,11 @@ fn features_json_roundtrip_and_lua_vision_end_to_end() {
             threshold: 0.9,
             ref_width: None,
             ref_height: None,
+            preprocess: None,
+            h_variance: None,
+            v_variance: None,
+            h_center: None,
+            v_center: None,
             description: "领取按钮".into(),
         },
     );
@@ -1702,6 +1709,7 @@ fn discover_client_path_uses_fixed_dirs_and_relative_executable() {
         publisher: None,
         require_signature: false,
         aspect_ratio: None,
+        uid_mask_rect: None,
         discover: DiscoverSpec {
             fixed_dirs: vec![
                 missing_dir.to_string_lossy().into_owned(),
@@ -1746,6 +1754,7 @@ fn discover_client_path_prefers_launcher_executable_over_relative_executable() {
         publisher: None,
         require_signature: false,
         aspect_ratio: None,
+        uid_mask_rect: None,
         discover: DiscoverSpec {
             fixed_dirs: vec![install_dir.to_string_lossy().into_owned()],
             registry_app_paths: Vec::new(),
@@ -1787,6 +1796,7 @@ fn resolve_launch_executable_walks_up_from_shipping_binary_to_launcher() {
         publisher: None,
         require_signature: false,
         aspect_ratio: None,
+        uid_mask_rect: None,
         discover: DiscoverSpec::default(),
         launch: LaunchSpec::default(),
         ready: ReadySpec::default(),
@@ -1976,6 +1986,7 @@ fn win32_client_window_discovery_diagnose_and_run_lifecycle() {
             height: 9,
             tolerance_px: 0,
         }),
+        uid_mask_rect: None,
         discover: DiscoverSpec::default(),
         launch: LaunchSpec::default(),
         ready: ReadySpec {
@@ -2297,4 +2308,346 @@ fn feature_catalog_validates_and_scales_per_feature_ref_size() {
     "#;
     let res = om_engine::lua::run_inline_script(script, req).unwrap();
     assert!(res.success, "expected cross-res match to succeed: {}", res.message);
+}
+
+#[test]
+fn held_set_releases_all_concurrent_inputs_on_error() {
+    let vinput = Arc::new(VirtualInput::new());
+    let log = vinput.log();
+    let req = make_inline_req(
+        Box::new(VirtualCapture::new(320, 180)),
+        vinput,
+        ExecutionControl::new(),
+        Arc::new(RecordingSink::default()),
+    );
+    let script = r#"
+      om.input.key_down("W")
+      om.input.mouse_down(0.5, 0.5, { button = "mouse4" })
+      error("simulated failure while holding")
+    "#;
+    let res = run_inline_script(script, req).unwrap();
+    assert!(!res.success);
+    let events = log.lock().unwrap();
+    assert!(events.iter().any(|e| matches!(e, InputEvent::Key { vk: 0x57, down: true })));
+    assert!(events.iter().any(|e| matches!(e, InputEvent::Key { vk: 0x57, down: false })));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        InputEvent::MouseButton { button: MouseButton::XButton1, down: true, .. }
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        InputEvent::MouseButton { button: MouseButton::XButton1, down: false, .. }
+    )));
+}
+
+#[test]
+fn input_swipe_text_and_cursor_guard_toggle() {
+    let wm = WindowMessageInput::new();
+    assert!(!wm.cursor_guard_enabled(), "cursor guard must default to disabled");
+    wm.set_cursor_guard(true);
+    assert!(wm.cursor_guard_enabled());
+    wm.set_cursor_guard(false);
+    assert!(!wm.cursor_guard_enabled());
+
+    assert_eq!(MouseButton::parse("mouse4").unwrap(), MouseButton::XButton1);
+    assert_eq!(MouseButton::parse("mouse5").unwrap(), MouseButton::XButton2);
+
+    let vinput = Arc::new(VirtualInput::new());
+    let log = vinput.log();
+    let vinput_ref = Arc::clone(&vinput);
+    let req = make_inline_req(
+        Box::new(VirtualCapture::new(320, 180)),
+        vinput,
+        ExecutionControl::new(),
+        Arc::new(RecordingSink::default()),
+    );
+    let script = r#"
+      om.window.set_cursor_guard(true)
+      om.input.swipe(0.1, 0.2, 0.8, 0.2, 20, { steps = 4 })
+      om.input.input_text("Hello123")
+      return { success = true, message = om.window.title() .. ":" .. tostring(om.window.is_virtual()) }
+    "#;
+    let res = run_inline_script(script, req).unwrap();
+    assert!(res.success, "{}", res.message);
+    assert_eq!(res.message, "virtual:true");
+    assert!(vinput_ref.cursor_guard_enabled());
+    let events = log.lock().unwrap();
+    let move_count = events.iter().filter(|e| matches!(e, InputEvent::MouseMove { .. })).count();
+    assert_eq!(move_count, 4);
+    assert!(events.iter().any(|e| matches!(e, InputEvent::Text { text } if text == "Hello123")));
+}
+
+#[test]
+fn session_monotonic_test_mode_notify_and_frame_helpers() {
+    let shared = Arc::new(Mutex::new(HashMap::new()));
+    let sink = Arc::new(RecordingSink::default());
+
+    let mut req1 = make_inline_req(
+        Box::new(VirtualCapture::new(160, 90)),
+        Arc::new(VirtualInput::new()),
+        ExecutionControl::new(),
+        Arc::clone(&sink) as Arc<dyn EventSink>,
+    );
+    req1.is_test_mode = true;
+    req1.session_store = Some(Arc::clone(&shared));
+    let r1 = run_inline_script(
+        r#"
+          assert(om.task.is_test_mode() == true)
+          local t0 = om.task.monotonic_ms()
+          om.task.sleep(10)
+          local t1 = om.task.monotonic_ms()
+          assert(t1 >= t0)
+          om.session.set("logged_in", true)
+          om.notify("warn", "alert", "hello notify")
+          local f = om.window.capture()
+          local f2 = f:clone()
+          assert(f:is_closed() == false and f2:is_closed() == false)
+          assert(f:age_ms() >= 0)
+          f:close()
+          assert(f:is_closed() == true and f2:is_closed() == false)
+          f2:close()
+          return { success = true }
+        "#,
+        req1,
+    )
+    .unwrap();
+    assert!(r1.success, "{}", r1.message);
+
+    let mut req2 = make_inline_req(
+        Box::new(VirtualCapture::new(160, 90)),
+        Arc::new(VirtualInput::new()),
+        ExecutionControl::new(),
+        Arc::clone(&sink) as Arc<dyn EventSink>,
+    );
+    req2.session_store = Some(shared);
+    let r2 = run_inline_script(
+        r#"
+          assert(om.task.is_test_mode() == false)
+          assert(om.session.get("logged_in") == true)
+          om.session.delete("logged_in")
+          assert(om.session.get("logged_in") == nil)
+          return { success = true }
+        "#,
+        req2,
+    )
+    .unwrap();
+    assert!(r2.success, "{}", r2.message);
+    assert!(sink.events.lock().unwrap().iter().any(|e| matches!(
+        e,
+        LiveEvent::Log { target, message, .. } if target == "notify:alert" && message == "hello notify"
+    )));
+}
+
+#[test]
+fn vision_preprocess_color_rects_projection_and_stats() {
+    use om_engine::vision::{
+        apply_preprocess_bgra, color_percent_spec, color_projection, find_color_rectangles,
+        gray_stats, is_pure_black, ColorSpec, FindRectOptions, ImagePreprocess,
+    };
+
+    // 验证 white/dim 文字提取（严格等价 cv2.inRange([0,0,0],[T,T,T])）与 BinaryThreshold 严格 >
+    let bgra = vec![
+        100, 100, 100, 255, // 暗背景
+        137, 137, 137, 255, // 暗态 CD 灰白文字
+        244, 244, 244, 255, // 边界 244（BinaryThreshold 244 应为 0）
+        245, 245, 245, 255, // 245（应为 255）
+    ];
+    let white_inv = apply_preprocess_bgra(
+        &bgra,
+        4,
+        1,
+        &ImagePreprocess::ChannelRangeBw {
+            range: [(0, 240), (0, 240), (0, 240)],
+            invert: false,
+        },
+    );
+    assert_eq!(white_inv[0], 255); // 100 -> 白底
+    assert_eq!(white_inv[4], 255); // 137 -> 白底
+    assert_eq!(white_inv[8], 0); // 244 -> 黑字
+    assert_eq!(white_inv[12], 0); // 245 -> 黑字
+
+    let dim_inv = apply_preprocess_bgra(
+        &bgra,
+        4,
+        1,
+        &ImagePreprocess::ChannelRangeBw {
+            range: [(0, 120), (0, 120), (0, 120)],
+            invert: false,
+        },
+    );
+    assert_eq!(dim_inv[0], 255); // 100 -> 白底
+    assert_eq!(dim_inv[4], 0); // 137 -> 黑字
+    assert_eq!(dim_inv[8], 0); // 244 -> 黑字（无上限截断）
+    assert_eq!(dim_inv[12], 0);
+
+    let bin = apply_preprocess_bgra(
+        &bgra,
+        4,
+        1,
+        &ImagePreprocess::BinaryThreshold {
+            threshold: 244,
+            invert: false,
+        },
+    );
+    assert_eq!(bin[8], 0);
+    assert_eq!(bin[12], 255);
+
+    // 验证细亮笔画 Top-Hat：大面积亮块被抑制，1px 细亮线被保留
+    let mut th_bgra = vec![0u8; 21 * 21 * 4];
+    for y in 0..21 {
+        for x in 0..21 {
+            let idx = (y * 21 + x) * 4;
+            let v = if y < 12 && x < 12 {
+                200 // 大亮块
+            } else if x == 17 && (4..=16).contains(&y) {
+                240 // 1px 细亮线
+            } else {
+                20
+            };
+            th_bgra[idx..idx + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let th = apply_preprocess_bgra(
+        &th_bgra,
+        21,
+        21,
+        &ImagePreprocess::ChannelMinTophat {
+            kernel_size: 9,
+            invert: false,
+        },
+    );
+    assert_eq!(th[(5 * 21 + 5) * 4], 0);
+    assert!(th[(10 * 21 + 17) * 4] >= 200);
+
+    // 验证矩形色块、投影、灰度统计与纯黑判断
+    let mut frame = Frame::solid(100, 60, [0, 0, 0], 1);
+    assert!(is_pure_black(&frame, None, 5));
+    for y in 10..20 {
+        for x in 20..70 {
+            frame.set_rgb(x, y, [220, 40, 40]);
+        }
+    }
+    assert!(!is_pure_black(&frame, None, 5));
+    let stats = gray_stats(&frame, None);
+    assert!(stats.mean > 0.0 && stats.std_dev > 0.0 && stats.max > 50);
+
+    let red = ColorSpec::Rgb([(180, 255), (0, 80), (0, 80)]);
+    let rects = find_color_rectangles(
+        &frame,
+        NormRect::new(0.0, 0.0, 1.0, 1.0).unwrap(),
+        red,
+        &FindRectOptions {
+            min_width: 30,
+            min_height: 8,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rects.len(), 1);
+    assert_eq!(rects[0].area, 500);
+    assert!((rects[0].fill_ratio - 1.0).abs() < 1e-4);
+
+    let proj_x = color_projection(&frame, NormRect::new(0.0, 0.0, 1.0, 1.0).unwrap(), red, true);
+    assert_eq!(proj_x.len(), 100);
+    assert!((proj_x[25] - 10.0 / 60.0).abs() < 1e-4);
+    assert_eq!(proj_x[5], 0.0);
+
+    let hsv_ratio = color_percent_spec(
+        &frame,
+        NormRect::from_ref(20.0, 10.0, 50.0, 10.0, 100.0, 60.0).unwrap(),
+        ColorSpec::Hsv {
+            h: (170, 10),
+            s: (150, 255),
+            v: (150, 255),
+        },
+        None,
+    )
+    .unwrap();
+    assert!((hsv_ratio - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn template_matcher_supports_gray_crop_rotation_and_best_score() {
+    use om_engine::vision::{PureRustTemplateMatcher, TemplateMatchOptions};
+
+    let mut frame = make_textured_bg(200, 160);
+    draw_pattern(&mut frame, 80, 50, 24, 24);
+    // 叠加非对称亮标，确保旋转 90/180 度后不会产生同分歧义。
+    for dy in 0..7 {
+        for dx in 0..7 {
+            frame.set_rgb(80 + dx, 50 + dy, [255, 255, 255]);
+        }
+    }
+    let tpl_rect = NormRect::from_ref(80.0, 50.0, 24.0, 24.0, 200.0, 160.0).unwrap();
+    let tpl = TemplateImage::from_png_bytes_with_ref(
+        &crop_frame_png(&frame, tpl_rect).unwrap(),
+        200,
+        160,
+    )
+    .unwrap();
+    let matcher = PureRustTemplateMatcher::new();
+
+    // 灰度 + 容差扩展匹配
+    let small_region = NormRect::from_ref(86.0, 56.0, 12.0, 12.0, 200.0, 160.0).unwrap();
+    let (hits, best) = matcher
+        .match_with_options_best(
+            &frame,
+            &tpl,
+            &TemplateMatchOptions {
+                region: Some(small_region),
+                threshold: 0.9,
+                max_results: 1,
+                use_gray_scale: true,
+                h_variance: 0.08,
+                v_variance: 0.08,
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(best > 0.98);
+
+    // 模板裁切上半 50% 匹配
+    let crop_hits = matcher
+        .match_with_options(
+            &frame,
+            &tpl,
+            &TemplateMatchOptions {
+                threshold: 0.95,
+                max_results: 1,
+                template_crop: Some(NormRect::new(0.0, 0.0, 1.0, 0.5).unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(crop_hits.len(), 1);
+
+    // 旋转角列表匹配
+    let rot_hits = matcher
+        .match_with_options(
+            &frame,
+            &tpl,
+            &TemplateMatchOptions {
+                threshold: 0.9,
+                max_results: 1,
+                angles: Some(vec![0.0, 90.0, 180.0]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(rot_hits.len(), 1);
+    assert_eq!(rot_hits[0].angle, Some(0.0));
+
+    // 动态裁切自匹配
+    let (dyn_hits, dyn_best) = matcher
+        .match_crop(
+            &frame,
+            tpl_rect,
+            None,
+            &TemplateMatchOptions::basic(None, 0.95, 1),
+        )
+        .unwrap();
+    assert_eq!(dyn_hits.len(), 1);
+    assert!(dyn_best > 0.98);
 }

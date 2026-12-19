@@ -73,6 +73,10 @@ pub struct LuaRunRequest {
     pub sink: Arc<dyn EventSink>,
     /// 任务清单中声明的 `retryable` 标志；若执行过程中触发 `mark_unknown` 或 `UnknownOutcome`，最终会被强制置为 false。
     pub declared_retryable: bool,
+    /// 显式测试模式标志（取代插件层以 `step_timeout_ms < 5000` 暗中猜测试模式）。
+    pub is_test_mode: bool,
+    /// 可选的同轮跨任务内存会话存储（供 `om.session` 在同一 `run_id` 内共享状态）。
+    pub session_store: Option<Arc<Mutex<HashMap<String, JsonValue>>>>,
 }
 
 /// 在沙箱中执行内联 Lua 代码片段（供集成测试或快速脚本运行）。
@@ -326,6 +330,13 @@ fn setup_vm(req: LuaRunRequest) -> EngineResult<(Lua, Arc<RuntimeState>)> {
         matcher: PureRustTemplateMatcher::new(),
         ocr,
         model_runtime,
+        started_at: std::time::Instant::now(),
+        is_test_mode: req.is_test_mode,
+        session_store: req
+            .session_store
+            .unwrap_or_else(|| Arc::new(Mutex::new(HashMap::new()))),
+        held_set: Mutex::new(api::HeldSet::default()),
+        active_overlays: Mutex::new(Vec::new()),
     });
     install_om_api(&lua, Arc::clone(&state))?;
     Ok((lua, state))
@@ -400,7 +411,8 @@ fn finalize_task_result(
     declared_retryable: bool,
     exec: mlua::Result<Value>,
 ) -> EngineResult<TaskResult> {
-    // 结束时释放采集会话。
+    // 结束时无条件释放所有尚未抬起的按键/鼠标按钮，并关闭采集会话。
+    state.release_all_held();
     if let Ok(mut cap) = state.capture.lock() {
         cap.close();
     }

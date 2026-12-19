@@ -1,7 +1,10 @@
 use super::{InputBackend, MouseButton};
 use crate::{error::EngineResult, geometry::NormPoint, target::WindowTarget};
 use serde::Serialize;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 
 /// 虚拟输入记录的事件，坐标为归一化值。
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -11,6 +14,7 @@ pub enum InputEvent {
     MouseButton { button: MouseButton, down: bool, x: f32, y: f32 },
     Wheel { x: f32, y: f32, detents: i16 },
     Key { vk: u16, down: bool },
+    Text { text: String },
 }
 
 type Observer = Box<dyn Fn(&InputEvent) + Send + Sync>;
@@ -20,6 +24,7 @@ type Observer = Box<dyn Fn(&InputEvent) + Send + Sync>;
 pub struct VirtualInput {
     log: Arc<Mutex<Vec<InputEvent>>>,
     observer: Option<Observer>,
+    cursor_guard_enabled: AtomicBool,
 }
 
 impl VirtualInput {
@@ -84,5 +89,16 @@ impl InputBackend for VirtualInput {
     }
     fn key_event(&self, _target: &WindowTarget, vk: u16, down: bool) -> EngineResult<()> {
         self.record(InputEvent::Key { vk, down })
+    }
+    fn input_text(&self, _target: &WindowTarget, text: &str) -> EngineResult<()> {
+        self.record(InputEvent::Text {
+            text: text.to_string(),
+        })
+    }
+    fn set_cursor_guard(&self, enabled: bool) {
+        self.cursor_guard_enabled.store(enabled, Ordering::Release);
+    }
+    fn cursor_guard_enabled(&self) -> bool {
+        self.cursor_guard_enabled.load(Ordering::Acquire)
     }
 }

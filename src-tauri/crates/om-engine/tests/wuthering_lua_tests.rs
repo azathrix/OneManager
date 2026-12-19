@@ -199,6 +199,8 @@ fn make_request(
         preview_enabled: Arc::new(AtomicBool::new(false)),
         sink,
         declared_retryable,
+        is_test_mode: true,
+        session_store: None,
     }
 }
 
@@ -1921,6 +1923,7 @@ fn wuthering_resident_assist_stops_cleanly_on_cancel() {
                     MouseButton::Left => 0,
                     MouseButton::Right => 1,
                     MouseButton::Middle => 2,
+                    MouseButton::XButton1 | MouseButton::XButton2 => continue,
                 };
                 held_mouse[idx] += if *down { 1 } else { -1 };
             }
@@ -3011,6 +3014,8 @@ fn make_real_screenshot_request(
         preview_enabled: Arc::new(AtomicBool::new(false)),
         sink,
         declared_retryable: false,
+        is_test_mode: true,
+        session_store: None,
     }
 }
 

@@ -12,6 +12,12 @@ local M = {}
 
 local P = char_db.SWITCH_PRIORITY
 local DEFAULT_TEAM = { "generic", "sanhua", "verina" }
+local COMBAT_STOP_SENTINEL = "__OM_COMBAT_STOP__"
+
+local MULTI_RES_FEATURE_ALIASES = {
+  has_target = { "has_target", "has_target_1600x900", "has_target_cloud" },
+  no_target = { "no_target", "no_target_4k", "no_target_1600x900", "no_target_cloud" },
+}
 
 local TEAM_PRESET_DEFAULTS = {
   team1 = {
@@ -273,9 +279,44 @@ function M.new_state(cfg, opts)
     freeze_durations = {},
     support_chain_without_intro = 0,
     in_liberation = false,
+    throw_on_stop = false,
+    cached_frame = nil,
+    cached_frame_at = -1,
     combat_start = os.clock(),
     now_fn = type(opts.now_fn) == "function" and opts.now_fn or os.clock,
   }
+end
+
+--- 释放单帧缓存，在输入动作或休眠推进画面后调用（1:1 对齐 OK-WW next_frame 帧生命周期）。
+function M.invalidate_frame(state)
+  if type(state) ~= "table" or state.cached_frame == nil then
+    return
+  end
+  local old = state.cached_frame
+  state.cached_frame = nil
+  state.cached_frame_at = -1
+  pcall(function()
+    if old ~= nil and old.close ~= nil then
+      old:close()
+    end
+  end)
+end
+
+--- 获取当前决策周期缓存帧（默认 45ms 内同一拍多次模板/颜色/协奏查询共享同一帧，避免重复 WGC 抓帧）。
+function M.get_frame(state, max_age_sec)
+  if type(state) ~= "table" then
+    return om.window.capture()
+  end
+  local now = state.now_fn()
+  local limit = tonumber(max_age_sec) or 0.045
+  if state.cached_frame ~= nil and state.cached_frame_at >= 0 and (now - state.cached_frame_at) <= limit then
+    return state.cached_frame
+  end
+  M.invalidate_frame(state)
+  local f = om.window.capture()
+  state.cached_frame = f
+  state.cached_frame_at = now
+  return f
 end
 
 --- 记录冻结/大招演出时长（1:1 对齐 OK-WW BaseCombatTask.add_freeze_duration）。
@@ -902,27 +943,44 @@ function M.build_context(cfg, stop_fn, state)
     return false
   end
 
+  local function abort_if_needed()
+    if st.throw_on_stop then
+      M.invalidate_frame(st)
+      error(COMBAT_STOP_SENTINEL, 0)
+    end
+    return false
+  end
+
   local function sleep(ms)
     local remaining = math.max(0, math.floor(tonumber(ms) or 0))
+    if remaining == 0 and is_done() then
+      return abort_if_needed()
+    end
     while remaining > 0 do
       if is_done() then
-        return false
+        return abort_if_needed()
       end
       local slice = math.min(remaining, 100)
+      M.invalidate_frame(st)
       om.task.sleep(slice)
       remaining = remaining - slice
     end
-    return not is_done()
+    M.invalidate_frame(st)
+    if is_done() then
+      return abort_if_needed()
+    end
+    return true
   end
 
   local function press(key_name, wait_ms)
     if is_done() then
-      return false
+      return abort_if_needed()
     end
     local k = tostring(key_name or "")
     if k == "" then
       return not is_done()
     end
+    M.invalidate_frame(st)
     local upper = k:upper()
     if upper == "LMB" or upper == "MOUSE_LEFT" then
       om.input.click(0.5, 0.5, { button = "left" })
@@ -936,7 +994,10 @@ function M.build_context(cfg, stop_fn, state)
     if wait_ms and wait_ms > 0 then
       return sleep(wait_ms)
     end
-    return not is_done()
+    if is_done() then
+      return abort_if_needed()
+    end
+    return true
   end
 
   local function click_attack(times, interval_ms)
@@ -944,7 +1005,7 @@ function M.build_context(cfg, stop_fn, state)
     local gap = math.max(40, math.floor(tonumber(interval_ms) or 180))
     for i = 1, count do
       if is_done() then
-        return false
+        return abort_if_needed()
       end
       press(keys.basic, 0)
       if i < count then
@@ -958,42 +1019,56 @@ function M.build_context(cfg, stop_fn, state)
 
   local function hold_attack(ms)
     if is_done() then
-      return false
+      return abort_if_needed()
     end
+    M.invalidate_frame(st)
     local duration = math.max(80, math.floor(tonumber(ms) or 700))
     local upper = tostring(keys.basic or "LMB"):upper()
     if upper == "LMB" or upper == "MOUSE_LEFT" then
       om.input.hold_mouse(0.5, 0.5, duration, { button = "left" }, function()
+        M.invalidate_frame(st)
         return not is_done()
       end)
     elseif upper == "RMB" or upper == "MOUSE_RIGHT" then
       om.input.hold_mouse(0.5, 0.5, duration, { button = "right" }, function()
+        M.invalidate_frame(st)
         return not is_done()
       end)
     else
       om.input.hold_key(keys.basic, duration, function()
+        M.invalidate_frame(st)
         return not is_done()
       end)
     end
-    return not is_done()
+    M.invalidate_frame(st)
+    if is_done() then
+      return abort_if_needed()
+    end
+    return true
   end
 
   local function hold_skill(ms)
     if is_done() then
-      return false
+      return abort_if_needed()
     end
+    M.invalidate_frame(st)
     local duration = math.max(80, math.floor(tonumber(ms) or 650))
     om.input.hold_key(keys.skill, duration, function()
+      M.invalidate_frame(st)
       return not is_done()
     end)
-    return not is_done()
+    M.invalidate_frame(st)
+    if is_done() then
+      return abort_if_needed()
+    end
+    return true
   end
 
   local function box_highlighted(name)
     if not st.is_real_mode then
       return true
     end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     local box = ui.hud_box("box_" .. tostring(name), frame)
     if box == nil then
       return true
@@ -1013,7 +1088,7 @@ function M.build_context(cfg, stop_fn, state)
     if target == nil then
       return 0
     end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     return M.measure_con_arc(st, frame, target)
   end
 
@@ -1028,7 +1103,7 @@ function M.build_context(cfg, stop_fn, state)
     if not st.is_real_mode then
       return true, 1, 3
     end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     return ui.is_in_team(frame)
   end
 
@@ -1040,7 +1115,7 @@ function M.build_context(cfg, stop_fn, state)
     local limit = tonumber(timeout_sec) or 2.0
     while (st.now_fn() - t0) < limit do
       if is_done() then
-        return false
+        return abort_if_needed()
       end
       local ok_t = is_in_team()
       if ok_t then
@@ -1057,7 +1132,7 @@ function M.build_context(cfg, stop_fn, state)
     if not st.is_real_mode then
       return false
     end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     return M.has_cd(st, frame, box_name, char_obj and char_obj.index or 1)
   end
 
@@ -1066,7 +1141,7 @@ function M.build_context(cfg, stop_fn, state)
       return true
     end
     local use_color = (check_color ~= false)
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     if use_color then
       local box = ui.hud_box("box_" .. tostring(skill_name), frame)
       if box ~= nil then
@@ -1095,7 +1170,7 @@ function M.build_context(cfg, stop_fn, state)
     if not st.is_real_mode then
       return false
     end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     return ui.is_forte_full(frame)
   end
 
@@ -1569,27 +1644,33 @@ function M.build_context(cfg, stop_fn, state)
     opts = type(opts) == "table" and opts or {}
     local btn = (opts.key == "right" or opts.button == "right") and "right"
       or ((opts.key == "middle" or opts.button == "middle") and "middle" or "left")
-    if is_done() then return false end
+    if is_done() then return abort_if_needed() end
+    M.invalidate_frame(st)
     om.input.click(0.5, 0.5, { button = btn })
     if interval_sec and interval_sec > 0 then
       return sleep(math.floor(interval_sec * 1000))
     end
-    return not is_done()
+    if is_done() then return abort_if_needed() end
+    return true
   end
 
   local function hold_key_sec(key_name, duration_sec, cond_fn)
-    if is_done() then return false end
+    if is_done() then return abort_if_needed() end
     local ms = math.max(50, math.floor((tonumber(duration_sec) or 0.5) * 1000))
     local k = tostring(key_name or "")
     if k == "" then return not is_done() end
+    M.invalidate_frame(st)
     om.input.hold_key(k, ms, function()
+      M.invalidate_frame(st)
       if is_done() then return false end
       if type(cond_fn) == "function" then
         return cond_fn() ~= false
       end
       return true
     end)
-    return not is_done()
+    M.invalidate_frame(st)
+    if is_done() then return abort_if_needed() end
+    return true
   end
 
   local function continues_right_click(_char_obj, duration_sec, opts)
@@ -1610,7 +1691,8 @@ function M.build_context(cfg, stop_fn, state)
     end
     local t0 = st.now_fn()
     while (st.now_fn() - t0) < dur do
-      if is_done() then return false end
+      if is_done() then return abort_if_needed() end
+      M.invalidate_frame(st)
       om.input.click(0.5, 0.5, { button = "right" })
       if not sleep(math.max(40, math.floor(interval_sec * 1000))) then
         return false
@@ -1624,7 +1706,7 @@ function M.build_context(cfg, stop_fn, state)
     local gap_ms = math.max(40, math.floor((tonumber(interval_sec) or 0.1) * 1000))
     local t0 = st.now_fn()
     while (st.now_fn() - t0) < dur do
-      if is_done() then return false end
+      if is_done() then return abort_if_needed() end
       press(key_name, gap_ms)
     end
     return not is_done()
@@ -1636,11 +1718,12 @@ function M.build_context(cfg, stop_fn, state)
     local limit = tonumber(timeout_sec) or 1.0
     local interval_ms = math.max(40, math.floor((tonumber(opts.interval) or 0.09) * 1000))
     if limit <= 0 then
+      if is_done() then return abort_if_needed() end
       return cond_fn() and true or false
     end
     local t0 = st.now_fn()
     while (st.now_fn() - t0) < limit do
-      if is_done() then return false end
+      if is_done() then return abort_if_needed() end
       if type(opts.pre_action) == "function" then opts.pre_action() end
       if cond_fn() then return true end
       if type(opts.post_action) == "function" then opts.post_action() end
@@ -1659,7 +1742,7 @@ function M.build_context(cfg, stop_fn, state)
 
   local function color_percent(box_or_name, color_range)
     if not st.is_real_mode then return 0 end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     local box = resolve_box(box_or_name, frame)
     if box == nil then return 0 end
     local ok, ratio = pcall(om.vision.color_percent, frame, box, color_range or char_db.TEXT_WHITE_COLOR)
@@ -1674,7 +1757,7 @@ function M.build_context(cfg, stop_fn, state)
 
   local function ring_coverage(box_or_name, opts)
     if not st.is_real_mode then return 0 end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     local box = resolve_box(box_or_name, frame)
     if box == nil then return 0 end
     local ok, cov = pcall(om.vision.ring_color_coverage, frame, box, opts or {})
@@ -1684,7 +1767,7 @@ function M.build_context(cfg, stop_fn, state)
 
   local function pixel_rgb(x, y, rw, rh)
     if not st.is_real_mode then return 0, 0, 0 end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     local ax, ay = ui.adapt_point(x, y, frame)
     local ok, r, g, b
     if rw and rh then
@@ -1699,11 +1782,23 @@ function M.build_context(cfg, stop_fn, state)
 
   local function find_one(name_or_list, opts)
     if not st.is_real_mode then return nil end
-    local frame <close> = om.window.capture()
-    local names = type(name_or_list) == "table" and name_or_list or { tostring(name_or_list) }
+    local frame = M.get_frame(st)
+    local raw_names = type(name_or_list) == "table" and name_or_list or { tostring(name_or_list) }
     local avail = {}
-    for _, n in ipairs(names) do
-      if pcall(om.asset.feature, n) then avail[#avail + 1] = n end
+    local seen = {}
+    for _, n in ipairs(raw_names) do
+      local expanded = MULTI_RES_FEATURE_ALIASES[n]
+      if expanded ~= nil then
+        for _, en in ipairs(expanded) do
+          if not seen[en] and pcall(om.asset.feature, en) then
+            seen[en] = true
+            avail[#avail + 1] = en
+          end
+        end
+      elseif not seen[n] and pcall(om.asset.feature, n) then
+        seen[n] = true
+        avail[#avail + 1] = n
+      end
     end
     if #avail == 0 then return nil end
     local q = { max_results = 1 }
@@ -1730,7 +1825,7 @@ function M.build_context(cfg, stop_fn, state)
 
   local function ocr_box(box_or_name, opts)
     if not st.is_real_mode then return {} end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     local box = resolve_box(box_or_name, frame)
     if box == nil then return {} end
     local q = { box = box }
@@ -1784,7 +1879,7 @@ function M.build_context(cfg, stop_fn, state)
       return false
     end
     if not st.is_real_mode then return false end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     if ui.find_pick_up_f(frame) ~= nil then
       press(keys.interact, 50)
       return true
@@ -1794,7 +1889,7 @@ function M.build_context(cfg, stop_fn, state)
 
   local function has_long_action()
     if not st.is_real_mode then return true end
-    local frame <close> = om.window.capture()
+    local frame = M.get_frame(st)
     return ui.has_target_enemy_long(frame)
   end
 
@@ -1873,7 +1968,7 @@ function M.build_context(cfg, stop_fn, state)
     has_cd = has_cd,
     get_cd = function(char_obj, box_name)
       if not st.is_real_mode then return 0 end
-      local frame <close> = om.window.capture()
+      local frame = M.get_frame(st)
       return M.get_cd(st, frame, box_name, char_obj and char_obj.index or 1)
     end,
     shorekeeper_auto_dodge = function(condition_fn)
@@ -2201,7 +2296,34 @@ function M.run_fight(opts)
   local static_streak = 0
   local no_target_since = nil
   local last_relock_at = start_clock
+  local last_settle_ocr_at = -1
+  local empty_lines = {}
   local no_target_grace_sec = (cfg.step_timeout_ms < 5000) and 0.0 or (tonumber(opts.no_target_grace_sec) or 6.0)
+
+  local function handle_no_target_state(frame, lines, now, initial_check)
+    if auto_lock and not initial_check and (now - last_relock_at) >= 1.2 then
+      last_relock_at = now
+      om.task.log("info", "战斗中未锁敌（no_target），发送中键尝试重新锁敌")
+      M.invalidate_frame(st)
+      om.input.click(0.5, 0.5, { button = "middle" })
+    end
+    if initial_check
+      or (frame ~= nil and ui.has_challenge_p(frame))
+      or (keep_fighting_when ~= nil and keep_fighting_when(frame, lines))
+    then
+      no_target_since = nil
+      return false
+    end
+    if no_target_since == nil then
+      no_target_since = now
+      om.task.log("info", string.format("检测到脱战图标（no_target），进入 %.1fs 宽限计时", no_target_grace_sec))
+    end
+    if (now - no_target_since) >= no_target_grace_sec then
+      finished_reason = "no_target"
+      return true
+    end
+    return false
+  end
 
   local function poll_stop_state(force, initial_check)
     if finished_reason ~= nil then
@@ -2221,6 +2343,61 @@ function M.run_fight(opts)
     end
     last_check_at = now
 
+    -- 实机零全屏 OCR 极速通道（1:1 参考 OK-WW：右侧队标在场时只走纯模板判定，不跑 ~250ms 全屏 OCR 阻塞连招）。
+    if st.is_real_mode and idle_frames_limit == 0 then
+      local frame = M.get_frame(st, 0.025)
+      if stop_when ~= nil then
+        local hit, custom_reason = stop_when(frame, empty_lines)
+        if hit then
+          finished_reason = type(custom_reason) == "string" and custom_reason ~= "" and custom_reason or "stop_when"
+          return true
+        end
+      end
+
+      local in_team_hud = ui.is_in_team(frame)
+      if not in_team_hud and ui.has_revive_popup(frame) then
+        om.task.log("info", "战斗结束判定触发：char_dead（复苏弹窗模板命中）")
+        finished_reason = "char_dead"
+        return true
+      end
+
+      if in_team_hud then
+        if ui.has_locked_target(frame) or ui.has_target_enemy_long(frame) then
+          no_target_since = nil
+          return false
+        end
+        if ui.has_no_target(frame) then
+          return handle_no_target_state(frame, empty_lines, now, initial_check)
+        end
+        no_target_since = nil
+        return false
+      end
+
+      -- 右侧队标消失：若处于大招特写动画期直接放行；否则低频（>=1.0s）做一次 OCR 检查结算或非战斗弹窗。
+      if st.in_liberation then
+        return false
+      end
+      if not initial_check and last_settle_ocr_at >= 0 and (now - last_settle_ocr_at) < 1.0 then
+        return false
+      end
+      last_settle_ocr_at = now
+      local lines = ui.ocr_lines(frame)
+      if stop_when ~= nil then
+        local hit, custom_reason = stop_when(frame, lines)
+        if hit then
+          finished_reason = type(custom_reason) == "string" and custom_reason ~= "" and custom_reason or "stop_when"
+          return true
+        end
+      end
+      local fighting, reason = M.in_combat(frame, lines)
+      if not fighting and reason ~= "no_target" then
+        om.task.log("info", "战斗结束判定触发：" .. tostring(reason))
+        finished_reason = reason
+        return true
+      end
+      return false
+    end
+
     local frame <close> = om.window.capture()
     local lines = ui.ocr_lines(frame)
 
@@ -2235,24 +2412,7 @@ function M.run_fight(opts)
     local fighting, reason = M.in_combat(frame, lines)
     if not fighting then
       if reason == "no_target" then
-        if auto_lock and not initial_check and (now - last_relock_at) >= 1.2 then
-          last_relock_at = now
-          om.task.log("info", "战斗中未锁敌（no_target），发送中键尝试重新锁敌")
-          om.input.click(0.5, 0.5, { button = "middle" })
-        end
-        if initial_check or (keep_fighting_when ~= nil and keep_fighting_when(frame, lines)) then
-          no_target_since = nil
-          return false
-        end
-        if no_target_since == nil then
-          no_target_since = now
-          om.task.log("info", string.format("检测到脱战图标（no_target），进入 %.1fs 宽限计时", no_target_grace_sec))
-        end
-        if (now - no_target_since) >= no_target_grace_sec then
-          finished_reason = "no_target"
-          return true
-        end
-        return false
+        return handle_no_target_state(frame, lines, now, initial_check)
       end
       om.task.log("info", "战斗结束判定触发：" .. tostring(reason))
       finished_reason = reason
@@ -2356,7 +2516,16 @@ function M.run_fight(opts)
         ctx.switch_next_char(cur_char)
       else
         cur_char.last_perform = st.now_fn()
-        char_logic.perform(cur_char, ctx)
+        st.throw_on_stop = true
+        local ok_perf, perf_err = pcall(char_logic.perform, cur_char, ctx)
+        st.throw_on_stop = false
+        if not ok_perf then
+          if tostring(perf_err):find(COMBAT_STOP_SENTINEL, 1, true) ~= nil then
+            break
+          end
+          M.invalidate_frame(st)
+          error(perf_err)
+        end
       end
     else
       -- 快速模拟测试模式：保持确定性 1→2→3 槽位轮换
@@ -2399,6 +2568,7 @@ function M.run_fight(opts)
       end
     end
   end
+  M.invalidate_frame(st)
 
   local elapsed_ms = math.floor((os.clock() - start_clock) * 1000)
   if finished_reason == "cancelled" then
@@ -2493,7 +2663,13 @@ function M.step_tick(session, max_ms)
     return false
   end
   cur_char.last_perform = st.now_fn()
-  char_logic.perform(cur_char, session.ctx)
+  st.throw_on_stop = true
+  local ok_perf, perf_err = pcall(char_logic.perform, cur_char, session.ctx)
+  st.throw_on_stop = false
+  M.invalidate_frame(st)
+  if not ok_perf and tostring(perf_err):find(COMBAT_STOP_SENTINEL, 1, true) == nil then
+    error(perf_err)
+  end
   return not om.task.is_cancelled()
 end
 
@@ -2503,6 +2679,7 @@ function M.end_session(session)
     return
   end
   local st = session.state
+  st.throw_on_stop = false
   if session.ctx ~= nil then
     session.set_deadline(os.clock() + 3.0)
     for _, c in ipairs(st.chars) do
@@ -2517,6 +2694,7 @@ function M.end_session(session)
       pcall(char_logic.reset_char, c)
     end
   end
+  M.invalidate_frame(st)
 end
 
 function M.run_combat_task(step_id, params)

@@ -652,6 +652,13 @@ function M.feature_box(feature_name, frame)
   if not ok_f or type(feat) ~= "table" or type(feat.box) ~= "table" then
     return nil
   end
+  -- 3D 场地悬浮图标（如领奖花、深塔起点）可出现在全屏任意位置，不做上下裁剪。
+  if feature_name == "treasure_icon"
+    or feature_name == "abyss_start_marker"
+    or feature_name == "abyss_tower_start_marker"
+  then
+    return feat.box
+  end
   local anchor = HUD_BOX_ANCHORS[feature_name]
   if anchor ~= nil then
     return M.adapt_box(feat.box, frame, anchor[1], anchor[2])
@@ -803,6 +810,43 @@ function M.has_target_enemy_long(frame)
   local abox = M.feature_box("target_enemy_long_inner", frame)
   if abox ~= nil then q.box = abox end
   local ok, matched = pcall(om.vision.find_template, frame, "target_enemy_long_inner", q)
+  return ok and type(matched) == "table" and #matched > 0
+end
+
+--- 检测右侧已锁敌红/橙骷髅图标（兼容 4K / 1600x900 / 云游戏变体）。
+local HAS_TARGET_FEATURES = { "has_target", "has_target_1600x900", "has_target_cloud" }
+function M.has_locked_target(frame)
+  if frame == nil then
+    return false
+  end
+  local names = {}
+  for _, name in ipairs(HAS_TARGET_FEATURES) do
+    if pcall(om.asset.feature, name) then
+      names[#names + 1] = name
+    end
+  end
+  if #names == 0 then
+    return false
+  end
+  local q = { max_results = 1 }
+  local abox = M.feature_box(names[1], frame)
+  if abox ~= nil then q.box = abox end
+  local ok, matched = pcall(om.vision.find_template, frame, names, q)
+  return ok and type(matched) == "table" and #matched > 0
+end
+
+--- 检测全队阵亡复苏确认按钮模板（零 OCR 毫秒级判定）。
+function M.has_revive_popup(frame)
+  if frame == nil then
+    return false
+  end
+  if not pcall(om.asset.feature, "revive_confirm_hcenter_vcenter") then
+    return false
+  end
+  local q = { max_results = 1, threshold = 0.78 }
+  local abox = M.feature_box("revive_confirm_hcenter_vcenter", frame)
+  if abox ~= nil then q.box = abox end
+  local ok, matched = pcall(om.vision.find_template, frame, "revive_confirm_hcenter_vcenter", q)
   return ok and type(matched) == "table" and #matched > 0
 end
 

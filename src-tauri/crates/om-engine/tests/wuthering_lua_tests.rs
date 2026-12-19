@@ -221,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.20");
+    assert_eq!(pkg.manifest.version, "0.4.21");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 13);
@@ -3659,7 +3659,7 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     let manifest_json: Value =
         serde_json::from_str(&fs::read_to_string(pack_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest_json["version"], "0.4.20");
+    assert_eq!(manifest_json["version"], "0.4.21");
     let fields = manifest_json["settingsSchema"]["fields"]
         .as_array()
         .expect("settingsSchema.fields 应为数组");
@@ -3697,14 +3697,44 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     )
     .unwrap();
     assert!(
-        features.features.len() >= 81,
-        "features.json 应至少包含 81 项模板特征，实际 {}",
+        features.features.len() >= 139,
+        "features.json 应至少包含 139 项 OK-WW 模板特征，实际 {}",
         features.features.len()
     );
-    assert!(
-        features.features.contains_key("map_way_point"),
-        "features.json 缺少 map_way_point 模板特征"
-    );
+    for required_feat in [
+        "map_way_point",
+        "treasure_icon",
+        "mouse_forte",
+        "e_forte",
+        "has_target",
+        "has_target_1600x900",
+        "has_target_cloud",
+        "hsin_h1",
+        "hsin_h2",
+        "hsin_lib1",
+        "hsin_lib2",
+        "suoming_forte_e",
+        "lily_heavy",
+        "lily_liberation",
+        "lily_slumberland",
+        "camellya_budding",
+        "luhesi_lib",
+        "revive_confirm_hcenter_vcenter",
+    ] {
+        assert!(
+            features.features.contains_key(required_feat),
+            "features.json 缺少关键模板特征 {required_feat}"
+        );
+    }
+    // 逐张解码全部 139+ 张 PNG 模板，确保零坏图、零尺寸或参考分辨率错误
+    for (fname, spec) in &features.features {
+        om_engine::vision::TemplateImage::from_file_with_ref(
+            &pack_dir.join("assets").join(&spec.template),
+            spec.ref_width.unwrap_or(features.reference_width),
+            spec.ref_height.unwrap_or(features.reference_height),
+        )
+        .unwrap_or_else(|e| panic!("解码特征模板 {fname} ({}) 失败：{e}", spec.template));
+    }
     for nt in ["no_target", "no_target_4k", "no_target_1600x900", "no_target_cloud"] {
         assert!(
             features.features.contains_key(nt),
@@ -3856,6 +3886,31 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
       assert(type(combat.detect_world_combat) == "function")
       assert(type(combat.create_session) == "function" and type(combat.step_tick) == "function" and type(combat.end_session) == "function")
       assert(type(combat.switch_healer) == "function")
+      assert(type(combat.get_frame) == "function" and type(combat.invalidate_frame) == "function")
+      assert(ui.has_locked_target(nil) == false and ui.has_revive_popup(nil) == false)
+
+      -- 验证单帧缓存复用与 throw_on_stop 脱战异常秒断
+      local cache_clock = 10.0
+      local cache_st = combat.new_state({{ step_timeout_ms = 12000 }}, {{ stateful = true, now_fn = function() return cache_clock end }})
+      local f1 = combat.get_frame(cache_st, 0.05)
+      local f2 = combat.get_frame(cache_st, 0.05)
+      assert(f1 ~= nil and f1 == f2, "45ms 窗口内 combat.get_frame 应复用同一缓存帧")
+      combat.invalidate_frame(cache_st)
+      assert(cache_st.cached_frame == nil, "invalidate_frame 后缓存帧应清空")
+
+      local abort_now = false
+      local abort_st = combat.new_state({{ step_timeout_ms = 12000 }}, {{ stateful = true }})
+      abort_st.throw_on_stop = true
+      local abort_ctx = combat.build_context({{ step_timeout_ms = 12000 }}, function() return abort_now end, abort_st)
+      local t_abort0 = os.clock()
+      abort_now = true
+      local ok_ab, err_ab = pcall(function()
+        abort_ctx.continues_click_until(nil, function() return false end, 15.0, 0.1)
+      end)
+      abort_st.throw_on_stop = false
+      assert(ok_ab == false and tostring(err_ab):find("__OM_COMBAT_STOP__", 1, true) ~= nil, "throw_on_stop 应立即抛出哨兵打断 15s 长循环")
+      assert((os.clock() - t_abort0) < 0.2, "脱战秒断耗时应小于 0.2s")
+
       local sess = combat.create_session({{ team = {{ "hsin", "suoming", "lily" }}, auto_lock = false }})
       assert(combat.step_tick(sess, 400) == true)
       combat.end_session(sess)

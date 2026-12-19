@@ -169,6 +169,66 @@
       "y": 0.86,
       "w": 0.06,
       "h": 0.07
+    },
+    "box_extra_action": {
+      "x": 0.6734,
+      "y": 0.8546,
+      "w": 0.0977,
+      "h": 0.0745
+    },
+    "box_forte_1": {
+      "x": 0.4409,
+      "y": 0.9227,
+      "w": 0.0089,
+      "h": 0.0144
+    },
+    "box_forte_2": {
+      "x": 0.4917,
+      "y": 0.9218,
+      "w": 0.0091,
+      "h": 0.0134
+    },
+    "box_forte_3": {
+      "x": 0.5396,
+      "y": 0.9218,
+      "w": 0.0094,
+      "h": 0.0148
+    },
+    "box_luhesi_lib": {
+      "x": 0.9333,
+      "y": 0.8736,
+      "w": 0.024,
+      "h": 0.031
+    },
+    "box_target_enemy": {
+      "x": 0.7466,
+      "y": 0.8856,
+      "w": 0.0169,
+      "h": 0.0306
+    },
+    "box_target_enemy_inner": {
+      "x": 0.751,
+      "y": 0.8963,
+      "w": 0.007,
+      "h": 0.0106
+    },
+    "box_target_mouse": {
+      "x": 0.749,
+      "y": 0.919,
+      "w": 0.0122,
+      "h": 0.0231
+    },
+    "target_box_long2": {
+      "x": 0.6464,
+      "y": 0.8838,
+      "w": 0.0182,
+      "h": 0.0329
+    },
+    "target_box_short": {
+      "x": 0.7948,
+      "y": 0.8852,
+      "w": 0.0208,
+      "h": 0.0352
     }
   },
   "features": {
@@ -1208,6 +1268,760 @@
       "refWidth": 1920,
       "refHeight": 1080,
       "description": "大世界地图小型信标图标（用于角色倒下后自动传送回血复活）"
+    },
+    "luhesi_lib": {
+      "template": "templates/okww/luhesi_lib.png",
+      "box": {
+        "x": 0.9033,
+        "y": 0.8436,
+        "w": 0.084,
+        "h": 0.091
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 角色技能模板：luhesi_lib"
+    },
+    "Augusta_jump_attack": {
+      "template": "templates/okww/Augusta_jump_attack.png",
+      "box": {
+        "x": 0.6909,
+        "y": 0.84,
+        "w": 0.1103,
+        "h": 0.1094
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：Augusta_jump_attack"
+    },
+    "Augusta_lib1": {
+      "template": "templates/okww/Augusta_lib1.png",
+      "box": {
+        "x": 0.8886,
+        "y": 0.84,
+        "w": 0.1114,
+        "h": 0.108
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：Augusta_lib1"
+    },
+    "Augusta_lib2": {
+      "template": "templates/okww/Augusta_lib2.png",
+      "box": {
+        "x": 0.8886,
+        "y": 0.84,
+        "w": 0.1114,
+        "h": 0.108
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：Augusta_lib2"
+    },
+    "abyss_start_marker": {
+      "template": "templates/okww/abyss_start_marker.png",
+      "box": {
+        "x": 0.1,
+        "y": 0.1,
+        "w": 0.8,
+        "h": 0.78
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：abyss_start_marker"
+    },
+    "abyss_tower_start_marker": {
+      "template": "templates/okww/abyss_tower_start_marker.png",
+      "box": {
+        "x": 0.1,
+        "y": 0.1,
+        "w": 0.8,
+        "h": 0.78
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：abyss_tower_start_marker"
+    },
+    "aemeath_e1": {
+      "template": "templates/okww/aemeath_e1.png",
+      "box": {
+        "x": 0.7849,
+        "y": 0.8349,
+        "w": 0.1212,
+        "h": 0.1117
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：aemeath_e1"
+    },
+    "aemeath_e2": {
+      "template": "templates/okww/aemeath_e2.png",
+      "box": {
+        "x": 0.7881,
+        "y": 0.8372,
+        "w": 0.1163,
+        "h": 0.1112
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：aemeath_e2"
+    },
+    "aemeath_human_heavy": {
+      "template": "templates/okww/aemeath_human_heavy.png",
+      "box": {
+        "x": 0.6889,
+        "y": 0.8358,
+        "w": 0.1134,
+        "h": 0.1177
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：aemeath_human_heavy"
+    },
+    "aemeath_lib2": {
+      "template": "templates/okww/aemeath_lib2.png",
+      "box": {
+        "x": 0.8899,
+        "y": 0.84,
+        "w": 0.1101,
+        "h": 0.1089
+      },
+      "threshold": 0.75,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 战斗与状态模板：aemeath_lib2"
+    },
+    "camellya_budding": {
+      "template": "templates/okww/camellya_budding.png",
+      "box": {
+        "x": 0.3688,
+        "y": 0.8895,
+        "w": 0.097,
+        "h": 0.0839
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：camellya_budding"
+    },
+    "denia_end_lib": {
+      "template": "templates/okww/denia_end_lib.png",
+      "box": {
+        "x": 0.8907,
+        "y": 0.8381,
+        "w": 0.1082,
+        "h": 0.1103
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：denia_end_lib"
+    },
+    "douling_gen": {
+      "template": "templates/okww/douling_gen.png",
+      "box": {
+        "x": 0.4586,
+        "y": 0.7928,
+        "w": 0.1061,
+        "h": 0.1015
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：douling_gen"
+    },
+    "douling_zhen": {
+      "template": "templates/okww/douling_zhen.png",
+      "box": {
+        "x": 0.4251,
+        "y": 0.7928,
+        "w": 0.1061,
+        "h": 0.1015
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：douling_zhen"
+    },
+    "e": {
+      "template": "templates/okww/e.png",
+      "box": {
+        "x": 0.7961,
+        "y": 0.8983,
+        "w": 0.0981,
+        "h": 0.0825
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：e"
+    },
+    "e_forte": {
+      "template": "templates/okww/e_forte.png",
+      "box": {
+        "x": 0.5485,
+        "y": 0.8881,
+        "w": 0.0957,
+        "h": 0.0811
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：e_forte"
+    },
+    "edge_levitator": {
+      "template": "templates/okww/edge_levitator.png",
+      "box": {
+        "x": 0.7402,
+        "y": 0.8386,
+        "w": 0.1114,
+        "h": 0.108
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：edge_levitator"
+    },
+    "forte_cartethyia_space": {
+      "template": "templates/okww/forte_cartethyia_space.png",
+      "box": {
+        "x": 0.5529,
+        "y": 0.8872,
+        "w": 0.1069,
+        "h": 0.082
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：forte_cartethyia_space"
+    },
+    "forte_cartethyia_sword1": {
+      "template": "templates/okww/forte_cartethyia_sword1.png",
+      "box": {
+        "x": 0.3961,
+        "y": 0.8817,
+        "w": 0.1009,
+        "h": 0.0922
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：forte_cartethyia_sword1"
+    },
+    "forte_cartethyia_sword2": {
+      "template": "templates/okww/forte_cartethyia_sword2.png",
+      "box": {
+        "x": 0.4443,
+        "y": 0.8835,
+        "w": 0.102,
+        "h": 0.0876
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：forte_cartethyia_sword2"
+    },
+    "forte_cartethyia_sword3": {
+      "template": "templates/okww/forte_cartethyia_sword3.png",
+      "box": {
+        "x": 0.4935,
+        "y": 0.8821,
+        "w": 0.1017,
+        "h": 0.0894
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：forte_cartethyia_sword3"
+    },
+    "has_target": {
+      "template": "templates/okww/has_target.png",
+      "box": {
+        "x": 0.68,
+        "y": 0.86,
+        "w": 0.11,
+        "h": 0.08
+      },
+      "threshold": 0.78,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：has_target"
+    },
+    "has_target_1600x900": {
+      "template": "templates/okww/has_target_1600x900.png",
+      "box": {
+        "x": 0.68,
+        "y": 0.86,
+        "w": 0.11,
+        "h": 0.08
+      },
+      "threshold": 0.78,
+      "refWidth": 1600,
+      "refHeight": 900,
+      "description": "OK-WW 战斗与状态模板：has_target_1600x900"
+    },
+    "has_target_cloud": {
+      "template": "templates/okww/has_target_cloud.png",
+      "box": {
+        "x": 0.68,
+        "y": 0.86,
+        "w": 0.11,
+        "h": 0.08
+      },
+      "threshold": 0.78,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 战斗与状态模板：has_target_cloud"
+    },
+    "hiyuki_left": {
+      "template": "templates/okww/hiyuki_left.png",
+      "box": {
+        "x": 0.6394,
+        "y": 0.8405,
+        "w": 0.1137,
+        "h": 0.1103
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：hiyuki_left"
+    },
+    "hiyuki_lib_forte": {
+      "template": "templates/okww/hiyuki_lib_forte.png",
+      "box": {
+        "x": 0.5527,
+        "y": 0.8798,
+        "w": 0.0989,
+        "h": 0.0844
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：hiyuki_lib_forte"
+    },
+    "hiyuki_right": {
+      "template": "templates/okww/hiyuki_right.png",
+      "box": {
+        "x": 0.6891,
+        "y": 0.8414,
+        "w": 0.115,
+        "h": 0.108
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：hiyuki_right"
+    },
+    "hsin_h1": {
+      "template": "templates/okww/hsin_h1.png",
+      "box": {
+        "x": 0.6909,
+        "y": 0.8414,
+        "w": 0.1114,
+        "h": 0.1066
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：hsin_h1"
+    },
+    "hsin_h2": {
+      "template": "templates/okww/hsin_h2.png",
+      "box": {
+        "x": 0.6907,
+        "y": 0.84,
+        "w": 0.1127,
+        "h": 0.1066
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：hsin_h2"
+    },
+    "hsin_lib1": {
+      "template": "templates/okww/hsin_lib1.png",
+      "box": {
+        "x": 0.8894,
+        "y": 0.8419,
+        "w": 0.1106,
+        "h": 0.107
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：hsin_lib1"
+    },
+    "hsin_lib2": {
+      "template": "templates/okww/hsin_lib2.png",
+      "box": {
+        "x": 0.8891,
+        "y": 0.8405,
+        "w": 0.1109,
+        "h": 0.1131
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：hsin_lib2"
+    },
+    "iuno_heavy": {
+      "template": "templates/okww/iuno_heavy.png",
+      "box": {
+        "x": 0.6902,
+        "y": 0.8414,
+        "w": 0.1145,
+        "h": 0.1052
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：iuno_heavy"
+    },
+    "iuno_jump": {
+      "template": "templates/okww/iuno_jump.png",
+      "box": {
+        "x": 0.6383,
+        "y": 0.8414,
+        "w": 0.1155,
+        "h": 0.1066
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：iuno_jump"
+    },
+    "lib_cartethyia_big": {
+      "template": "templates/okww/lib_cartethyia_big.png",
+      "box": {
+        "x": 0.8904,
+        "y": 0.8391,
+        "w": 0.1096,
+        "h": 0.1089
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：lib_cartethyia_big"
+    },
+    "lily_heavy": {
+      "template": "templates/okww/lily_heavy.png",
+      "box": {
+        "x": 0.6943,
+        "y": 0.8446,
+        "w": 0.1041,
+        "h": 0.0978
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：lily_heavy"
+    },
+    "lily_liberation": {
+      "template": "templates/okww/lily_liberation.png",
+      "box": {
+        "x": 0.8933,
+        "y": 0.8465,
+        "w": 0.1054,
+        "h": 0.101
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：lily_liberation"
+    },
+    "lily_slumberland": {
+      "template": "templates/okww/lily_slumberland.png",
+      "box": {
+        "x": 0.8883,
+        "y": 0.8618,
+        "w": 0.1015,
+        "h": 0.0904
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：lily_slumberland"
+    },
+    "luhesi_kick": {
+      "template": "templates/okww/luhesi_kick.png",
+      "box": {
+        "x": 0.6868,
+        "y": 0.8405,
+        "w": 0.116,
+        "h": 0.107
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：luhesi_kick"
+    },
+    "lupa_wolf_icon2": {
+      "template": "templates/okww/lupa_wolf_icon2.png",
+      "box": {
+        "x": 0.4847,
+        "y": 0.877,
+        "w": 0.1025,
+        "h": 0.0894
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：lupa_wolf_icon2"
+    },
+    "monthly_card": {
+      "template": "templates/okww/monthly_card.png",
+      "box": {
+        "x": 0.393,
+        "y": 0.5039,
+        "w": 0.2254,
+        "h": 0.1515
+      },
+      "threshold": 0.75,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 战斗与状态模板：monthly_card"
+    },
+    "mouse_forte": {
+      "template": "templates/okww/mouse_forte.png",
+      "box": {
+        "x": 0.5493,
+        "y": 0.8706,
+        "w": 0.1009,
+        "h": 0.0969
+      },
+      "threshold": 0.75,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 战斗与状态模板：mouse_forte"
+    },
+    "on_the_wall": {
+      "template": "templates/okww/on_the_wall.png",
+      "box": {
+        "x": 0.7753,
+        "y": 0.8331,
+        "w": 0.1173,
+        "h": 0.1283
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：on_the_wall"
+    },
+    "q": {
+      "template": "templates/okww/q.png",
+      "box": {
+        "x": 0.8959,
+        "y": 0.8974,
+        "w": 0.0981,
+        "h": 0.0848
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：q"
+    },
+    "qingxiao_e": {
+      "template": "templates/okww/qingxiao_e.png",
+      "box": {
+        "x": 0.7896,
+        "y": 0.8409,
+        "w": 0.1124,
+        "h": 0.107
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：qingxiao_e"
+    },
+    "qingxiao_h1": {
+      "template": "templates/okww/qingxiao_h1.png",
+      "box": {
+        "x": 0.6899,
+        "y": 0.8386,
+        "w": 0.1127,
+        "h": 0.1117
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：qingxiao_h1"
+    },
+    "qingxiao_h2": {
+      "template": "templates/okww/qingxiao_h2.png",
+      "box": {
+        "x": 0.6889,
+        "y": 0.8409,
+        "w": 0.1134,
+        "h": 0.1112
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：qingxiao_h2"
+    },
+    "r": {
+      "template": "templates/okww/r.png",
+      "box": {
+        "x": 0.8459,
+        "y": 0.8979,
+        "w": 0.0981,
+        "h": 0.0834
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：r"
+    },
+    "revive_confirm_hcenter_vcenter": {
+      "template": "templates/okww/revive_confirm_hcenter_vcenter.png",
+      "box": {
+        "x": 0.7068,
+        "y": 0.6155,
+        "w": 0.1455,
+        "h": 0.2006
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：revive_confirm_hcenter_vcenter"
+    },
+    "roccia_air_forte": {
+      "template": "templates/okww/roccia_air_forte.png",
+      "box": {
+        "x": 0.3935,
+        "y": 0.8807,
+        "w": 0.1009,
+        "h": 0.0899
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：roccia_air_forte"
+    },
+    "roccia_air_forte_second": {
+      "template": "templates/okww/roccia_air_forte_second.png",
+      "box": {
+        "x": 0.4409,
+        "y": 0.8803,
+        "w": 0.1046,
+        "h": 0.0918
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：roccia_air_forte_second"
+    },
+    "skip_dialog": {
+      "template": "templates/okww/skip_dialog.png",
+      "box": {
+        "x": 0.0016,
+        "y": 0.0131,
+        "w": 0.1043,
+        "h": 0.0969
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：skip_dialog"
+    },
+    "suisui_e1": {
+      "template": "templates/okww/suisui_e1.png",
+      "box": {
+        "x": 0.7912,
+        "y": 0.8428,
+        "w": 0.108,
+        "h": 0.1061
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：suisui_e1"
+    },
+    "suisui_forte2": {
+      "template": "templates/okww/suisui_forte2.png",
+      "box": {
+        "x": 0.4482,
+        "y": 0.878,
+        "w": 0.0957,
+        "h": 0.0876
+      },
+      "threshold": 0.75,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 战斗与状态模板：suisui_forte2"
+    },
+    "suisui_forte3": {
+      "template": "templates/okww/suisui_forte3.png",
+      "box": {
+        "x": 0.4946,
+        "y": 0.8733,
+        "w": 0.0989,
+        "h": 0.0904
+      },
+      "threshold": 0.75,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 战斗与状态模板：suisui_forte3"
+    },
+    "suoming_forte_e": {
+      "template": "templates/okww/suoming_forte_e.png",
+      "box": {
+        "x": 0.7907,
+        "y": 0.8414,
+        "w": 0.1103,
+        "h": 0.1043
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：suoming_forte_e"
+    },
+    "t": {
+      "template": "templates/okww/t.png",
+      "box": {
+        "x": 0.7464,
+        "y": 0.8979,
+        "w": 0.0973,
+        "h": 0.0839
+      },
+      "threshold": 0.75,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：t"
+    },
+    "team_start_challenge": {
+      "template": "templates/okww/team_start_challenge.png",
+      "box": {
+        "x": 0.8685,
+        "y": 0.8446,
+        "w": 0.1285,
+        "h": 0.1506
+      },
+      "threshold": 0.75,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 战斗与状态模板：team_start_challenge"
+    },
+    "treasure_icon": {
+      "template": "templates/okww/treasure_icon.png",
+      "box": {
+        "x": 0.04,
+        "y": 0.08,
+        "w": 0.92,
+        "h": 0.8
+      },
+      "threshold": 0.72,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 战斗与状态模板：treasure_icon"
     }
   }
 }

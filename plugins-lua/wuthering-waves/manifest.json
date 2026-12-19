@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.20",
+  "version": "0.4.21",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.20：修复战斗中键锁敌与四技能位未锁敌识别、培养目标滚轮回弹与实时定位）。",
-  "releaseNotes": "0.4.20 配合引擎 0.4.3 后台 WM_ACTIVATE(WA_ACTIVE) 与 PostMessage 鼠标投递修复 3D 战斗普攻/重击/中键锁敌失效问题；放宽 no_target 识别框覆盖莉莉等 4 技能位角色并缩短中键补锁间隔至 1.2s；修复培养目标滚轮落在横向材料条及回弹过冲偏移。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.21：补齐 OK-WW 全套 139 项战斗/角色特征模板、单帧快照缓存、零全屏 OCR 战斗循环与脱战秒断）。",
+  "releaseNotes": "0.4.21 完整导入 OK-WW 58 张角色专属与战斗状态模板（mouse_forte/e_forte/has_target/treasure_icon/心/锁明/莉莉/椿/卡提希娅等全套图标，总计 139 项特征 + 28 个 HUD Box）；重构 combat.lua 为单帧缓存复用 + 战斗内零全屏 OCR 模板极速判定 + 副本内未锁敌即时中键补锁 + 脱战异常秒断；副本战后通过 treasure_icon 即时判定领奖花刷新。",
   "capabilities": {
     "capture": [
       "wgc",

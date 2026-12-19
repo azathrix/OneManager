@@ -1018,13 +1018,18 @@ function M.run_domain_loop(opts, cfg)
             return true, "domain_settled"
           end
         end
-        -- 开战至少 6 秒后若再次出现 [F] 交互键且左上角已非「开启挑战」也非「击败敌人」，说明领奖晶体已刷新。
+        -- 开战至少 6 秒后若左上角 [P] 挑战进行中图标已消失，且场地刷出领奖宝箱图标或 [F] 交互键，说明战斗已结束。
         if frame ~= nil and (os.clock() - fight_started_at) >= 6.0
+          and not ui.has_challenge_p(frame)
           and not has_left_start_quest(lines)
           and not is_challenge_active(lines)
-          and ui.find_pick_up_f(frame) ~= nil
         then
-          return true, "reward_interact_f"
+          if find_treasure_icon(frame) ~= nil then
+            return true, "treasure_spawned"
+          end
+          if ui.find_pick_up_f(frame) ~= nil then
+            return true, "reward_interact_f"
+          end
         end
         if type(lines) ~= "table" then
           return M.is_domain_settled(ui.capture_and_inspect())

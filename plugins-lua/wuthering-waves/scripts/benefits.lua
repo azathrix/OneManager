@@ -159,8 +159,8 @@ local function read_radio_key()
   return "F4"
 end
 
-local function is_fast_mode(cfg)
-  return (cfg and cfg.step_timeout_ms or 12000) < 5000
+local function mono_sec()
+  return om.task.monotonic_ms() / 1000.0
 end
 
 local function is_mail_page(snap)
@@ -391,7 +391,17 @@ function M.run_claim_mail(step_id, params)
     -- 4. 检查消费危险词（不拦截「领取附件」）。
     check_purchase_danger(mail_snap.lines)
 
-    -- 5. 查找可领按钮。
+    -- 5. 仅在明确提示无邮件/已全部领取时提前跳过；查找可领按钮。
+    if ui.has_any_text(mail_snap.lines, MAIL_EMPTY_OR_DONE_KEYWORDS, false) then
+      local msg = "邮件页面显示暂无可领取附件，已跳过"
+      om.task.log("info", msg)
+      if return_to_world then
+        om.task.progress("返回大世界")
+        base.ensure_main({ esc = true, max_esc_attempts = 5 }, cfg)
+      end
+      return { status = "skipped", message = msg }
+    end
+
     local labels = claim_all and MAIL_ALL_CLAIM_LABELS or MAIL_SINGLE_CLAIM_LABELS
     local claim_btn = find_safe_claim_button(mail_snap.lines, labels, false)
 
@@ -405,27 +415,10 @@ function M.run_claim_mail(step_id, params)
       return { status = "skipped", message = msg }
     end
 
-    -- 6. 点击领取并核对回执（鸣潮邮件页的「全部领取」常驻显示，无未领附件时点击无弹窗，按无附件跳过处理）。
+    -- 6. 点击领取并严格核对回执（缺回执时一律上报 unknown，绝不吞掉异常假装 skipped）。
     om.task.progress("领取邮件附件")
-    local mail_wait_cfg = {
-      sample_interval_ms = cfg.sample_interval_ms,
-      back_key = cfg.back_key,
-      step_timeout_ms = claim_all and math.min(cfg.step_timeout_ms, 3000) or cfg.step_timeout_ms,
-    }
-    local verified, detail = click_and_verify_claim(claim_btn, mail_wait_cfg, labels, false, is_mail_page)
+    local verified, detail = click_and_verify_claim(claim_btn, cfg, labels, false, is_mail_page)
     if not verified then
-      if claim_all then
-        local after_snap = ui.capture_and_inspect()
-        if is_mail_page(after_snap) then
-          local msg = "暂无可领取邮件附件，已跳过"
-          om.task.log("info", msg)
-          if return_to_world then
-            om.task.progress("返回大世界")
-            base.ensure_main({ esc = true, max_esc_attempts = 5 }, cfg)
-          end
-          return { status = "skipped", message = msg }
-        end
-      end
       return { status = "unknown", message = detail }
     end
 
@@ -465,8 +458,7 @@ local function claim_radio_tab(tab_name, tab_labels, fallback_box, cfg)
     om.input.click(fallback_box.x, fallback_box.y)
   end
 
-  local settle_ms = is_fast_mode(cfg) and cfg.sample_interval_ms or 800
-  om.task.sleep(settle_ms)
+  om.task.sleep(800)
 
   local after_snap = ui.capture_and_inspect()
   check_purchase_danger(after_snap.lines, true)
@@ -508,9 +500,7 @@ function M.run_claim_radio(step_id, params)
     om.task.log("info", "按 " .. radio_key .. " 打开先约电台")
     om.input.key_press(radio_key)
 
-    local hotkey_timeout = is_fast_mode(cfg)
-      and math.max(math.floor(cfg.step_timeout_ms / 2), cfg.sample_interval_ms * 3)
-      or math.min(cfg.step_timeout_ms, 5000)
+    local hotkey_timeout = math.min(cfg.step_timeout_ms, 5000)
 
     local opened = om.task.wait_until(function()
       local cur = ui.capture_and_inspect()
@@ -622,7 +612,8 @@ local function find_dialog_option(lines)
       local c = ui.compact(line.text)
       local cx = (line.x or 0) + (line.w or 0) * 0.5
       local cy = (line.y or 0) + (line.h or 0) * 0.5
-      if #c >= 3 and #c <= 60 and cx >= 0.52 and cx <= 0.94 and cy >= 0.36 and cy <= 0.80 then
+      local char_len = utf8.len(c) or #c
+      if char_len >= 3 and char_len <= 60 and cx >= 0.52 and cx <= 0.94 and cy >= 0.36 and cy <= 0.80 then
         if not ui.has_any_text({ line }, { "UID", "特征码", "跳过", "自动", "回顾" }, false) then
           return line
         end
@@ -645,12 +636,12 @@ function M.run_skip_dialog(step_id, params)
     local ready = om.window.ensure_ready()
     base.require_input_ready(ready)
 
-    local deadline = os.clock() + duration_sec
+    local deadline = mono_sec() + duration_sec
     local world_streak = 0
     local skip_clicks = 0
     local advance_actions = 0
 
-    while os.clock() < deadline do
+    while mono_sec() < deadline do
       om.task.check_cancelled()
       local snap = ui.capture_and_inspect()
       om.task.watch("scene", snap.scene, "当前画面")

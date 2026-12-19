@@ -63,12 +63,8 @@ local function load_combat()
   return nil
 end
 
-local function is_fast_mode(cfg)
-  return (cfg and cfg.step_timeout_ms or 12000) < 5000
-end
-
-local function wait_short(cfg, normal_ms)
-  om.task.sleep(is_fast_mode(cfg) and cfg.sample_interval_ms or normal_ms)
+local function wait_short(_cfg, normal_ms)
+  om.task.sleep(normal_ms)
 end
 
 local function check_danger(lines)
@@ -248,14 +244,25 @@ local function find_best_garden_feature(frame)
   local best_any = nil
   for _, name in ipairs(GARDEN_TEMPLATE_FEATURES) do
     if pcall(om.asset.feature, name) then
-      local q = { max_results = (name == "garden_not_interested") and 4 or 1 }
+      local q = { max_results = (name == "garden_not_interested") and 8 or 1 }
+      if name == "garden_not_interested" then
+        q.v_variance = 0.4
+      end
       local abox = ui.feature_box(name, frame)
       if abox ~= nil then
         q.box = abox
       end
       local ok, hits = pcall(om.vision.find_template, frame, name, q)
       if ok and type(hits) == "table" and #hits > 0 then
-        local hit = (name == "garden_not_interested") and hits[#hits] or hits[1]
+        local hit = hits[1]
+        if name == "garden_not_interested" then
+          -- find_template 按 score 降序返回；1:1 对齐 GardenTask.py:60 选取最下方（y 最大）项。
+          for i = 2, #hits do
+            if (tonumber(hits[i].y) or 0) > (tonumber(hit.y) or 0) then
+              hit = hits[i]
+            end
+          end
+        end
         hit.name = name
         if GARDEN_PRIORITY_FEATURES[name] then
           if best_priority == nil or (tonumber(hit.score) or 0) > (tonumber(best_priority.score) or 0) then
@@ -281,11 +288,16 @@ local function choose_first_garden_blessing(cfg)
   wait_short(cfg, 1200)
 end
 
-local function find_garden_feature_one(frame, name)
+local function find_garden_feature_one(frame, name, extra_opts)
   if frame == nil or not pcall(om.asset.feature, name) then
     return nil
   end
   local q = { max_results = 1 }
+  if type(extra_opts) == "table" then
+    for k, v in pairs(extra_opts) do
+      q[k] = v
+    end
+  end
   local abox = ui.feature_box(name, frame)
   if abox ~= nil then
     q.box = abox
@@ -294,6 +306,38 @@ local function find_garden_feature_one(frame, name)
   if ok and type(hits) == "table" and #hits > 0 then
     hits[1].name = name
     return hits[1]
+  end
+  return nil
+end
+
+--- 判断周常乐园结算页是否明确达到周积分上限（修复 OK-WW Bug #8：空 OCR 绝不能误判为已完成）。
+function M.is_garden_done(lines, frame)
+  local score, cap = M.parse_weekly_score(lines)
+  if score ~= nil and cap ~= nil then
+    return score >= cap
+  end
+  if frame ~= nil and find_garden_feature_one(frame, "the_garden_max") ~= nil then
+    return true
+  end
+  local joined = {}
+  for _, ln in ipairs(lines or {}) do
+    if type(ln) == "table" and ln.text then
+      joined[#joined + 1] = tostring(ln.text)
+    end
+  end
+  local text_all = table.concat(joined, " ")
+  if ui.compact(text_all) == "" then
+    return nil
+  end
+  if text_all:find("已达上限", 1, true) or text_all:find("已满", 1, true) or text_all:find("上限", 1, true) then
+    return true
+  end
+  local _, count_6000 = string.gsub(text_all, "6000", "")
+  if count_6000 >= 2 then
+    return true
+  end
+  if count_6000 == 1 then
+    return false
   end
   return nil
 end
@@ -390,16 +434,16 @@ function M.run_weekly_garden(step_id, params)
         om.task.progress("周常乐园模板动作：" .. tostring(target.name))
         om.task.log("info", string.format("命中周常乐园模板 %s (score=%.3f)", tostring(target.name), tonumber(target.score) or 0))
         if target.name == "garden_get_skip" then
-          wait_short(cfg, 800)
+          wait_short(cfg, 1000)
           local pf <close> = om.window.capture()
-          local pick = find_garden_feature_one(pf, "garden_get_gold")
-            or find_garden_feature_one(pf, "garden_get_purple")
+          local pick = find_garden_feature_one(pf, "garden_get_gold", { h_variance = 0.9 })
+            or find_garden_feature_one(pf, "garden_get_purple", { h_variance = 0.9 })
           if pick ~= nil then
             om.input.click_box(pick)
           else
             om.input.click(0.5, 0.2)
           end
-          wait_short(cfg, 800)
+          wait_short(cfg, 1000)
           local cf_frame <close> = om.window.capture()
           local cf = find_garden_feature_one(cf_frame, "garden_get_confirm_gray")
           if cf ~= nil then
@@ -409,13 +453,13 @@ function M.run_weekly_garden(step_id, params)
             if cbox ~= nil then
               om.input.click_box(cbox)
             else
-              om.input.click(0.5, 0.85)
+              om.task.log("warn", "未定位到 garden_get_confirm_gray，跳过盲点")
             end
           end
-          wait_short(cfg, 800)
+          wait_short(cfg, 1000)
         elseif target.name == "garden_not_interested" then
           om.input.click_box(target)
-          wait_short(cfg, 800)
+          wait_short(cfg, 1000)
           local cf_frame <close> = om.window.capture()
           local cf = find_garden_feature_one(cf_frame, "garden_not_interested_confirm")
           if cf ~= nil then
@@ -424,9 +468,11 @@ function M.run_weekly_garden(step_id, params)
             local cbox = ui.feature_box("garden_not_interested_confirm", cf_frame)
             if cbox ~= nil then
               om.input.click_box(cbox)
+            else
+              om.task.log("warn", "未定位到 garden_not_interested_confirm，跳过盲点")
             end
           end
-          wait_short(cfg, 800)
+          wait_short(cfg, 1000)
         elseif target.name == "garden_start_game" then
           choose_first_garden_blessing(cfg)
           om.input.click_box(target)
@@ -443,26 +489,43 @@ function M.run_weekly_garden(step_id, params)
       local g_restart = find_garden_feature_one(gframe, "a_garden_restart")
       local g_back = find_garden_feature_one(gframe, "a_garden_back")
       if g_restart ~= nil and g_back ~= nil then
-        wait_short(cfg, 1800)
-        local end_snap = ui.capture_and_inspect()
-        local joined = {}
-        for _, ln in ipairs(end_snap.lines or {}) do
-          if type(ln) == "table" and ln.text then
-            joined[#joined + 1] = tostring(ln.text)
-          end
-        end
-        local text_all = table.concat(joined, " ")
-        local _, count_6000 = string.gsub(text_all, "6000", "")
-        if count_6000 ~= 1 then
-          om.task.log("info", "周常乐园已达到目标积分，点击返回主页")
+        wait_short(cfg, 2000)
+        local end_frame <close> = om.window.capture()
+        local end_lines = om.vision.ocr(end_frame, { box = { x = 0.373, y = 0.346, w = 0.486, h = 0.269 } })
+        local done = M.is_garden_done(end_lines, end_frame)
+        if done == true then
+          om.task.log("info", "周常乐园已确认达到目标积分，点击返回主页")
           om.input.click_box(g_back)
           wait_short(cfg, 1000)
+          local saw_start = om.task.wait_until(function()
+            local sf <close> = om.window.capture()
+            return find_garden_feature_one(sf, "garden_start_game") ~= nil
+          end, { timeout_ms = 5000, interval_ms = 250, stable_frames = 1 })
+          if saw_start then
+            base.back(1000)
+          end
+          local saw_book = om.task.wait_until(function()
+            local bf <close> = om.window.capture()
+            return ui.find_book_tab(bf, "activity") ~= nil
+          end, { timeout_ms = 30000, interval_ms = 400, stable_frames = 1 })
+          if saw_book and claim_weekly_reward then
+            om.input.click(0.927, 0.893)
+            wait_short(cfg, 2000)
+            om.input.click(0.927, 0.893)
+            wait_short(cfg, 1000)
+          end
           break
-        else
+        elseif done == false then
           om.task.log("info", "周常乐园未满积分，点击重新开始")
           om.input.click_box(g_restart)
           wait_short(cfg, 1000)
           goto continue_garden_stage
+        else
+          om.task.log("warn", "周常乐园结算 OCR 为空或无法识别积分，停止误判返回")
+          return {
+            status = "unknown",
+            message = "周常乐园结算画面未能读取积分（修复 OK-WW Bug #8），已停止以避免误判完成或错误重开",
+          }
         end
       end
 
@@ -649,7 +712,7 @@ function M.run_weekly_wastes(step_id, params)
           wait_short(cfg, 600)
         end
 
-        combat.run_fight({
+        local fight_res = combat.run_fight({
           max_duration_ms = max_duration_ms,
           team_preset = half.team_preset,
           stop_when = function(_frame, lines)
@@ -658,15 +721,23 @@ function M.run_weekly_wastes(step_id, params)
           end,
         })
 
-        halves_done[#halves_done + 1] = half.label
         wait_short(cfg, 900)
 
-        -- 检查是否失败；若出现「进入下半」则点击推进到下半场，但不领奖
+        -- 核对战斗返回值与结算画面，避免失败/未进战时误报成功。
         local post = ui.capture_and_inspect()
         check_danger(post.lines)
+        if type(fight_res) == "table" and fight_res.reason == "char_dead" then
+          error("冥歌海墟" .. half.label .. "角色倒下，已停止。")
+        end
         if ui.has_any_text(post.lines, { "挑战失败", "挑戰失敗" }, false) then
           error("冥歌海墟" .. half.label .. "挑战失败，已停止。")
         end
+        local post_settled = ui.has_any_text(post.lines, WASTES_SETTLE_KEYWORDS, false)
+        if type(fight_res) == "table" and fight_res.finished == false and not post_settled then
+          error(string.format("冥歌海墟%s未正常结束（原因：%s），已停止。", half.label, tostring(fight_res.reason or "未知")))
+        end
+
+        halves_done[#halves_done + 1] = half.label
         if half.key == "upper" then
           local next_half = ui.find_text(post.lines, { "进入下半", "下半场", "下一场" }, false)
           if next_half ~= nil then

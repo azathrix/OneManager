@@ -1,11 +1,18 @@
 -- 鸣潮常驻辅助模块：自动战斗、安全拾取交互、剧情跳过、月卡关闭与快速旅行确认。
 
 local base = require("base")
+local Labels = require("labels")
+local pre = require("preprocess")
 local ui = require("ui")
 
 local M = {}
 
-local DEFAULT_PICKUP_BLACKLIST = "退出,离开,坐下,烹饪,合成,商店,购买,兑换,消耗,提交,挑战,进入"
+local function mono_sec()
+  return om.task.monotonic_ms() / 1000.0
+end
+
+local DEFAULT_PICKUP_WHITELIST = { "吸收", "Absorb" }
+local DEFAULT_PICKUP_BLACKLIST = "开始合成,领取奖励,Claim,合成台,开始烹饪,退出,离开,坐下,烹饪,合成,商店,购买,兑换,消耗,提交,挑战,进入"
 
 local SKIP_DIALOG_KEYWORDS = {
   "跳过",
@@ -25,19 +32,6 @@ local TRAVEL_KEYWORDS = {
   "傳送",
 }
 
-local SAFE_PICKUP_HINTS = {
-  "拾取",
-  "采集",
-  "调查",
-  "吸收",
-  "开启",
-  "打开",
-  "收集",
-  "收获",
-  "拿取",
-  "宝箱",
-}
-
 local COMBAT_STATE_HINTS = {
   "闪避",
   "逆势回击",
@@ -54,10 +48,19 @@ local function load_combat()
   return nil
 end
 
---- 将逗号（中英文）分隔的黑名单字符串拆分为去空白词表。
-local function parse_blacklist(raw)
-  local text = (type(raw) == "string" and raw ~= "") and raw or DEFAULT_PICKUP_BLACKLIST
+--- 将逗号（中英文）分隔的词表字符串拆分为去空白词表。
+local function parse_word_list(raw, fallback)
   local list = {}
+  if type(raw) == "table" then
+    for _, token in ipairs(raw) do
+      if type(token) == "string" then
+        local c = ui.compact(token)
+        if c ~= "" then list[#list + 1] = c end
+      end
+    end
+    if #list > 0 then return list end
+  end
+  local text = (type(raw) == "string" and raw ~= "") and raw or fallback
   local normalized = text:gsub("，", ","):gsub(";", ","):gsub("；", ",")
   for token in normalized:gmatch("[^,]+") do
     local c = ui.compact(token)
@@ -68,47 +71,115 @@ local function parse_blacklist(raw)
   return list
 end
 
---- 判断交互提示区（屏幕中右侧）是否存在安全可按 F 的交互项，且不含黑名单词与危险消费词。
-local function find_safe_pickup_prompt(lines, blacklist)
-  if type(lines) ~= "table" then
-    return nil
-  end
-  if ui.detect_danger_prompt(lines) ~= nil then
-    return nil
-  end
+local function clamped_box(x, y, w, h)
+  local nx = math.max(0.0, math.min(1.0, x))
+  local ny = math.max(0.0, math.min(1.0, y))
+  local nw = math.max(0.001, math.min(1.0 - nx, w))
+  local nh = math.max(0.001, math.min(1.0 - ny, h))
+  return { x = nx, y = ny, w = nw, h = nh }
+end
 
-  local interact_lines = {}
-  for _, line in ipairs(lines) do
-    if type(line) == "table" then
-      local cx = (tonumber(line.x) or 0) + (tonumber(line.w) or 0) * 0.5
-      local cy = (tonumber(line.y) or 0) + (tonumber(line.h) or 0) * 0.5
-      if cx >= 0.48 and cx <= 0.84 and cy >= 0.32 and cy <= 0.78 then
-        interact_lines[#interact_lines + 1] = line
+--- 1:1 移植自 OK-WW AutoPickTask.py：连按 3 次 F（间隔 200ms），每次前检查取消。
+local function send_pick_fs(interact_key)
+  for i = 1, 3 do
+    if om.task.is_cancelled() then return end
+    om.input.key_press(interact_key)
+    if i < 3 then
+      om.task.sleep(200)
+    else
+      om.task.sleep(200)
+    end
+  end
+end
+
+--- 1:1 移植自 OK-WW AutoPickTask.py：
+-- 1. 检测 pick_up_f_hcenter_vcenter（threshold=0.8），白度 f_white_color >= 0.5（最多等待 1s）；
+-- 2. 若左侧图标命中 pick_up_xinyao_icon（threshold=0.8），跳过；
+-- 3. 若出现 dialog_3_dots（threshold=0.6），仅白名单（默认 吸收/Absorb）按 F；
+-- 4. 否则黑名单过滤（开始合成/领取奖励/Claim/合成台/开始烹饪 等），未命中则 3× F 拾取。
+local function try_auto_pick(whitelist, blacklist, interact_key)
+  local start = mono_sec()
+  while (mono_sec() - start) < 1.0 do
+    if om.task.is_cancelled() then return false, nil end
+    local pf <close> = om.window.capture()
+    local f_hit = ui.find_pick_up_f(pf)
+    if f_hit == nil then
+      return false, nil
+    end
+    local ok_pct, pct = pcall(om.vision.color_percent, pf, f_hit, pre.F_WHITE_COLOR)
+    if not ok_pct or type(pct) ~= "number" or pct < 0.5 then
+      om.task.sleep(30)
+    else
+      local icon_search = clamped_box(f_hit.x + f_hit.w * 2.0, f_hit.y - f_hit.h, f_hit.w * 4.0, f_hit.h * 2.0)
+      local ok_xy, xy_hits = pcall(om.vision.find_template, pf, Labels.pick_up_xinyao_icon, {
+        box = icon_search,
+        threshold = 0.8,
+        max_results = 1,
+      })
+      if ok_xy and type(xy_hits) == "table" and #xy_hits > 0 then
+        return false, nil
+      end
+
+      local dialog_search = clamped_box(f_hit.x + f_hit.w * 3.0, f_hit.y - f_hit.h, f_hit.w * 2.0, f_hit.h * 2.0)
+      local ok_d, d_hits = pcall(om.vision.find_template, pf, Labels.dialog_3_dots, {
+        box = dialog_search,
+        threshold = 0.6,
+        max_results = 1,
+      })
+      local is_dialog = ok_d and type(d_hits) == "table" and #d_hits > 0
+
+      if is_dialog then
+        if #whitelist > 0 then
+          local hit_w = ui.find_f_with_text(pf, whitelist, { no_poll = true, scroll_if_below = false })
+          if hit_w ~= nil then
+            om.task.log("debug", "常驻辅助：对话白名单命中「" .. tostring(hit_w.text) .. "」，执行 3×" .. interact_key)
+            send_pick_fs(interact_key)
+            return true, tostring(hit_w.text)
+          end
+        end
+        om.task.sleep(30)
+      else
+        if #blacklist > 0 then
+          local hit_b = ui.find_f_with_text(pf, blacklist, { no_poll = true, scroll_if_below = false })
+          if hit_b ~= nil then
+            om.task.log("debug", "常驻辅助：交互黑名单拦截「" .. tostring(hit_b.text) .. "」")
+            return false, nil
+          end
+        end
+        om.task.log("debug", "常驻辅助：安全拾取命中 [F]，执行 3×" .. interact_key)
+        send_pick_fs(interact_key)
+        return true, "pick_up_f"
       end
     end
   end
+  return false, nil
+end
 
-  if #interact_lines == 0 then
+--- 1:1 移植自 OK-WW SkipDialogTask.skip_message。
+local function try_skip_message(frame)
+  local ok_m, m_hits = pcall(om.vision.find_template, frame, Labels.message, {
+    h_variance = 0.15,
+    max_results = 1,
+  })
+  if not ok_m or type(m_hits) ~= "table" or #m_hits == 0 then
     return nil
   end
-
-  -- 若交互区命中任意黑名单词，整组拒绝按 F 以防误触退出/合成/坐下等。
-  for _, line in ipairs(interact_lines) do
-    local c = ui.compact(line.text)
-    for _, bad in ipairs(blacklist) do
-      if c:find(bad, 1, true) ~= nil then
-        return nil
-      end
-    end
+  local ok_d, d_hits = pcall(om.vision.find_template, frame, Labels.message_dialog, {
+    h_variance = 0.2,
+    v_variance = 0.4,
+    max_results = 1,
+  })
+  if not ok_d or type(d_hits) ~= "table" or #d_hits == 0 then
+    return nil
   end
-
-  -- 仅在命中明确安全拾取/吸收/采集/宝箱提示词时触发交互。
-  for _, line in ipairs(interact_lines) do
-    if ui.has_any_text({ line }, SAFE_PICKUP_HINTS, false) then
-      return line
-    end
-  end
-  return nil
+  local md = d_hits[1]
+  return {
+    x = md.x,
+    y = math.min(0.98, md.y + 2.5 * md.h),
+    w = math.min(1.0 - md.x, 0.63),
+    h = md.h,
+    text = "message_dialog",
+  }
 end
 
 --- 检测当前是否处于大世界/副本交战状态（调用 combat.detect_world_combat 正向判定，避免逛街误触）。
@@ -147,12 +218,12 @@ local function execute_combat_beat(combat, session_ref, opts)
     return true
   end
   if type(combat.run_fight) == "function" then
-    local started = os.clock()
+    local started = mono_sec()
     combat.run_fight({
       max_duration_ms = 2200,
       auto_lock = false,
       stop_when = function()
-        return om.task.is_cancelled() or (os.clock() - started) >= 2.0
+        return om.task.is_cancelled() or (mono_sec() - started) >= 2.0
       end,
     })
     return true
@@ -183,10 +254,14 @@ function M.run_resident(step_id, params)
 
   local auto_combat = resolve_bool(params.autoCombat, settings.residentAutoCombat, true)
   local auto_pickup = resolve_bool(params.autoPickup, settings.residentAutoPickup, true)
+  local raw_whitelist = (type(params.pickupWhitelist) == "string" and params.pickupWhitelist ~= "")
+    and params.pickupWhitelist
+    or settings.residentPickupWhitelist
+  local whitelist = parse_word_list(raw_whitelist, table.concat(DEFAULT_PICKUP_WHITELIST, ","))
   local raw_blacklist = (type(params.pickupBlacklist) == "string" and params.pickupBlacklist ~= "")
     and params.pickupBlacklist
     or settings.residentPickupBlacklist
-  local blacklist = parse_blacklist(raw_blacklist)
+  local blacklist = parse_word_list(raw_blacklist, DEFAULT_PICKUP_BLACKLIST)
   local auto_skip_dialog = resolve_bool(params.autoSkipDialog, settings.residentAutoSkipDialog, true)
   local auto_monthly_card = resolve_bool(params.autoMonthlyCard, settings.residentAutoMonthlyCard, true)
   local auto_confirm_travel = resolve_bool(params.autoConfirmTravel, settings.residentAutoConfirmTravel, false)
@@ -240,7 +315,7 @@ function M.run_resident(step_id, params)
 
     while not om.task.is_cancelled() do
       local snap = ui.capture_and_inspect()
-      local now = os.clock()
+      local now = mono_sec()
       local acted = false
 
       -- 1. 月卡弹窗关闭
@@ -272,11 +347,14 @@ function M.run_resident(step_id, params)
           end
         end
         local skip_btn = skip_confirm or skip_tpl or ui.find_text(snap.lines, SKIP_DIALOG_KEYWORDS, false)
+        if skip_btn == nil then
+          skip_btn = try_skip_message(sf)
+        end
         if skip_btn ~= nil and (last_skip_at < 0 or (now - last_skip_at) >= 0.8) then
           om.task.watch("resident_state", "skip_dialog", "常驻状态")
           om.task.log("info", "常驻辅助：点击「" .. tostring(skip_btn.text or "skip_dialog") .. "」跳过剧情")
           om.input.click_box(skip_btn)
-          last_skip_at = os.clock()
+          last_skip_at = mono_sec()
           counts.skip_dialog = counts.skip_dialog + 1
           total_actions = total_actions + 1
           acted = true
@@ -292,56 +370,22 @@ function M.run_resident(step_id, params)
           om.task.watch("resident_state", "confirm_travel", "常驻状态")
           om.task.log("info", "常驻辅助：点击「" .. tostring(travel_btn.text or travel_btn.name) .. "」")
           om.input.click_box(travel_btn)
-          last_travel_at = os.clock()
+          last_travel_at = mono_sec()
           counts.travel = counts.travel + 1
           total_actions = total_actions + 1
           acted = true
         end
       end
 
-      -- 4. 大世界安全拾取 / 吸收交互（1:1 参考 AutoPickTask.py：命中 [F] 模板时局部校验黑名单直接拾取植物/矿石/声骸，兼容无模板 OCR 回退）
-      if not acted and auto_pickup and base.in_team_and_world(snap) then
-        local pickup_label = nil
-        if snap.has_pick_up_f and snap.pick_up_f_box ~= nil and ui.detect_danger_prompt(snap.lines) == nil then
-          local hit = snap.pick_up_f_box
-          local rx = math.min(0.95, (hit.x or 0.5) + (hit.w or 0.02))
-          local ry = math.max(0.0, (hit.y or 0.5) - 0.02)
-          local pf <close> = om.window.capture()
-          local ok_ocr, near_lines = pcall(om.vision.ocr, pf, {
-            box = { x = rx, y = ry, w = math.min(1.0 - rx, 0.24), h = math.min(1.0 - ry, 0.14) },
-          })
-          if ok_ocr and type(near_lines) == "table" and #near_lines > 0 then
-            local blocked = false
-            local texts = {}
-            for _, nl in ipairs(near_lines) do
-              local c = ui.compact(nl.text)
-              if c ~= "" then
-                texts[#texts + 1] = c
-                for _, bad in ipairs(blacklist) do
-                  if c:find(bad, 1, true) ~= nil then
-                    blocked = true
-                    break
-                  end
-                end
-              end
-              if blocked then break end
-            end
-            if not blocked and #texts > 0 then
-              pickup_label = table.concat(texts, "/")
-            end
-          end
-        end
-        if pickup_label == nil then
-          local pickup_line = find_safe_pickup_prompt(snap.lines, blacklist)
-          if pickup_line ~= nil then
-            pickup_label = tostring(pickup_line.text)
-          end
-        end
-        if pickup_label ~= nil and (last_pickup_at < 0 or (now - last_pickup_at) >= 0.5) then
+      -- 4. 大世界安全拾取 / 吸收交互（1:1 对齐 OK-WW AutoPickTask.py：纯模板 [F] + 白度>=0.5 + xinyao 过滤 + dialog_3_dots 白/黑名单 + 3×F）
+      if not acted and auto_pickup and base.in_team_and_world(snap)
+        and (last_pickup_at < 0 or (now - last_pickup_at) >= 0.5)
+        and ui.detect_danger_prompt(snap.lines) == nil
+      then
+        local picked = try_auto_pick(whitelist, blacklist, cfg.interact_key or "F")
+        if picked then
           om.task.watch("resident_state", "pickup", "常驻状态")
-          om.task.log("debug", "常驻辅助：安全交互「" .. pickup_label .. "」，按 " .. (cfg.interact_key or "F"))
-          om.input.key_press(cfg.interact_key or "F")
-          last_pickup_at = os.clock()
+          last_pickup_at = mono_sec()
           counts.pickup = counts.pickup + 1
           total_actions = total_actions + 1
           acted = true

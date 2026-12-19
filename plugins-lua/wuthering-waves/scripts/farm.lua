@@ -94,13 +94,12 @@ local function check_danger(lines)
   end
 end
 
-local function is_fast_mode(cfg)
-  return (cfg and cfg.step_timeout_ms or 12000) < 5000
+local function mono_sec()
+  return om.task.monotonic_ms() / 1000.0
 end
 
-local function wait_short(cfg, normal_ms)
-  local ms = is_fast_mode(cfg) and cfg.sample_interval_ms or normal_ms
-  om.task.sleep(ms)
+local function wait_short(_cfg, normal_ms)
+  om.task.sleep(normal_ms)
 end
 
 local function box_center_y(box)
@@ -221,18 +220,28 @@ end
 
 --- 强敌/培养战后顺手吸收附近掉落声骸（1:1 参考 OK-WW CultivationTask.collect_optional_echo）。
 local function collect_optional_echo(cfg)
-  if is_fast_mode(cfg) then
+  local ok_e, err_e = pcall(function()
+    local frame <close> = om.window.capture()
+    if base.pick_echo(frame, cfg) then
+      return true
+    end
+    local picked = base.yolo_find_echo({
+      turn = true,
+      use_color = false,
+      time_out = 30.0,
+      cfg = cfg,
+    })
+    return picked == true
+  end)
+  for _, key in ipairs({ "W", "A", "S", "D" }) do
+    pcall(om.input.key_up, key)
+  end
+  if not ok_e then
+    if om.error_kind(err_e) == "cancelled" then error(err_e) end
+    om.task.log("warn", "战后声骸拾取未完成，继续领取材料：" .. tostring(err_e))
     return false
   end
-  local frame <close> = om.window.capture()
-  local hit = ui.find_f_with_text(frame, { "吸收", "吸收声骸", "吸收聲骸" }, { scroll_if_below = true })
-  if hit ~= nil then
-    om.task.log("info", "战后检测到掉落声骸「" .. tostring(hit.text) .. "」，顺手按 " .. (cfg.interact_key or "F") .. " 吸收")
-    om.input.key_press(cfg.interact_key or "F")
-    om.task.sleep(700)
-    return true
-  end
-  return false
+  return err_e == true
 end
 
 --- 打开索拉指南「素材获取」页并切换到指定左侧类别。
@@ -322,9 +331,7 @@ end
 function M.handle_travel_and_enter(cfg, opts)
   cfg = cfg or base.read_settings()
   opts = type(opts) == "table" and opts or {}
-  local default_timeout = is_fast_mode(cfg)
-    and math.max(cfg.step_timeout_ms * 2, 2000)
-    or math.max(cfg.step_timeout_ms * 6, 90000)
+  local default_timeout = math.max(cfg.step_timeout_ms * 6, 90000)
   local timeout_ms = tonumber(opts.timeout_ms) or default_timeout
   local allow_world_arrival = opts.allow_world_arrival ~= false
   local last_click_at = -1
@@ -341,8 +348,8 @@ function M.handle_travel_and_enter(cfg, opts)
       return false
     end
 
-    local now = os.clock()
-    local cooldown = is_fast_mode(cfg) and (cfg.sample_interval_ms / 1000) or 1.2
+    local now = mono_sec()
+    local cooldown = 1.2
 
     -- 1. 编队/进本确认界面优先点击「开启挑战 / 单人挑战」（即使角色卡片上显示 Lv 90 也绝不误判为已进本）
     if cur.scene == "team_select" then
@@ -357,7 +364,7 @@ function M.handle_travel_and_enter(cfg, opts)
           om.input.click(0.87, 0.92)
         end
         clicked_challenge = true
-        last_click_at = os.clock()
+        last_click_at = mono_sec()
       end
       return false
     end
@@ -382,7 +389,7 @@ function M.handle_travel_and_enter(cfg, opts)
         om.task.log("info", "检测到传送按钮「" .. tostring(travel_btn.text or travel_btn.name) .. "」，点击传送")
         om.input.click_box(travel_btn)
         clicked_travel = true
-        last_click_at = os.clock()
+        last_click_at = mono_sec()
       end
       return false
     end
@@ -395,7 +402,7 @@ function M.handle_travel_and_enter(cfg, opts)
         om.task.log("info", "检测到挑战按钮「" .. tostring(challenge_btn.text) .. "」，点击进入")
         om.input.click_box(challenge_btn)
         clicked_challenge = true
-        last_click_at = os.clock()
+        last_click_at = mono_sec()
       end
       return false
     end
@@ -409,7 +416,7 @@ function M.handle_travel_and_enter(cfg, opts)
       if confirm_btn ~= nil and (last_click_at < 0 or (now - last_click_at) >= cooldown) then
         om.task.log("info", "检测到转场确认弹窗，点击「" .. tostring(confirm_btn.text) .. "」")
         om.input.click_box(confirm_btn)
-        last_click_at = os.clock()
+        last_click_at = mono_sec()
         return false
       end
     end
@@ -442,18 +449,18 @@ local function jump_book_scrollbar(ratio, cfg)
   local r = math.max(0.0, math.min(1.0, tonumber(ratio) or 0.0))
   local y = BOOK_SCROLL_TOP + (BOOK_SCROLL_BOTTOM - BOOK_SCROLL_TOP) * r
   pcall(om.input.move, BOOK_SCROLL_X, y)
-  om.task.sleep(is_fast_mode(cfg) and 10 or 35)
+  om.task.sleep(35)
   om.input.click(BOOK_SCROLL_X, y)
   wait_short(cfg, 850)
 end
 
 --- 先移动光标悬停再点击，确保虚幻引擎 UMG 按钮在后台窗口消息下正确触发 OnClicked。
-local function hover_click_box(box, cfg)
+local function hover_click_box(box, _cfg)
   if type(box) ~= "table" then return end
   local cx = box_center_x(box)
   local cy = box_center_y(box)
   pcall(om.input.move, cx, cy)
-  om.task.sleep(is_fast_mode(cfg) and 10 or 60)
+  om.task.sleep(60)
   om.input.click_box(box)
 end
 
@@ -464,7 +471,7 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
   cfg = cfg or base.read_settings()
   local scrolls = base.clamp_int(max_scrolls, 8, 0, 20)
   local want = type(target_name) == "string" and ui.compact(target_name) or ""
-  if want ~= "" and not is_fast_mode(cfg) and scrolls < 8 then
+  if want ~= "" and scrolls < 8 then
     scrolls = 8
   end
 
@@ -527,7 +534,7 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
       local row_y = box_center_y(matched_row)
       local proceed_btn = find_row_proceed_button(snap.lines, row_y)
       -- 若目标行贴近列表底部导致右侧按钮被裁切，微调滚动条将其完整露出来。
-      if proceed_btn == nil and not is_fast_mode(cfg) and row_y > 0.80 and scrolls > 0 then
+      if proceed_btn == nil and row_y > 0.80 and scrolls > 0 then
         jump_book_scrollbar(math.min(1.0, (page / scrolls) + 0.12), cfg)
         snap = ui.capture_and_inspect()
         check_danger(snap.lines)
@@ -545,7 +552,7 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
           local click_y = math.min(0.875, ry + 0.025)
           om.task.log("info", string.format("命中目标「%s」，回退点击同行右侧操作位 (0.915, %.3f)", matched_row.text, click_y))
           pcall(om.input.move, 0.915, click_y)
-          om.task.sleep(is_fast_mode(cfg) and 10 or 50)
+          om.task.sleep(50)
           om.input.click(0.915, click_y)
         end
       end
@@ -559,12 +566,7 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
     if page < scrolls then
       local next_page = page + 1
       om.task.progress(string.format("翻页查找目标（%d/%d）", next_page, scrolls))
-      if is_fast_mode(cfg) then
-        scroll_material_list(-5)
-        wait_short(cfg, 650)
-      else
-        jump_book_scrollbar(next_page / scrolls, cfg)
-      end
+      jump_book_scrollbar(next_page / scrolls, cfg)
     end
   end
 
@@ -633,38 +635,32 @@ end
 --- 检查并触发开战交互（F 键）；1:1 参考 OK-WW walk_until_f：
 -- 边按住 W 边轮询 pick_up_f 模板，出现即停步并按 F（80ms），再等待确认挑战已真正开启。
 local function try_trigger_challenge_start(cfg)
-  local max_attempts = is_fast_mode(cfg) and 3 or 5
+  local max_attempts = 5
   local interact_key = cfg.interact_key or "F"
-  local fast = is_fast_mode(cfg)
 
   for attempt = 1, max_attempts do
     om.task.check_cancelled()
     local snap = ui.capture_and_inspect()
     check_danger(snap.lines)
-    if not fast and is_challenge_active(snap.lines) then
+    if is_challenge_active(snap.lines) then
       om.task.log("info", "检测到副本战斗已在进行中（限时击败敌人/倒计时），直接进入战斗")
       return true
     end
     local ocr_hit = find_center_interact_prompt(snap.lines, { "开启挑战", "开始挑战", "启动" })
 
     if not snap.has_pick_up_f and ocr_hit == nil then
-      if fast then
-        om.input.hold_key("W", 180)
-        wait_short(cfg, 180)
-      else
-        -- 参考 OK-WW send_key_and_wait_f：按住 W 直到 pick_up_f 出现立即抬键，避免冲过水晶。
-        local walk_key = (attempt >= 3) and "S" or "W"
-        local walk_ms = (attempt >= 3) and 800 or 4500
-        om.task.log("info", string.format("向 %s 移动靠近开启挑战水晶（第 %d 次）", walk_key, attempt))
-        om.input.hold_key(walk_key, walk_ms, function()
-          local frame <close> = om.window.capture()
-          return ui.find_pick_up_f(frame) == nil
-        end)
-        om.task.sleep(250)
-      end
+      -- 参考 OK-WW send_key_and_wait_f：按住 W 直到 pick_up_f 出现立即抬键，避免冲过水晶。
+      local walk_key = (attempt >= 3) and "S" or "W"
+      local walk_ms = (attempt >= 3) and 800 or 4500
+      om.task.log("info", string.format("向 %s 移动靠近开启挑战水晶（第 %d 次）", walk_key, attempt))
+      om.input.hold_key(walk_key, walk_ms, function()
+        local frame <close> = om.window.capture()
+        return ui.find_pick_up_f(frame) == nil
+      end)
+      om.task.sleep(250)
       snap = ui.capture_and_inspect()
       check_danger(snap.lines)
-      if not fast and is_challenge_active(snap.lines) then
+      if is_challenge_active(snap.lines) then
         om.task.log("info", "移动过程中检测到副本挑战已开启，直接进入战斗")
         return true
       end
@@ -680,11 +676,6 @@ local function try_trigger_challenge_start(cfg)
         om.task.log("info", "OCR 检测到中心交互提示「开启挑战」，按 " .. interact_key .. " 开战")
       end
       om.input.key_press(interact_key, 80)
-
-      if fast then
-        wait_short(cfg, 800)
-        return true
-      end
 
       -- 等待最多 2.5 秒确认水晶碎裂开战（[F] 消失且出现击败敌人/倒计时或左上角「开启挑战」消失）。
       local started = om.task.wait_until(function()
@@ -725,20 +716,16 @@ local function find_treasure_icon(frame)
 end
 
 --- 1:1 参考 OK-WW walk_to_box / walk_to_treasure：先中键回正视角，按 Y 轴迟滞朝 treasure_icon 移动直到命中 [F]。
-local function walk_to_treasure(cfg)
-  local fast = is_fast_mode(cfg)
-  if fast then
-    return false
-  end
+local function walk_to_treasure(_cfg)
   pcall(om.input.click, 0.5, 0.5, { button = "middle" })
   om.task.sleep(160)
-  local deadline = os.clock() + 18.0
+  local deadline = mono_sec() + 18.0
   local has_treasure_feat = pcall(om.asset.feature, "treasure_icon")
   local sweep_dirs = { "W", "S", "A", "D", "W", "W" }
   local sweep_idx = 0
   local last_y_dir = nil
 
-  while os.clock() < deadline do
+  while mono_sec() < deadline do
     om.task.check_cancelled()
     local frame <close> = om.window.capture()
     if ui.find_pick_up_f(frame) ~= nil then
@@ -849,47 +836,27 @@ local function claim_domain_reward(opts, cfg)
   end
 
   if not is_claim_dialog_open(snap) then
-    if not is_fast_mode(cfg) then
-      for try_idx = 1, 2 do
-        om.task.check_cancelled()
-        if is_claim_dialog_open(snap) then
-          break
-        end
-        om.task.progress("寻路靠近领奖晶体")
-        local reached = snap.has_pick_up_f or walk_to_treasure(cfg)
-        if reached then
-          om.task.log("info", string.format("已到达领奖晶体旁，第 %d 次按 %s 打开领奖弹窗", try_idx, interact_key))
-          om.input.key_press(interact_key, 80)
-          om.task.wait_until(function()
-            snap = ui.capture_and_inspect()
-            check_danger(snap.lines)
-            return is_claim_dialog_open(snap)
-          end, {
-            timeout_ms = 2500,
-            interval_ms = 350,
-            stable_frames = 1,
-          })
-          snap = ui.capture_and_inspect()
-          check_danger(snap.lines)
-        end
+    for try_idx = 1, 2 do
+      om.task.check_cancelled()
+      if is_claim_dialog_open(snap) then
+        break
       end
-    else
-      for attempt = 1, 3 do
-        om.task.check_cancelled()
-        if snap.has_pick_up_f or ui.has_any_text(snap.lines, { "领取", "奖励", "吸收" }, false) then
-          om.task.log("info", "检测到领奖交互提示，按 " .. interact_key .. " 打开领奖界面")
-          om.input.key_press(interact_key, 80)
-          wait_short(cfg, 900)
+      om.task.progress("寻路靠近领奖晶体")
+      local reached = snap.has_pick_up_f or walk_to_treasure(cfg)
+      if reached then
+        om.task.log("info", string.format("已到达领奖晶体旁，第 %d 次按 %s 打开领奖弹窗", try_idx, interact_key))
+        om.input.key_press(interact_key, 80)
+        om.task.wait_until(function()
           snap = ui.capture_and_inspect()
           check_danger(snap.lines)
-          break
-        end
-        if attempt < 3 then
-          om.input.hold_key("W", cfg.sample_interval_ms)
-          wait_short(cfg, 300)
-          snap = ui.capture_and_inspect()
-          check_danger(snap.lines)
-        end
+          return is_claim_dialog_open(snap)
+        end, {
+          timeout_ms = 2500,
+          interval_ms = 350,
+          stable_frames = 1,
+        })
+        snap = ui.capture_and_inspect()
+        check_danger(snap.lines)
       end
     end
   end
@@ -917,20 +884,35 @@ local function claim_domain_reward(opts, cfg)
   end
 
   local claim_btn = nil
+  local function is_double_text(line)
+    local c = ui.compact(line and line.text or "")
+    return c:find("双倍", 1, true) ~= nil or c:find("雙倍", 1, true) ~= nil
+  end
   if claim_cost ~= nil then
     -- 单一消耗确认弹窗（参考 OK-WW CultivationTask.confirm_single_claim）：点击右侧「确认/确定」。
     local candidates = ui.find_all_text(snap.lines, { "确认", "确定", "確認", "领取奖励", "领取" }, false)
     for _, c in ipairs(candidates) do
-      if claim_btn == nil or box_center_x(c) > box_center_x(claim_btn) then
+      if (double_claim or not is_double_text(c)) and (claim_btn == nil or box_center_x(c) > box_center_x(claim_btn)) then
         claim_btn = c
       end
     end
   else
     if double_claim then
-      claim_btn = ui.find_text(snap.lines, { "双倍领取", "雙倍領取" }, false)
+      claim_btn = ui.find_text(snap.lines, { "双倍领取", "雙倍領取" }, true)
+        or ui.find_text(snap.lines, { "双倍领取", "雙倍領取" }, false)
     end
     if claim_btn == nil then
-      claim_btn = ui.find_text(snap.lines, { "单倍领取", "單倍領取", "领取奖励", "领取", "确认" }, false)
+      -- 严格避免非双倍模式用包含匹配误点「双倍领取」。
+      claim_btn = ui.find_text(snap.lines, { "单倍领取", "單倍領取", "领取奖励", "领取", "确认" }, true)
+      if claim_btn == nil then
+        local candidates = ui.find_all_text(snap.lines, { "单倍领取", "單倍領取", "领取奖励", "领取", "确认" }, false)
+        for _, c in ipairs(candidates) do
+          if not is_double_text(c) then
+            claim_btn = c
+            break
+          end
+        end
+      end
     end
   end
 
@@ -1073,12 +1055,6 @@ function M.run_domain_loop(opts, cfg)
           error(string.format("%s 第 %d 轮未能定位或触发 [F] 开启挑战交互，已中止以避免原地空挥。", label, round))
         end
       end
-    elseif is_fast_mode(cfg) then
-      local snap0 = ui.capture_and_inspect()
-      if snap0.has_pick_up_f or find_center_interact_prompt(snap0.lines, { "开启挑战", "开始挑战", "启动" }) ~= nil then
-        om.input.key_press(cfg.interact_key or "F", 40)
-        wait_short(cfg, 200)
-      end
     else
       om.task.log("info", string.format("%s 进场无 [F] 开启水晶，直接中键锁敌开战", label))
       om.input.click(0.5, 0.5, { button = "middle" })
@@ -1087,10 +1063,10 @@ function M.run_domain_loop(opts, cfg)
 
     -- 3. 执行自动战斗直到副本结算（无音区对齐 TacetTask.clear_tacet_and_reach_reward 支持跨波次续战）
     om.task.progress(string.format("%s 第 %d/%d 轮：战斗中", label, round, max_runs))
-    local fight_started_at = os.clock()
+    local fight_max_ms = base.clamp_int(opts.maxDurationMs, 180000, 10000, 900000)
     local function build_fight_opts()
       return {
-        max_duration_ms = 180000,
+        max_duration_ms = fight_max_ms,
         team_preset = opts.teamPreset,
         is_open_world = is_open_world_fight,
         no_target_grace_sec = (not require_start_f) and 9.0 or 6.0,
@@ -1119,21 +1095,24 @@ function M.run_domain_loop(opts, cfg)
 
     local fight_res = combat.run_fight(build_fight_opts())
     -- 1:1 参考 OK-WW TacetTask.clear_tacet_and_reach_reward：无音区多波次切换时若尚未刷出领奖花且 4s 内重新锁到新波次敌人，同一场地继续战斗。
-    if not require_start_f and not is_fast_mode(cfg)
+    if not require_start_f
       and type(fight_res) == "table" and fight_res.reason ~= "char_dead"
       and fight_res.reason ~= "treasure_spawned" and fight_res.reason ~= "reward_interact_f" and fight_res.reason ~= "domain_settled"
     then
-      local wave_check_deadline = os.clock() + 4.0
+      local wave_check_deadline = mono_sec() + 4.0
       local resumed_wave = false
-      while os.clock() < wave_check_deadline do
+      while mono_sec() < wave_check_deadline do
         om.task.check_cancelled()
         local wf <close> = om.window.capture()
         if find_treasure_icon(wf) ~= nil or ui.find_pick_up_f(wf) ~= nil then
           break
         end
-        if type(combat.is_in_combat) == "function" and combat.is_in_combat(wf) then
-          resumed_wave = true
-          break
+        if type(combat.in_combat) == "function" then
+          local in_c = combat.in_combat(wf)
+          if in_c then
+            resumed_wave = true
+            break
+          end
         end
         om.input.click(0.5, 0.5, { button = "middle" })
         om.task.sleep(450)
@@ -1244,7 +1223,7 @@ function M.run_domain_loop(opts, cfg)
       local after_claim = ui.capture_and_inspect()
       check_danger(after_claim.lines)
       rech_btn = ui.find_text(after_claim.lines, RECHALLENGE_KEYWORDS, false)
-      if rech_btn == nil and not is_fast_mode(cfg) then
+      if rech_btn == nil then
         om.task.wait_until(function()
           after_claim = ui.capture_and_inspect()
           check_danger(after_claim.lines)
@@ -1262,29 +1241,27 @@ function M.run_domain_loop(opts, cfg)
         hover_click_box(rech_btn, cfg)
         wait_short(cfg, 1200)
         -- 处理「重新挑战」可能弹出的非危险二次确认弹窗（勾选今日不再提醒 + 确认）
-        if not is_fast_mode(cfg) then
-          local c_snap = ui.capture_and_inspect()
-          if ui.detect_danger_prompt(c_snap.lines) == nil then
-            local c_btn = ui.find_text(c_snap.lines, { "确认", "确定", "確認" }, true)
-            if c_btn ~= nil then
-              om.input.click(0.49, 0.55)
-              om.task.sleep(300)
-              hover_click_box(c_btn, cfg)
-              wait_short(cfg, 1000)
-            end
+        local c_snap = ui.capture_and_inspect()
+        if ui.detect_danger_prompt(c_snap.lines) == nil then
+          local c_btn = ui.find_text(c_snap.lines, { "确认", "确定", "確認" }, true)
+          if c_btn ~= nil then
+            om.input.click(0.49, 0.55)
+            om.task.sleep(300)
+            hover_click_box(c_btn, cfg)
+            wait_short(cfg, 1000)
           end
-          -- 等待场地黑屏重载完成并重新回到队伍 HUD，防止黑屏期间提前按 W 或误判状态。
-          om.task.wait_until(function()
-            local r_snap = ui.capture_and_inspect()
-            return base.in_team_and_world(r_snap)
-              and not ui.has_any_text(r_snap.lines, RECHALLENGE_KEYWORDS, false)
-          end, {
-            timeout_ms = 60000,
-            interval_ms = 450,
-            stable_frames = 2,
-          })
-          wait_short(cfg, 800)
         end
+        -- 等待场地黑屏重载完成并重新回到队伍 HUD，防止黑屏期间提前按 W 或误判状态。
+        om.task.wait_until(function()
+          local r_snap = ui.capture_and_inspect()
+          return base.in_team_and_world(r_snap)
+            and not ui.has_any_text(r_snap.lines, RECHALLENGE_KEYWORDS, false)
+        end, {
+          timeout_ms = 60000,
+          interval_ms = 450,
+          stable_frames = 2,
+        })
+        wait_short(cfg, 800)
         round = round + 1
       else
         stop_reason = "未识别到重新挑战按钮，结束循环"
@@ -1486,7 +1463,8 @@ local function is_weekly_exhausted_row(lines, row_y)
         or c:find("剩余收取次数：0", 1, true)
         or c:find("剩余次数0", 1, true)
         or c:find("剩余次数:0", 1, true)
-        or c:match("0/3$") ~= nil
+        or c:match("本周剩余可收取次数[:：]?0/%d+") ~= nil
+        or (" " .. c .. " "):match("[^%d]0/3[^%d]") ~= nil
       then
         return true
       end
@@ -1564,11 +1542,13 @@ local function classify_cultivation_entry(entry)
   end
   if title:find("战歌重奏", 1, true)
     or title:find("戰歌重奏", 1, true)
+    or title:find("技能升级材料", 1, true)
+    or title:find("技能升級材料", 1, true)
     or title:find("周本", 1, true)
     or title:find("每周", 1, true)
     or title:find("剩余收取次数", 1, true)
     or title:find("本周剩余", 1, true)
-    or title:match("[0-3]/3") ~= nil
+    or (" " .. title .. " "):match("[^%d][0-3]/3[^%d]") ~= nil
   then
     return "weekly_boss"
   end
@@ -1785,17 +1765,17 @@ function M.run_cultivation(step_id, params)
       end
     end
 
-    -- 非只读实机模式下先点击滚动条顶端将右侧列表归位到顶部。
-    if not preview_only and not is_fast_mode(cfg) then
+    -- 非只读模式下先点击滚动条顶端将右侧列表归位到顶部。
+    if not preview_only then
       jump_book_scrollbar(0.0, cfg)
       snap = ui.capture_and_inspect()
       check_danger(snap.lines)
     end
 
     local entries = parse_cultivation_entries(snap.lines)
-    -- 实机非只读模式下若开启声骸/免费聚落刷取，沿滚动条向下扫描最多 3 段以收录下方声骸条目（参考 OK-WW CultivationTask.find_echo_row）。
+    -- 非只读模式下若开启声骸/免费聚落刷取，沿滚动条向下扫描最多 3 段以收录下方声骸条目（参考 OK-WW CultivationTask.find_echo_row）。
     local did_scroll = false
-    if not preview_only and not is_fast_mode(cfg) and (filters.farm_echo_set or filters.claim_free_nests_first) then
+    if not preview_only and (filters.farm_echo_set or filters.claim_free_nests_first) then
       local seen_titles = {}
       for _, e in ipairs(entries) do seen_titles[e.title] = true end
       for _scroll = 1, 3 do
@@ -1905,7 +1885,7 @@ function M.run_cultivation(step_id, params)
           or ui.capture_and_inspect()
         local function match_live_entry(cur_lines)
           local fresh = parse_cultivation_entries(cur_lines)
-          local exact_btn, key_btn, fallback_btn = nil, nil, nil
+          local exact_btn, key_btn = nil, nil
           for _, f in ipairs(fresh) do
             f.kind = classify_cultivation_entry(f)
             if entry_allowed_by_filters(f, filters) then
@@ -1916,15 +1896,12 @@ function M.run_cultivation(step_id, params)
               if key_btn == nil and want_key ~= "" and normalize_entry_key(f.title) == want_key then
                 key_btn = f.button
               end
-              if fallback_btn == nil and f.kind == item.kind then
-                fallback_btn = f.button
-              end
             end
           end
-          return exact_btn or key_btn, fallback_btn
+          return exact_btn or key_btn
         end
-        local matched_btn, fallback_btn = match_live_entry(re_snap.lines)
-        if matched_btn == nil and not is_fast_mode(cfg) then
+        local matched_btn = match_live_entry(re_snap.lines)
+        if matched_btn == nil then
           for _s = 1, 3 do
             jump_book_scrollbar(_s / 3, cfg)
             local s_snap = ui.capture_and_inspect()
@@ -1932,10 +1909,11 @@ function M.run_cultivation(step_id, params)
             if matched_btn ~= nil then break end
           end
         end
-        target_btn = matched_btn or fallback_btn
-        if target_btn == nil then
-          break
+        if matched_btn == nil then
+          om.task.log("warn", "培养目标列表刷新后未再精确匹配条目「" .. tostring(item.title) .. "」，跳过以避免误点其他目标")
+          goto continue_cultivation_item
         end
+        target_btn = matched_btn
       end
 
       om.task.progress("培养模式进入：" .. item.title)
@@ -1945,13 +1923,15 @@ function M.run_cultivation(step_id, params)
       -- 1:1 参考 OK-WW：点击一次培养目标入口后直接进入等待编队/传送状态，不再在过场帧上盲目补点（防误点编队 3 号位）。
       M.handle_travel_and_enter(cfg)
 
-      -- 1:1 对齐 OK-WW CultivationTask：仅凝素领域（武器与技能素材，skill）需要 [F] 开启挑战；讨伐强敌(ascension)、战歌重奏(weekly_boss)、无音区(echo_set)与残象聚落均进场直接刷怪开打。
+      -- 1:1 对齐 OK-WW CultivationTask：仅凝素领域（武器突破材料/武器与技能素材，skill，40波片）需要 [F] 开启挑战；
+      -- 讨伐强敌(ascension，60)、战歌重奏/技能升级材料(weekly_boss，60)、无音区(echo_set，60)与残象聚落(0)均进场直接刷怪开打。
       local is_open_world_target = is_nest or (item.kind == "echo_set")
       local needs_start_crystal = (item.kind == "skill")
       local item_cost = is_nest and 0
         or ((item.kind == "ascension" or item.kind == "weekly_boss" or item.kind == "echo_set") and 60 or 40)
       local loop_res = M.run_domain_loop({
         maxRuns = is_nest and 1 or remain_runs,
+        maxDurationMs = 600000,
         staminaLimit = is_nest and 0 or remain_stamina_limit,
         reserveStamina = is_nest and 0 or reserve_stamina,
         costPerRun = item_cost,
@@ -1970,6 +1950,7 @@ function M.run_cultivation(step_id, params)
       end
       total_runs = total_runs + (loop_res.runs_done or 0)
       total_stamina = total_stamina + (loop_res.stamina_used or 0)
+      ::continue_cultivation_item::
     end
 
     -- 培养目标全部刷完或仅有周本 0/3 项时，按 overflowMode 自动转刷剩余波片。

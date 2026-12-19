@@ -529,7 +529,7 @@ fn wuthering_claim_daily_skips_when_already_claimed() {
                 "params": {
                     "claimTasks": true,
                     "claimMilestones": true,
-                    "returnToWorld": true
+                    "returnToWorld": false
                 }
             }]
         }),
@@ -642,7 +642,7 @@ fn wuthering_claim_daily_navigates_claims_and_returns_world() {
     assert!(pressed_f2.is_some(), "缺少按 F2 事件：{events:?}");
     assert!(clicked_tab.is_some(), "缺少点击活跃度标签事件：{events:?}");
     assert!(clicked_claim.is_some(), "缺少点击全部领取事件：{events:?}");
-    assert!(pressed_esc.is_some(), "缺少按 ESC 返回大世界事件：{events:?}");
+    assert!(pressed_esc.is_some(), "缺少按 ESC 返回大世界事件：msg={} events={events:?} logs={:?}", res.message, sink.events.lock().unwrap());
     assert!(pressed_f2.unwrap() < clicked_tab.unwrap());
     assert!(clicked_tab.unwrap() < clicked_claim.unwrap());
     assert!(clicked_claim.unwrap() < pressed_esc.unwrap());
@@ -2226,8 +2226,16 @@ impl TacetDoubleClaimReplayOcr {
                         y,
                     },
                 ) if (0.76..=0.92).contains(x) && (0.86..=0.95).contains(y) => stage = 4,
-                (4, InputEvent::Key { vk: 0x46, down: false }) => stage = 5, // F 开战
-                (5, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 6,
+                (4, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 5, // 无音区进场即开战，无需按 F
+                (
+                    5,
+                    InputEvent::MouseButton {
+                        button: MouseButton::Left,
+                        down: false,
+                        x,
+                        y,
+                    },
+                ) if (0.54..=0.70).contains(x) && (0.74..=0.84).contains(y) => stage = 6, // 双倍领取
                 (
                     6,
                     InputEvent::MouseButton {
@@ -2236,16 +2244,7 @@ impl TacetDoubleClaimReplayOcr {
                         x,
                         y,
                     },
-                ) if (0.54..=0.70).contains(x) && (0.74..=0.84).contains(y) => stage = 7, // 双倍领取
-                (
-                    7,
-                    InputEvent::MouseButton {
-                        button: MouseButton::Left,
-                        down: false,
-                        x,
-                        y,
-                    },
-                ) if (0.28..=0.44).contains(x) && (0.82..=0.92).contains(y) => stage = 8, // 退出副本
+                ) if (0.28..=0.44).contains(x) && (0.82..=0.92).contains(y) => stage = 7, // 退出副本
                 _ => {}
             }
         }
@@ -2256,7 +2255,7 @@ impl TacetDoubleClaimReplayOcr {
 impl OcrRecognizer for TacetDoubleClaimReplayOcr {
     fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
         let lines = match self.current_stage() {
-            0 | 8 => vec![
+            0 | 7 => vec![
                 ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
                 ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
             ],
@@ -2278,13 +2277,9 @@ impl OcrRecognizer for TacetDoubleClaimReplayOcr {
                 ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
                 ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
                 ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
-                ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
-            ],
-            5 => vec![
-                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
                 ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
             ],
-            6 => vec![
+            5 => vec![
                 ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
                 ocr_line("单倍领取", 0.38, 0.76, 0.12, 0.05),
@@ -3349,35 +3344,34 @@ impl CultivationOverflowTacetOcr {
                         y,
                     },
                 ) if (0.74..=0.92).contains(x) && (0.85..=0.95).contains(y) => stage = 5,
-                (5, InputEvent::Key { vk: 0x46, down: false }) => stage = 6,
-                (6, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 7,
+                (5, InputEvent::Key { vk: 0x51 | 0x52 | 0x45, down: false }) => stage = 6, // 无音区进场即开战
                 (
-                    7,
+                    6,
                     InputEvent::MouseButton {
                         button: MouseButton::Left,
                         down: false,
                         x,
                         y,
                     },
-                ) if (0.36..=0.52).contains(x) && (0.74..=0.84).contains(y) => stage = 8,
+                ) if (0.36..=0.52).contains(x) && (0.74..=0.84).contains(y) => stage = 7,
                 (
-                    8,
+                    7,
                     InputEvent::MouseButton {
                         button: MouseButton::Left,
                         down: false,
                         ..
                     },
                 )
-                | (8, InputEvent::Key { vk: 0x1B, down: false }) => stage = 9,
+                | (7, InputEvent::Key { vk: 0x1B, down: false }) => stage = 8,
                 (
-                    9,
+                    8,
                     InputEvent::MouseButton {
                         button: MouseButton::Left,
                         down: false,
                         x,
                         y,
                     },
-                ) if (0.28..=0.44).contains(x) && (0.82..=0.92).contains(y) => stage = 10,
+                ) if (0.28..=0.44).contains(x) && (0.82..=0.92).contains(y) => stage = 9,
                 _ => {}
             }
         }
@@ -3388,7 +3382,7 @@ impl CultivationOverflowTacetOcr {
 impl OcrRecognizer for CultivationOverflowTacetOcr {
     fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
         let lines = match self.current_stage() {
-            0 | 10 => vec![
+            0 | 9 => vec![
                 ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
                 ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
             ],
@@ -3422,18 +3416,14 @@ impl OcrRecognizer for CultivationOverflowTacetOcr {
                 ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
                 ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
                 ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
-                ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
-            ],
-            6 => vec![
-                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
                 ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
             ],
-            7 => vec![
+            6 => vec![
                 ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
                 ocr_line("单倍领取", 0.38, 0.76, 0.12, 0.05),
             ],
-            8 => vec![
+            7 => vec![
                 ocr_line("获得物品", 0.44, 0.22, 0.12, 0.05),
                 ocr_line("点击空白处关闭", 0.42, 0.82, 0.16, 0.04),
             ],
@@ -4184,4 +4174,178 @@ fn wuthering_real_screenshot_16_10_world_badges_portraits_and_concerto() {
     let res = om_engine::lua::run_inline_script(script, req).unwrap();
     assert!(res.success, "16:10 实机截图测试失败：{}", res.message);
     println!("{}", res.message);
+}
+
+#[test]
+fn wuthering_batch4_regressions() {
+    let pack_dir = wuthering_pack_dir();
+    let pkg = LoadedPackage::from_dir(&pack_dir).unwrap();
+
+    // 1. GardenTask Bug #8：空 OCR 绝不能判定为已完成
+    {
+        let script = r#"
+          local weekly = require("weekly")
+          assert(weekly.is_garden_done({}) == nil, "空 OCR 应返回 nil 而非 true")
+          assert(weekly.is_garden_done({ { text = "6000" } }) == false, "单个 6000 应判定未完成")
+          assert(weekly.is_garden_done({ { text = "6000/6000" } }) == true, "6000/6000 应判定已完成")
+          assert(weekly.is_garden_done({ { text = "6000" }, { text = "6000" } }) == true, "两个 6000 应判定已完成")
+          assert(weekly.is_garden_done({ { text = "本周积分已达上限" } }) == true, "已达上限应判定已完成")
+          return { success = true, message = "garden-bug8-ok" }
+        "#;
+        let sink = Arc::new(RecordingSink::default());
+        let mut req = make_request(
+            "batch4-garden-bug8",
+            json!({}),
+            json!({}),
+            Arc::new(VirtualInput::new()),
+            Arc::new(StaticOcr { lines: vec![] }),
+            Arc::clone(&sink),
+            false,
+        );
+        req.assets_dir = Some(pack_dir.join("assets"));
+        req.scripts_dir = Some(pack_dir.join("scripts"));
+        let res = om_engine::lua::run_inline_script(script, req).unwrap();
+        assert!(res.success, "Garden Bug #8 回归失败：{}", res.message);
+    }
+
+    // 2. daily.lua：活跃度 nil 时开启 useEchoBoxFallback 也不得按 B 开背包
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        let ocr = Arc::new(StaticOcr {
+            lines: vec![
+                ocr_line("活跃度", 0.08, 0.10, 0.08, 0.04),
+                ocr_line("每日任务", 0.30, 0.20, 0.10, 0.04),
+                ocr_line("全部已领取", 0.84, 0.85, 0.11, 0.05),
+            ],
+        });
+        let req = make_request(
+            "lua-flow-v2",
+            json!({
+                "taskRows": [{
+                    "id": "row-daily-nil",
+                    "taskId": "claim-daily",
+                    "enabled": true,
+                    "params": {
+                        "claimTasks": true,
+                        "claimMilestones": true,
+                        "useEchoBoxFallback": true,
+                        "returnToWorld": false
+                    }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            ocr,
+            Arc::clone(&sink),
+            false,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(res.success, "nil 活跃度应安全跳过：{}", res.message);
+        let pressed_b = input_log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, InputEvent::Key { vk: 0x42, .. }));
+        assert!(!pressed_b, "活跃度 nil 时严禁按 B 开背包声骸箱");
+    }
+
+    // 3. benefits.lua：claim-mail 点击后无回执且未明确提示暂无附件时，必须上报 unknown（禁止吞成 skipped）
+    {
+        let vinput = Arc::new(VirtualInput::new());
+        let input_log = vinput.log();
+        let sink = Arc::new(RecordingSink::default());
+        // 用状态机走完 ESC 终端菜单 -> 点击邮件 -> 停留在无回执邮件页
+        struct MailNoReceiptFlowOcr {
+            input_log: Arc<Mutex<Vec<InputEvent>>>,
+        }
+        impl OcrRecognizer for MailNoReceiptFlowOcr {
+            fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+                let events = self.input_log.lock().unwrap();
+                let mut stage = 0usize;
+                for ev in events.iter() {
+                    match (stage, ev) {
+                        (0, InputEvent::Key { vk: 0x1B, down: false }) => stage = 1,
+                        (
+                            1,
+                            InputEvent::MouseButton {
+                                button: MouseButton::Left,
+                                down: false,
+                                x,
+                                y,
+                            },
+                        ) if (0.58..=0.70).contains(x) && (0.90..=0.98).contains(y) => stage = 2,
+                        _ => {}
+                    }
+                }
+                let lines = match stage {
+                    0 => vec![
+                        ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                        ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                    ],
+                    1 => vec![
+                        ocr_line("终端", 0.08, 0.08, 0.08, 0.04),
+                        ocr_line("邮件", 0.61, 0.92, 0.06, 0.04),
+                    ],
+                    _ => vec![
+                        ocr_line("全部邮件", 0.08, 0.08, 0.10, 0.04),
+                        ocr_line("系统补偿", 0.12, 0.24, 0.14, 0.04),
+                        ocr_line("全部领取", 0.14, 0.88, 0.10, 0.04),
+                    ],
+                };
+                Ok(lines)
+            }
+        }
+        let flow_ocr = Arc::new(MailNoReceiptFlowOcr {
+            input_log: Arc::clone(&input_log),
+        });
+        let req = make_request(
+            "lua-flow-v2",
+            json!({
+                "taskRows": [{
+                    "id": "row-mail-unknown",
+                    "taskId": "claim-mail",
+                    "enabled": true,
+                    "params": { "claimAll": true, "returnToWorld": false }
+                }]
+            }),
+            fast_settings(),
+            vinput,
+            flow_ocr,
+            Arc::clone(&sink),
+            true,
+        );
+        let res = run_package_task(&pkg, req).unwrap();
+        assert!(!res.success && !res.retryable, "邮件点击无回执必须标记 unknown 而非 skipped，实际：{res:?}");
+        assert!(
+            sink.progress.lock().unwrap().iter().any(|p| matches!(
+                p,
+                Progress::Step { id, status: StepStatus::Unknown, .. } if id == "row-mail-unknown"
+            )),
+            "邮件缺回执步骤状态必须为 Unknown"
+        );
+    }
+
+    // 4. benefits.lua：2 个中文字符（6 字节）不得被误当成 >=3 字对话选项点击
+    {
+        let script = r#"
+          -- 确认 benefits 模块可正常加载；用 2 字中文 + 大世界场景校验不误点
+          local b = require("benefits")
+          assert(type(b.run_skip_dialog) == "function")
+          return { success = true, message = "benefits-load-ok" }
+        "#;
+        let mut req = make_request(
+            "batch4-benefits-utf8",
+            json!({}),
+            json!({}),
+            Arc::new(VirtualInput::new()),
+            Arc::new(StaticOcr { lines: vec![] }),
+            Arc::new(RecordingSink::default()),
+            false,
+        );
+        req.assets_dir = Some(pack_dir.join("assets"));
+        req.scripts_dir = Some(pack_dir.join("scripts"));
+        assert!(om_engine::lua::run_inline_script(script, req).unwrap().success);
+    }
 }

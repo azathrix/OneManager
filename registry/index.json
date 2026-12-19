@@ -3,20 +3,20 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.4.6",
-    "notes": "0.4.6 升级运行控制台：任务步骤起止与运行报错自动打印到控制台；运行结束后保留全部日志并支持一键复制、级别筛选与清空，方便实机调试排查。",
-    "sha256": "7b53b06ec23e74255b20ed9f7c1fc60789e57a15b9a21bb180682f377ef0324e"
+    "version": "0.4.7",
+    "notes": "0.4.7 新增开发者本地调试桥接（仅监听 127.0.0.1:17420，配套 scripts/om-debug-mcp.mjs 供编辑器 MCP 接入）：支持本地 Lua 插件目录热加载免打包、调试免领奖（0 消耗）、实时抓帧/OCR/模板匹配/裁剪、向目标窗口发安全键鼠输入及实时拉取控制台日志。",
+    "sha256": "c7f1a0d11c9e217d8e95e446ed354b90ee2de2b1ae0e4d9ff9d8af639a53a4ff"
   },
   "plugins": [
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.17",
-      "notes": "0.4.17 补齐每步关键执行/战斗/报错日志（适配 0.4.6 运行控制台）；新增 ui.find_f_with_text（[F] 亮度校验+右侧局部 OCR+多交互滚轮切换）、云游戏断线弹窗自动重连、备用波片读取与自动双倍、强敌战后顺手吸收声骸、培养页滚轮扫声骸区与日常活跃度不足 100 可选开声骸箱兜底。",
+      "version": "0.4.18",
+      "notes": "0.4.18 修复培养目标把「前往查看」（如共鸣回响·梦魇亚当·重锤）误判为免费残象聚落并点进声骸图鉴的问题：屏蔽含查看/图鉴/详情的按钮，免费聚落严格按 OK-WW 规则仅匹配「聚落」后缀；新增「声骸图鉴」菜单场景识别；培养模式无音区条目透传大世界接敌参数。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.1",
       "taskId": "lua-flow-v2",
-      "sha256": "9d6f9feee0f83827f839efff2bcd12949d2f5c7bdc1f5063d36325fe3c1e1b96",
+      "sha256": "cf5688fcb0e5890d0ab57ee07c8bee203e86e1499d09f37f557cf57049daf852",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     }

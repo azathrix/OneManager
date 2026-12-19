@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.17",
+  "version": "0.4.18",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.17：全量 58 名角色真 1:1 OK-WW 状态机、全流程调试日志与 P2 收尾能力）。",
-  "releaseNotes": "0.4.17 补齐每步关键执行/战斗/报错日志（适配 0.4.6 运行控制台）；新增 ui.find_f_with_text（[F] 亮度校验+右侧局部 OCR+多交互滚轮切换）、云游戏断线弹窗自动重连、备用波片读取与自动双倍、强敌战后顺手吸收声骸、培养页滚轮扫声骸区与日常活跃度不足 100 可选开声骸箱兜底。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.18：修复培养目标误点「前往查看」进声骸图鉴、严格区分聚落与单声骸条目、无音区培养透传大世界模式）。",
+  "releaseNotes": "0.4.18 修复培养目标把「前往查看」（如共鸣回响·梦魇亚当·重锤）误判为免费残象聚落并点进声骸图鉴的问题：屏蔽含查看/图鉴/详情的按钮，免费聚落严格按 OK-WW 规则仅匹配「聚落」后缀；新增「声骸图鉴」菜单场景识别；培养模式无音区条目透传大世界接敌参数。",
   "capabilities": {
     "capture": [
       "wgc",

@@ -238,6 +238,10 @@ fn build_lua_context(
     pack_dir: &Path,
     run_ctx: Option<&RunContext>,
 ) -> LuaContext {
+    let effective_pack_dir = crate::debug_bridge::pack_dir_override(game_id)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| pack_dir.to_path_buf());
+    let pack_dir = effective_pack_dir.as_path();
     let app_data_dir = crate::repository::data_dir();
     let data_dir = app_data_dir
         .as_ref()
@@ -251,10 +255,15 @@ fn build_lua_context(
         }
         _ => HashMap::new(),
     };
-    let workspace = run_ctx
+    let mut workspace = run_ctx
         .map(|ctx| ctx.workspace.clone())
         .filter(Value::is_object)
         .unwrap_or_else(|| Value::Object(Map::new()));
+    if crate::debug_bridge::skip_claim_debug() {
+        if let Some(obj) = workspace.as_object_mut() {
+            obj.insert("debugSkipClaim".to_string(), Value::Bool(true));
+        }
+    }
     let prefs = LuaPrefs {
         capture_backend: run_ctx.and_then(|ctx| ctx.capture_backend.clone()),
         input_backend: run_ctx.and_then(|ctx| ctx.input_backend.clone()),
@@ -619,15 +628,14 @@ pub fn execute_with_context(
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .map(|d| d.as_millis() as i64)
                                 .unwrap_or(0);
-                            sink(
-                                run_id_for_step.clone(),
-                                LiveEvent::Log {
-                                    ts_ms,
-                                    level: level.to_string(),
-                                    target: format!("step:{id}"),
-                                    message: format!("[{tag}] {message}"),
-                                },
-                            );
+                            let log_ev = LiveEvent::Log {
+                                ts_ms,
+                                level: level.to_string(),
+                                target: format!("step:{id}"),
+                                message: format!("[{tag}] {message}"),
+                            };
+                            crate::debug_bridge::record_live_event(&run_id_for_step, &log_ev);
+                            sink(run_id_for_step.clone(), log_ev);
                         }
                     }
                     on_progress(event);
@@ -647,6 +655,7 @@ pub fn execute_with_context(
                     },
                     &mut progress_with_log,
                     |event: LiveEvent| {
+                        crate::debug_bridge::record_live_event(&run_id_for_event, &event);
                         if let Some(sink) = &on_live_event {
                             sink(run_id_for_event.clone(), event);
                         }
@@ -660,26 +669,24 @@ pub fn execute_with_context(
                         .unwrap_or(0);
                     match &result {
                         Ok(LuaReply::Task(tr)) if !tr.success => {
-                            sink(
-                                run_id_for_end.clone(),
-                                LiveEvent::Log {
-                                    ts_ms,
-                                    level: "error".to_string(),
-                                    target: game_id.to_string(),
-                                    message: format!("[任务失败] {}", tr.message),
-                                },
-                            );
+                            let ev = LiveEvent::Log {
+                                ts_ms,
+                                level: "error".to_string(),
+                                target: game_id.to_string(),
+                                message: format!("[任务失败] {}", tr.message),
+                            };
+                            crate::debug_bridge::record_live_event(&run_id_for_end, &ev);
+                            sink(run_id_for_end.clone(), ev);
                         }
                         Err(err_msg) => {
-                            sink(
-                                run_id_for_end.clone(),
-                                LiveEvent::Log {
-                                    ts_ms,
-                                    level: "error".to_string(),
-                                    target: game_id.to_string(),
-                                    message: format!("[运行报错] {err_msg}"),
-                                },
-                            );
+                            let ev = LiveEvent::Log {
+                                ts_ms,
+                                level: "error".to_string(),
+                                target: game_id.to_string(),
+                                message: format!("[运行报错] {err_msg}"),
+                            };
+                            crate::debug_bridge::record_live_event(&run_id_for_end, &ev);
+                            sink(run_id_for_end.clone(), ev);
                         }
                         _ => {}
                     }

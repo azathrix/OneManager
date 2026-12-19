@@ -32,6 +32,59 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ refresh: []; update: [id: string]; saved: [policy: UpdatePolicy, sourcesChanged: boolean]; download: []; toggleDevTools: [enabled: boolean] }>()
 
+const debugBridge = ref<{
+  enabled: boolean
+  running: boolean
+  port: number
+  url: string
+  skipClaimDebug: boolean
+}>({
+  enabled: false,
+  running: false,
+  port: 17420,
+  url: 'http://127.0.0.1:17420',
+  skipClaimDebug: false,
+})
+const debugBridgeError = ref('')
+const debugBridgeBusy = ref(false)
+
+async function refreshDebugBridge() {
+  try {
+    const res = await invoke<typeof debugBridge.value>('dev_debug_bridge_status')
+    debugBridge.value = res
+    debugBridgeError.value = ''
+  } catch {
+    // 旧宿主无此命令时静默
+  }
+}
+
+async function updateDebugBridge(enabled: boolean, skipClaimDebug: boolean) {
+  debugBridgeBusy.value = true
+  debugBridgeError.value = ''
+  try {
+    const res = await invoke<typeof debugBridge.value>('dev_set_debug_bridge', {
+      enabled,
+      port: debugBridge.value.port || 17420,
+      skipClaimDebug,
+    })
+    debugBridge.value = res
+  } catch (e) {
+    debugBridgeError.value = String(e)
+  } finally {
+    debugBridgeBusy.value = false
+  }
+}
+
+function onDebugBridgeToggle(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  void updateDebugBridge(checked, debugBridge.value.skipClaimDebug)
+}
+
+function onSkipClaimToggle(event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  void updateDebugBridge(debugBridge.value.enabled, checked)
+}
+
 function onDevToolsChange(event: Event) {
   const checked = (event.target as HTMLInputElement).checked
   try {
@@ -162,6 +215,7 @@ watch(() => props.active, active => {
 onMounted(() => {
   void load()
   void loadEnvironment()
+  void refreshDebugBridge()
 })
 </script>
 
@@ -340,6 +394,29 @@ onMounted(() => {
         <label class="dev-switch">
           <input type="checkbox" data-testid="dev-tools-toggle" :checked="Boolean(devToolsEnabled)" @change="onDevToolsChange">
           <span>{{ devToolsEnabled ? '已开启' : '已关闭' }}</span>
+        </label>
+      </div>
+      <div class="dev-tools-row" style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #ebedf7;">
+        <div class="dev-tools-info">
+          <h3>本地调试桥接（MCP / 热加载）</h3>
+          <p class="muted">
+            仅监听本机 <code>{{ debugBridge.url }}</code>，允许编辑器 MCP 实时抓帧、OCR、发按键、热加载本地 Lua 源码并拉取控制台日志，无需反复打包。
+          </p>
+          <p v-if="debugBridgeError" class="form-error">{{ debugBridgeError }}</p>
+        </div>
+        <label class="dev-switch">
+          <input type="checkbox" data-testid="debug-bridge-toggle" :disabled="debugBridgeBusy" :checked="debugBridge.enabled" @change="onDebugBridgeToggle">
+          <span>{{ debugBridge.running ? '运行中' : '已关闭' }}</span>
+        </label>
+      </div>
+      <div class="dev-tools-row" style="margin-top: 12px; padding-top: 12px; border-top: 1px solid #ebedf7;">
+        <div class="dev-tools-info">
+          <h3>调试免领奖模式（0 消耗）</h3>
+          <p class="muted">开启后刷取/培养任务打完战斗直接跳过领奖并退出，不消耗波片/体力，方便反复实机调试。</p>
+        </div>
+        <label class="dev-switch">
+          <input type="checkbox" data-testid="debug-skip-claim-toggle" :disabled="debugBridgeBusy" :checked="debugBridge.skipClaimDebug" @change="onSkipClaimToggle">
+          <span>{{ debugBridge.skipClaimDebug ? '已开启' : '已关闭' }}</span>
         </label>
       </div>
     </section>

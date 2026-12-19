@@ -147,6 +147,9 @@ local SUB_MENU_KEYWORDS = {
   "背包",
   "共鸣者",
   "成就",
+  "声骸图鉴",
+  "聲骸圖鑑",
+  "合鸣图鉴",
 }
 
 local ALL_CLAIM_LABELS = {

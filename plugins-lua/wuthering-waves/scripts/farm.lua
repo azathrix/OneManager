@@ -1064,12 +1064,14 @@ function M.run_domain_loop(opts, cfg)
       error(string.format("%s 第 %d 轮战斗超时或异常中断（原因：%s）。", label, round, tostring(fight_res.reason or "未知")))
     end
 
-    -- 4. 领取奖励并核对回执（skipClaim 模式跳过领奖，零波片消耗，用于验证进本/战斗/退出）
-    if opts.skipClaim == true then
-      om.task.log("info", "skipClaim 模式：跳过领奖（0 波片消耗），准备退出副本")
+    -- 4. 领取奖励并核对回执（skipClaim 或调试模式 debugSkipClaim 跳过领奖，零波片消耗，用于验证进本/战斗/退出）
+    local raw_settings = om.task.settings()
+    local debug_skip_claim = type(raw_settings) == "table" and raw_settings.debugSkipClaim == true
+    if opts.skipClaim == true or debug_skip_claim then
+      om.task.log("info", debug_skip_claim and "[调试模式] debugSkipClaim 已启用：跳过领奖（0 波片消耗），准备退出副本" or "skipClaim 模式：跳过领奖（0 波片消耗），准备退出副本")
       runs_done = runs_done + 1
       om.task.watch("farm_runs", runs_done, "已完成轮次")
-      stop_reason = "skipClaim 验证完成（未消耗波片）"
+      stop_reason = debug_skip_claim and "调试免领奖验证完成（0 波片消耗）" or "skipClaim 验证完成（未消耗波片）"
       break
     end
 
@@ -1344,7 +1346,16 @@ local function parse_cultivation_entries(lines)
     if type(line) == "table" and box_center_x(line) >= 0.65 and box_center_y(line) >= 0.18
       and ui.has_any_text({ line }, PROCEED_KEYWORDS, false)
     then
-      buttons[#buttons + 1] = line
+      local btn_c = ui.compact(line.text)
+      -- 严禁把「前往查看 / 合鸣图鉴 / 详情」等只读图鉴入口当成可刷取副本！
+      local is_view_only = btn_c:find("查看", 1, true) ~= nil
+        or btn_c:find("图鉴", 1, true) ~= nil
+        or btn_c:find("圖鑑", 1, true) ~= nil
+        or btn_c:find("详情", 1, true) ~= nil
+        or btn_c:find("詳情", 1, true) ~= nil
+      if not is_view_only then
+        buttons[#buttons + 1] = line
+      end
     end
   end
 
@@ -1393,16 +1404,20 @@ local function classify_cultivation_entry(entry)
   then
     return "weekly_boss"
   end
+  if (title:find("共鸣回响", 1, true) or title:find("共鳴回響", 1, true))
+    and not title:find("无音区", 1, true)
+    and not title:find("無音區", 1, true)
+    and not title:find("聚落", 1, true)
+  then
+    return "echo_codex"
+  end
   if title:find("无音区", 1, true)
     or title:find("無音區", 1, true)
     or title:find("无音清剿", 1, true)
     or title:find("無音清剿", 1, true)
-    or title:find("声骸", 1, true)
-    or title:find("聲骸", 1, true)
     or title:find("残象聚落", 1, true)
     or title:find("殘象聚落", 1, true)
-    or title:find("梦魇", 1, true)
-    or title:find("夢魘", 1, true)
+    or title:find("聚落", 1, true)
     or title:find("合鸣", 1, true)
     or title:find("套装", 1, true)
   then
@@ -1428,6 +1443,7 @@ local function classify_cultivation_entry(entry)
   return "other"
 end
 
+-- 1:1 参考 OK-WW CultivationTask.parse_echo_rows：只有含「聚落」且非「产出」开头的行才是免费残象聚落（绝不误匹配「共鸣回响·梦魇亚当」等图鉴条目）。
 local function is_free_nest_entry(entry)
   local title = ui.compact(entry and entry.title or "")
   if title:find("^产出") ~= nil or title:find("^產出") ~= nil then
@@ -1435,11 +1451,7 @@ local function is_free_nest_entry(entry)
   end
   return title:find("残象聚落", 1, true) ~= nil
     or title:find("殘象聚落", 1, true) ~= nil
-    or title:find("聚落$", 1, false) ~= nil
-    or title:find("梦魇", 1, true) ~= nil
-    or title:find("夢魘", 1, true) ~= nil
-    or title:find("梦魔", 1, true) ~= nil
-    or title:find("夢魔", 1, true) ~= nil
+    or title:find("聚落", 1, true) ~= nil
 end
 
 local function is_nest_cleared(entry)
@@ -1465,6 +1477,9 @@ local function entry_allowed_by_filters(entry, filters)
     return false, "nest_cleared"
   end
   local kind = entry.kind or classify_cultivation_entry(entry)
+  if kind == "echo_codex" then
+    return false, "echo_codex"
+  end
   if kind == "weekly_boss" and not filters.farm_weekly_boss then
     return false, "filtered"
   end
@@ -1730,6 +1745,7 @@ function M.run_cultivation(step_id, params)
       M.handle_travel_and_enter(cfg)
 
       -- 1:1 对齐 OK-WW CultivationTask.COST：讨伐强敌(ascension)/周本(weekly_boss)/无音区(echo_set) 为 60 波片，凝素/模拟为 40，免费聚落 0 消耗跳过领奖。
+      local is_open_world_target = is_nest or (item.kind == "echo_set")
       local item_cost = is_nest and 0
         or ((item.kind == "ascension" or item.kind == "weekly_boss" or item.kind == "echo_set") and 60 or 40)
       local loop_res = M.run_domain_loop({
@@ -1742,8 +1758,8 @@ function M.run_cultivation(step_id, params)
         teamPreset = team_preset,
         domainLabel = "培养(" .. item.title .. ")",
         skipClaim = is_nest,
-        requireStartInteract = not is_nest,
-        isOpenWorld = is_nest,
+        requireStartInteract = not is_open_world_target,
+        isOpenWorld = is_open_world_target,
         collectOptionalEcho = (item.kind == "ascension"),
       }, cfg)
 

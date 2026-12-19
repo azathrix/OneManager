@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod debug_bridge;
 mod dev_tools;
 #[cfg(test)]
 mod game_window;
@@ -459,9 +460,12 @@ fn main() {
             dev_tools::dev_preview_match,
             dev_tools::dev_preview_ocr,
             dev_tools::dev_preview_color,
-            dev_tools::dev_export_feature
+            dev_tools::dev_export_feature,
+            debug_bridge::dev_debug_bridge_status,
+            debug_bridge::dev_set_debug_bridge
         ])
         .setup(move |app| {
+            debug_bridge::maybe_autostart_from_env();
             if testing {
                 let window = app.get_webview_window("main").ok_or("找不到桌面测试窗口")?;
                 if window.is_visible()? || window.is_focused()? {

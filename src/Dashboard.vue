@@ -15,7 +15,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   reportsCleared: []; select: [id: string]; games: []; schedule: []; cancel: [id: string]; run: [group: Group]
   manual: [profiles: Profile[]]; createTable: [gameId: string]; locate: [gameId: string, profileId?: string]
-  pause: [id: string, paused: boolean]; preview: [enabled: boolean]
+  pause: [id: string, paused: boolean]; preview: [enabled: boolean]; clearLive: []
 }>()
 const resident = computed(() => props.active?.group.id.startsWith('resident:'))
 const items = computed(() => props.active?.group.items ?? [])
@@ -76,8 +76,13 @@ const completed = computed(() => {
         </div>
       </div>
     </section>
-    <LiveMonitor v-if="active && active.status === 'running'" :run-id="active.id" :live="live" :pausing="pausing"
-      @pause="emit('pause', active.id, $event)" @preview="emit('preview', $event)"/>
+    <LiveMonitor v-if="(active && active.status === 'running') || live.logs.length > 0 || Boolean(live.error)"
+      :run-id="active && active.status === 'running' ? active.id : live.runId"
+      :running="Boolean(active && active.status === 'running')"
+      :live="live" :pausing="pausing"
+      @pause="active && emit('pause', active.id, $event)"
+      @preview="emit('preview', $event)"
+      @clear="emit('clearLive')"/>
     <ManualQueue v-if="ready" :profiles="profiles" :installed="installed" :busy="busy"
       @run="emit('manual', $event)" @games="emit('games')" @create-table="emit('createTable', $event)"/>
     <p v-else class="loading" role="status">正在读取任务表…</p>

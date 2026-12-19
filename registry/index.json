@@ -3,20 +3,20 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.4.5",
-    "notes": "0.4.5 升级通用引擎至 0.4.1：支持单特征 refWidth/refHeight 跨分辨率模板缩放与纯 Rust om.vision.ring_color_coverage 环形色域覆盖率接口，供 Lua 插件进行跨分辨率图标匹配与圆环进度识别。",
-    "sha256": "21caa29180081e64ade2c84cbefadafb3282a629de4a34479e12f33d00ce182e"
+    "version": "0.4.6",
+    "notes": "0.4.6 升级运行控制台：任务步骤起止与运行报错自动打印到控制台；运行结束后保留全部日志并支持一键复制、级别筛选与清空，方便实机调试排查。",
+    "sha256": "7b53b06ec23e74255b20ed9f7c1fc60789e57a15b9a21bb180682f377ef0324e"
   },
   "plugins": [
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.16",
-      "notes": "0.4.16 将首批 16 名核心角色（含心 / 锁明 / 莉莉 / 椿 / 珂莱塔 / 长离 / 折枝 / 今汐 / 守岸人 / 维里奈等）按 OK-WW 源码重写为完整 1:1 状态机；打通角色专属配置（尤诺 6 链 / 洛可可 6 链 / 千咲主 C / 锁明主 C）及 ctx.get_cd / ctx.shorekeeper_auto_dodge；同步 chars.lua 全部 58 名角色名册并补齐主任务审计缺口。",
+      "version": "0.4.17",
+      "notes": "0.4.17 补齐每步关键执行/战斗/报错日志（适配 0.4.6 运行控制台）；新增 ui.find_f_with_text（[F] 亮度校验+右侧局部 OCR+多交互滚轮切换）、云游戏断线弹窗自动重连、备用波片读取与自动双倍、强敌战后顺手吸收声骸、培养页滚轮扫声骸区与日常活跃度不足 100 可选开声骸箱兜底。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.1",
       "taskId": "lua-flow-v2",
-      "sha256": "5ace8b1e0f2fb1ef1ad846fdc768a5756d4b9df778d2835f087222875bd40303",
+      "sha256": "9d6f9feee0f83827f839efff2bcd12949d2f5c7bdc1f5063d36325fe3c1e1b96",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     }

@@ -42,6 +42,18 @@ local RESTART_DIALOG_KEYWORDS = {
   "重新进入游戏",
 }
 
+local CLOUD_DISCONNECT_KEYWORDS = {
+  "错误码1020",
+  "错误码4012",
+  "1020",
+  "4012",
+  "与服务器断开连接",
+  "與伺服器斷開連接",
+  "连接已断开",
+  "重新连接",
+  "网络异常",
+}
+
 local LOGIN_SCREEN_KEYWORDS = {
   "点击进入游戏",
   "点击任意位置进入",
@@ -292,6 +304,12 @@ function M.classify_scene(lines)
     return "restart_dialog"
   end
 
+  if M.has_any_text(lines, CLOUD_DISCONNECT_KEYWORDS, false)
+    and M.has_any_text(lines, { "确认", "确定", "確認", "重新连接", "重试" }, false)
+  then
+    return "cloud_disconnect"
+  end
+
   if M.has_any_text(lines, AUTH_REQUIRED_KEYWORDS, false) then
     return "auth_required"
   end
@@ -539,6 +557,43 @@ function M.find_pick_up_f(frame)
   local ok, matched = pcall(om.vision.find_template, frame, "pick_up_f", { max_results = 1 })
   if ok and type(matched) == "table" and #matched > 0 then
     return matched[1]
+  end
+  return nil
+end
+
+--- 1:1 参考 OK-WW BaseWWTask.find_f_with_text：校验 [F] 白度并在其右侧局部框 OCR 校验交互文本（支持多交互项滚轮切换）。
+function M.find_f_with_text(frame, target_keywords, opts)
+  if frame == nil then
+    return nil
+  end
+  opts = type(opts) == "table" and opts or {}
+  local hit = M.find_pick_up_f(frame)
+  if hit == nil then
+    return nil
+  end
+  local white_range = { r = { 210, 255 }, g = { 210, 255 }, b = { 210, 255 } }
+  local ok_pct, ratio = pcall(om.vision.color_percent, frame, hit, white_range)
+  if ok_pct and type(ratio) == "number" and ratio < 0.25 then
+    return nil
+  end
+  if type(target_keywords) ~= "table" or #target_keywords == 0 then
+    return hit
+  end
+  local rx = math.min(0.95, (hit.x or 0.5) + (hit.w or 0.02))
+  local ry = math.max(0.0, (hit.y or 0.5) - 0.02)
+  local rw = math.min(1.0 - rx, 0.26)
+  local rh = math.min(1.0 - ry, 0.18)
+  local ok_ocr, lines = pcall(om.vision.ocr, frame, { box = { x = rx, y = ry, w = rw, h = rh } })
+  if not ok_ocr or type(lines) ~= "table" then
+    return nil
+  end
+  local matched = M.find_text(lines, target_keywords, false)
+  if matched ~= nil then
+    -- 若目标文本位于下方行且允许滚轮切换，向下滚动一次切换到选中行
+    if opts.scroll_if_below == true and (matched.y or 0) > (hit.y or 0) + (hit.h or 0.02) * 1.4 then
+      pcall(om.input.scroll, rx + 0.05, ry + 0.04, -120)
+    end
+    return matched, hit
   end
   return nil
 end

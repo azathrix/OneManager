@@ -122,7 +122,12 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     await id('live-pause').click();
     await expect(id('live-paused')).toHaveCount(0, { timeout: 5_000 });
 
-    await expect(id('live-monitor')).toHaveCount(0, { timeout: 25_000 });
+    // 运行结束后控制台保留日志便于排查，暂停按钮隐藏，点击清空控制台后关闭。
+    await expect(id('live-pause')).toHaveCount(0, { timeout: 25_000 });
+    await expect(id('live-clear')).toBeVisible({ timeout: 5_000 });
+    await expect(id('live-logs')).toContainText('计数进度');
+    await id('live-clear').click();
+    await expect(id('live-monitor')).toHaveCount(0, { timeout: 5_000 });
     await expect(id('run-status').first()).toContainText('已完成', { timeout: 10_000 });
     await id('run-status').first().click();
     await expect(id('attempt-row').first()).toContainText('成功');
@@ -515,9 +520,9 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     await expect(id('profile-name')).toHaveValue('日常领奖');
     await expect(id('task-row')).toHaveCount(1);
 
-    // 5. 验证游戏设置页：版本 0.4.16、路径保留及采集/输入方式可选
+    // 5. 验证游戏设置页：版本 0.4.17、路径保留及采集/输入方式可选
     await id('game-settings-tab').click();
-    await expect(id('plugin-version')).toHaveText('v0.4.16');
+    await expect(id('plugin-version')).toHaveText('v0.4.17');
     await expect(id('field-gamePath')).toHaveValue(savedPath);
     await expect(id('field-captureBackend')).toHaveValue('');
     await expect(id('field-captureBackend')).toContainText('WGC');

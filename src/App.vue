@@ -18,7 +18,7 @@ import { isNewer, type UpdatePolicy } from './updatePolicy'
 const { data, busy, cancelling, ready, error, clockError, plugins, pluginsLoading, pluginsError, refreshPlugins, refresh,
   settings, repository, reloadNeeded, checkingUpdates, checkedUpdates, loadingArtwork, startupUpdates, updatingPlugin, updatePlugin,
   installPackage, runManual, startResident, saveWorkspace, disableGame, savePath, orderProfiles, save, saveProfile, deleteProfile,
-  remove, run, runProfile, cancel, setPaused, live, pauseRun, setLivePreview } = useScheduler()
+  remove, run, runProfile, cancel, setPaused, live, pauseRun, setLivePreview, clearLive } = useScheduler()
 const pages = [
   { id: 'dashboard', name: '控制台', icon: SquareTerminal },
   { id: 'plugins', name: '游戏中心', icon: LayoutGrid },
@@ -337,7 +337,7 @@ async function confirmExecution() {
           :today="today" :current="current" :runs="data.runs" :ready="ready" :busy="busy" :active="active"
           :installed="installed" @manual="confirmManual" @create-table="createTable" @select="selected=$event" @games="locate('')" @schedule="navigate('groups')"
           @cancel="cancel" @locate="locate" @run="showConfirmation('run', $event)" @reports-cleared="refresh"
-          :live="live" :pausing="pausing" @pause="pauseActive" @preview="setLivePreview"/>
+          :live="live" :pausing="pausing" @pause="pauseActive" @preview="setLivePreview" @clear-live="clearLive"/>
         <div v-show="page === 'plugins'">
           <PluginView ref="pluginView" :reload-needed="reloadNeeded" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
             :checking="checkingUpdates" :loading-artwork="loadingArtwork" :updating-plugin="updatingPlugin"

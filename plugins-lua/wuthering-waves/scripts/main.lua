@@ -83,7 +83,16 @@ end
 local function run(task_id, config)
   local cfg = type(config) == "table" and config or (om.task.config() or {})
   if handlers[task_id] then
-    return handlers[task_id](task_id, cfg)
+    om.task.log("info", "开始执行单项任务：" .. tostring(task_id))
+    local ok, res = pcall(handlers[task_id], task_id, cfg)
+    if not ok then
+      if om.error_kind(res) ~= "cancelled" then
+        om.task.log("error", "任务异常中止（" .. tostring(task_id) .. "）：" .. tostring(res))
+      end
+      error(res)
+    end
+    om.task.log("info", "单项任务结束（" .. tostring(task_id) .. "）：" .. tostring(type(res) == "table" and res.message or "完成"))
+    return res
   end
 
   local items = normalize_tasks(task_id, cfg)
@@ -92,17 +101,26 @@ local function run(task_id, config)
   end
 
   local summaries = {}
-  for _, item in ipairs(items) do
+  for idx, item in ipairs(items) do
     om.task.check_cancelled()
     local fn = handlers[item.taskId]
     if not fn then
       error("未知鸣潮任务：" .. tostring(item.taskId))
     end
-    local res = fn(item.id, item.params)
+    om.task.log("info", string.format("开始第 %d/%d 项任务：%s", idx, #items, tostring(item.taskId)))
+    local ok, res = pcall(fn, item.id, item.params)
+    if not ok then
+      if om.error_kind(res) ~= "cancelled" then
+        om.task.log("error", string.format("第 %d/%d 项任务报错（%s）：%s", idx, #items, tostring(item.taskId), tostring(res)))
+      end
+      error(res)
+    end
     if type(res) == "table" and res.success == false then
+      om.task.log("warn", string.format("第 %d/%d 项任务未通过（%s）：%s", idx, #items, tostring(item.taskId), tostring(res.message or "")))
       return res
     end
     if type(res) == "table" and type(res.message) == "string" and res.message ~= "" then
+      om.task.log("info", string.format("第 %d/%d 项完成（%s）：%s", idx, #items, tostring(item.taskId), res.message))
       summaries[#summaries + 1] = res.message
     end
   end

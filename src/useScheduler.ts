@@ -303,6 +303,9 @@ export function useScheduler() {
       return false
     }
   }
+  function clearLive() {
+    live.value = emptyLive()
+  }
 
   // 安装或升级前检查是否会归档不兼容的旧任务表。
   // 宿主缺少该命令时视为无影响，其他失败则中止安装。
@@ -333,7 +336,7 @@ export function useScheduler() {
   return {
     data, ready, busy, cancelling, error, clockError, settings, refresh,
     repository, reloadNeeded, checkingUpdates, checkedUpdates, loadingArtwork, startupUpdates, updatingPlugin, updatePlugin,
-    live, pauseRun, setLivePreview,
+    live, pauseRun, setLivePreview, clearLive,
     // confirmArchive 在安装会归档旧任务表时询问用户；返回 undefined 表示用户取消。
     installPackage: async (entry: FeedEntry, confirmArchive?: (impact: InstallImpact, entry: FeedEntry) => Promise<boolean>) => {
       if (updatingPlugin.value === entry.id || busy.value) return false

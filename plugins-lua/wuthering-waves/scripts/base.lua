@@ -159,6 +159,21 @@ function M.handle_login_screen(snap, cfg, state)
     return false
   end
 
+  if snap.scene == "cloud_disconnect" then
+    local reconnect_btn = ui.find_text(snap.lines, { "重新连接", "重试", "确认", "确定", "確認" }, false)
+    om.task.progress("检测到网络/云游戏断线弹窗，尝试重连")
+    om.task.log("warn", "检测到断线弹窗（cloud_disconnect），点击重连/确认")
+    if reconnect_btn ~= nil then
+      om.input.click_box(reconnect_btn)
+    else
+      om.input.click_box(om.asset.box("login_enter"))
+    end
+    om.task.sleep(is_fast_mode(cfg) and cfg.sample_interval_ms or 2500)
+    state.last_scene = "cloud_disconnect"
+    state.last_click_at = os.clock()
+    return true
+  end
+
   if snap.scene == "restart_dialog" then
     local confirm_btn = ui.find_text(snap.lines, { "确认", "确定", "確認" }, false)
     om.task.progress("检测到热更重启提示，点击确认并等待客户端重启")
@@ -274,12 +289,18 @@ function M.ensure_main(opts, cfg)
   local unknown_since = nil
   local esc_count = 0
   local last_snap = nil
+  local last_logged_scene = nil
   local unknown_esc_wait_sec = (is_fast_mode(cfg) and (cfg.sample_interval_ms * 2) or 3000) / 1000
 
   local ok, stable_snap = om.task.wait_until(function()
     local cur = ui.capture_and_inspect()
     last_snap = cur
     om.task.watch("scene", cur.scene, "当前画面")
+    if cur.scene ~= last_logged_scene then
+      last_logged_scene = cur.scene
+      om.task.log("info", string.format("画面切换：scene=%s, badges=%s, in_realm=%s",
+        tostring(cur.scene), tostring(cur.in_team_badges or 0), tostring(cur.in_realm == true)))
+    end
 
     if cur.scene == "auth_required" then
       error("检测到登录验证或客户端更新弹窗，请手动处理。")

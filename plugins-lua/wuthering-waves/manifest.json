@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.16",
+  "version": "0.4.17",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.16：全量 58 名角色真 1:1 OK-WW 状态机、角色专属开关、HSV 协奏环、CD OCR、冻结补偿与主任务深度对齐）。",
-  "releaseNotes": "0.4.16 将首批 16 名核心角色（含心 / 锁明 / 莉莉 / 椿 / 珂莱塔 / 长离 / 折枝 / 今汐 / 守岸人 / 维里奈等）按 OK-WW 源码重写为完整 1:1 状态机；打通角色专属配置（尤诺 6 链 / 洛可可 6 链 / 千咲主 C / 锁明主 C）及 ctx.get_cd / ctx.shorekeeper_auto_dodge；同步 chars.lua 全部 58 名角色名册并补齐主任务审计缺口。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.17：全量 58 名角色真 1:1 OK-WW 状态机、全流程调试日志与 P2 收尾能力）。",
+  "releaseNotes": "0.4.17 补齐每步关键执行/战斗/报错日志（适配 0.4.6 运行控制台）；新增 ui.find_f_with_text（[F] 亮度校验+右侧局部 OCR+多交互滚轮切换）、云游戏断线弹窗自动重连、备用波片读取与自动双倍、强敌战后顺手吸收声骸、培养页滚轮扫声骸区与日常活跃度不足 100 可选开声骸箱兜底。",
   "capabilities": {
     "capture": [
       "wgc",

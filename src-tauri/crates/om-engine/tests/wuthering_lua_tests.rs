@@ -221,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.16");
+    assert_eq!(pkg.manifest.version, "0.4.17");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 13);
@@ -3659,7 +3659,7 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     let manifest_json: Value =
         serde_json::from_str(&fs::read_to_string(pack_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest_json["version"], "0.4.16");
+    assert_eq!(manifest_json["version"], "0.4.17");
     let fields = manifest_json["settingsSchema"]["fields"]
         .as_array()
         .expect("settingsSchema.fields 应为数组");
@@ -3840,6 +3840,10 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
       assert(#chars_mod.list() == 59, "chars.list() 应包含 generic + 全 58 名角色，实际 " .. tostring(#chars_mod.list()))
       assert(ui.has_no_target(nil) == false)
       assert(ui.classify_scene({{ {{ text = "游戏即将重启", x = 0.4, y = 0.5, w = 0.2, h = 0.05 }} }}) == "restart_dialog")
+      assert(ui.classify_scene({{ {{ text = "错误码1020 与服务器断开连接", x = 0.3, y = 0.4, w = 0.4, h = 0.05 }}, {{ text = "重新连接", x = 0.45, y = 0.6, w = 0.1, h = 0.05 }} }}) == "cloud_disconnect")
+      assert(type(ui.find_f_with_text) == "function")
+      local farm_mod = require("farm")
+      assert(farm_mod.read_backup_stamina({{ {{ text = "320/480", x = 0.65, y = 0.05, w = 0.08, h = 0.03 }} }}) == 320)
       assert(type(combat.detect_world_combat) == "function")
       assert(type(combat.create_session) == "function" and type(combat.step_tick) == "function" and type(combat.end_session) == "function")
       assert(type(combat.switch_healer) == "function")

@@ -444,6 +444,7 @@ function M.measure_con_arc(state, frame, char_obj)
   local ok, cov = pcall(om.vision.ring_color_coverage, frame, box, opts)
   if ok and type(cov) == "number" then
     char_obj.current_con = cov
+    om.task.log("debug", string.format("协奏环测量：%s(el=%d) con=%.2f", tostring(char_obj.name), idx, cov))
     return cov
   end
   return 0
@@ -572,6 +573,10 @@ function M.refresh_cd(state, frame, char_index)
 
   state.cds[char_index] = cds
   state.cd_cache_time = now
+  if cds.resonance > 0 or cds.echo > 0 or cds.liberation > 0 then
+    om.task.log("debug", string.format("CD OCR(槽位%d)：E=%.1f Q=%.1f R=%.1f",
+      tonumber(char_index) or 1, cds.resonance, cds.echo, cds.liberation))
+  end
   return cds
 end
 
@@ -1335,7 +1340,10 @@ function M.build_context(cfg, stop_fn, state)
       sleep(90)
     end
     if anim_started then
-      M.add_freeze_duration(st, wait_start, st.now_fn() - wait_start, 0.1)
+      local freeze_dur = st.now_fn() - wait_start
+      M.add_freeze_duration(st, wait_start, freeze_dur, 0.1)
+      om.task.log("info", string.format("释放共鸣解放：%s（演出冻结 %.2fs）",
+        char_obj and tostring(char_obj.name) or "当前角色", freeze_dur))
     end
     st.in_liberation = false
     if char_obj then
@@ -1538,7 +1546,7 @@ function M.build_context(cfg, stop_fn, state)
       else
         st.support_chain_without_intro = st.support_chain_without_intro + 1
       end
-      om.task.log("debug", string.format("切人：%s(%d) -> %s(%d) intro=%s con=%.2f",
+      om.task.log("info", string.format("切人：%s(%d) -> %s(%d) intro=%s con=%.2f",
         current_char.name, current_char.index, switch_to.name, switch_to.index, tostring(has_intro), con))
     end
     return switched
@@ -2221,6 +2229,7 @@ function M.run_fight(opts)
       if reason == "no_target" then
         if auto_lock and not initial_check and (now - last_relock_at) >= 2.5 then
           last_relock_at = now
+          om.task.log("info", "战斗中未锁敌（no_target），发送中键尝试重新锁敌")
           om.input.click(0.5, 0.5, { button = "middle" })
         end
         if initial_check or (keep_fighting_when ~= nil and keep_fighting_when(frame, lines)) then
@@ -2229,6 +2238,7 @@ function M.run_fight(opts)
         end
         if no_target_since == nil then
           no_target_since = now
+          om.task.log("info", string.format("检测到脱战图标（no_target），进入 %.1fs 宽限计时", no_target_grace_sec))
         end
         if (now - no_target_since) >= no_target_grace_sec then
           finished_reason = "no_target"
@@ -2236,6 +2246,7 @@ function M.run_fight(opts)
         end
         return false
       end
+      om.task.log("info", "战斗结束判定触发：" .. tostring(reason))
       finished_reason = reason
       return true
     else
@@ -2413,6 +2424,7 @@ function M.switch_healer(state, ctx)
   end
   local switch_keys = { ctx.keys.switch1, ctx.keys.switch2, ctx.keys.switch3 }
   local key = switch_keys[healer.index] or tostring(healer.index)
+  om.task.log("info", string.format("切换治疗位：%s(%d)", tostring(healer.name), healer.index))
   ctx.press(key, 150)
   for _, c in ipairs(state.chars) do
     if c then c.is_current_char = (c == healer) end

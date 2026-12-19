@@ -147,6 +147,43 @@ function M.leave_realm_after_login(cfg)
   return false
 end
 
+--- 活跃度不足 100 时可选开背包声骸箱补日常活跃度（参考 OK-WW DailyTask.complete_daily_with_echo_box，严格防危险弹窗）。
+local function try_open_echo_box_for_daily(cfg)
+  local bag_key = cfg.bag_key or "B"
+  om.task.log("info", "活跃度不足 100，按 " .. bag_key .. " 打开背包尝试使用 1 个声骸箱补活跃度")
+  base.ensure_main({ esc = true }, cfg)
+  om.input.key_press(bag_key, 80)
+  om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 1000)
+  local snap = ui.capture_and_inspect()
+  if ui.detect_danger_prompt(snap.lines) ~= nil then
+    om.task.log("warn", "背包界面检测到敏感提示词，放弃开声骸箱")
+    return false
+  end
+  local box_btn = ui.find_text(snap.lines, { "声骸箱", "聲骸箱", "未识别声骸", "声骸补给" }, false)
+  if box_btn == nil then
+    om.task.log("info", "背包当前页未识别到声骸箱，跳过补活跃度")
+    base.ensure_main({ esc = true }, cfg)
+    return false
+  end
+  om.input.click_box(box_btn)
+  om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 600)
+  local s2 = ui.capture_and_inspect()
+  if ui.detect_danger_prompt(s2.lines) ~= nil then
+    return false
+  end
+  local use_btn = ui.find_text(s2.lines, { "使用", "开启", "開啟" }, true)
+  if use_btn ~= nil then
+    om.input.click_box(use_btn)
+    om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 900)
+    dismiss_reward_popup(cfg)
+    base.ensure_main({ esc = true }, cfg)
+    om.task.log("info", "已开启 1 个声骸箱补活跃度")
+    return true
+  end
+  base.ensure_main({ esc = true }, cfg)
+  return false
+end
+
 --- 任务 3：领取日常活跃度奖励。
 function M.run_claim_daily(step_id, params)
   params = type(params) == "table" and params or {}
@@ -154,6 +191,7 @@ function M.run_claim_daily(step_id, params)
   local claim_tasks = params.claimTasks ~= false
   local claim_milestones = params.claimMilestones ~= false
   local return_to_world = params.returnToWorld ~= false
+  local use_echo_box_fallback = params.useEchoBoxFallback == true
 
   om.task.step_begin(step_id, "检查窗口并进入活跃度页")
 
@@ -210,6 +248,9 @@ function M.run_claim_daily(step_id, params)
       end
     end
     if initial_target == nil then
+      if use_echo_box_fallback and (act.score or 0) < 100 then
+        try_open_echo_box_for_daily(cfg)
+      end
       if return_to_world and (tonumber(cfg.step_timeout_ms) or 12000) >= 5000 then
         local ok_ret, ret_err = pcall(base.ensure_main, { esc = true }, cfg)
         if not ok_ret then

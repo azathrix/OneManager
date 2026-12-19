@@ -597,6 +597,41 @@ pub fn execute_with_context(
                 let mut active_guard: Option<ActiveRunGuard> = None;
                 let run_id_for_start = run_id.clone();
                 let run_id_for_event = run_id.clone();
+                let on_live_for_step = on_live_event.clone();
+                let run_id_for_step = run_id.clone();
+                let on_live_for_end = on_live_event.clone();
+                let run_id_for_end = run_id.clone();
+                let mut progress_with_log = |event: Progress| {
+                    if let (Some(sink), Progress::Step { id, status, message }) =
+                        (&on_live_for_step, &event)
+                    {
+                        if !message.trim().is_empty() {
+                            let (level, tag) = match status {
+                                StepStatus::Failed => ("error", "步骤失败"),
+                                StepStatus::Unknown => ("warn", "步骤未知"),
+                                StepStatus::Cancelled => ("warn", "步骤取消"),
+                                StepStatus::Interrupted => ("warn", "步骤中断"),
+                                StepStatus::Skipped => ("info", "步骤跳过"),
+                                StepStatus::Success => ("info", "步骤完成"),
+                                StepStatus::Running => ("info", "步骤开始"),
+                            };
+                            let ts_ms = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as i64)
+                                .unwrap_or(0);
+                            sink(
+                                run_id_for_step.clone(),
+                                LiveEvent::Log {
+                                    ts_ms,
+                                    level: level.to_string(),
+                                    target: format!("step:{id}"),
+                                    message: format!("[{tag}] {message}"),
+                                },
+                            );
+                        }
+                    }
+                    on_progress(event);
+                };
                 let result = process.call(
                     game_id,
                     ctx,
@@ -610,7 +645,7 @@ pub fn execute_with_context(
                             ));
                         }
                     },
-                    on_progress,
+                    &mut progress_with_log,
                     |event: LiveEvent| {
                         if let Some(sink) = &on_live_event {
                             sink(run_id_for_event.clone(), event);
@@ -618,6 +653,37 @@ pub fn execute_with_context(
                     },
                 )?;
                 drop(active_guard);
+                if let Some(sink) = &on_live_for_end {
+                    let ts_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    match &result {
+                        Ok(LuaReply::Task(tr)) if !tr.success => {
+                            sink(
+                                run_id_for_end.clone(),
+                                LiveEvent::Log {
+                                    ts_ms,
+                                    level: "error".to_string(),
+                                    target: game_id.to_string(),
+                                    message: format!("[任务失败] {}", tr.message),
+                                },
+                            );
+                        }
+                        Err(err_msg) => {
+                            sink(
+                                run_id_for_end.clone(),
+                                LiveEvent::Log {
+                                    ts_ms,
+                                    level: "error".to_string(),
+                                    target: game_id.to_string(),
+                                    message: format!("[运行报错] {err_msg}"),
+                                },
+                            );
+                        }
+                        _ => {}
+                    }
+                }
                 Ok(result.map(|reply| match reply {
                     LuaReply::Task(task_result) => Reply::Task(convert_task_result(task_result)),
                     _ => Reply::Valid,

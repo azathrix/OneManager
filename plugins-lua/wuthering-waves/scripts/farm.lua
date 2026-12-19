@@ -172,6 +172,47 @@ function M.read_stamina(lines)
   return nil, nil
 end
 
+--- 从顶部体力条 OCR 文本提取备用波片（结晶单质，如 "X/480" 或含「结晶单质/备用波片」字样）。
+function M.read_backup_stamina(lines)
+  if type(lines) ~= "table" then
+    return nil
+  end
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local y = tonumber(line.y) or 1
+      local x = tonumber(line.x) or 0
+      if y <= 0.16 and x >= 0.35 then
+        local c = ui.compact(line.text)
+        local v480 = c:match("(%d+)/480")
+        if v480 ~= nil then
+          return tonumber(v480)
+        end
+        if c:find("结晶单质", 1, true) or c:find("备用波片", 1, true) then
+          local num = c:match("(%d+)")
+          if num ~= nil then return tonumber(num) end
+        end
+      end
+    end
+  end
+  return nil
+end
+
+--- 强敌/培养战后顺手吸收附近掉落声骸（1:1 参考 OK-WW CultivationTask.collect_optional_echo）。
+local function collect_optional_echo(cfg)
+  if is_fast_mode(cfg) then
+    return false
+  end
+  local frame <close> = om.window.capture()
+  local hit = ui.find_f_with_text(frame, { "吸收", "吸收声骸", "吸收聲骸" }, { scroll_if_below = true })
+  if hit ~= nil then
+    om.task.log("info", "战后检测到掉落声骸「" .. tostring(hit.text) .. "」，顺手按 " .. (cfg.interact_key or "F") .. " 吸收")
+    om.input.key_press(cfg.interact_key or "F")
+    om.task.sleep(700)
+    return true
+  end
+  return false
+end
+
 --- 打开索拉指南「素材获取」页并切换到指定左侧类别。
 -- cat_keyword: 字符串或关键词数组（如 "模拟领域" / "凝素领域" / "无音清剿"）
 -- fallback_y: 未识别到文字时的兜底纵坐标（0~1）
@@ -691,6 +732,47 @@ local function find_result_buttons(lines)
   return nil, nil
 end
 
+--- 从顶部体力条 OCR 文本提取备用波片（结晶单质，如 "X/480" 或含「结晶单质/备用波片」字样）。
+function M.read_backup_stamina(lines)
+  if type(lines) ~= "table" then
+    return nil
+  end
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local y = tonumber(line.y) or 1
+      local x = tonumber(line.x) or 0
+      if y <= 0.16 and x >= 0.35 then
+        local c = ui.compact(line.text)
+        local v480 = c:match("(%d+)/480")
+        if v480 ~= nil then
+          return tonumber(v480)
+        end
+        if c:find("结晶单质", 1, true) or c:find("备用波片", 1, true) then
+          local num = c:match("(%d+)")
+          if num ~= nil then return tonumber(num) end
+        end
+      end
+    end
+  end
+  return nil
+end
+
+--- 强敌/培养战后顺手吸收附近掉落声骸（1:1 参考 OK-WW CultivationTask.collect_optional_echo）。
+local function collect_optional_echo(cfg)
+  if is_fast_mode(cfg) then
+    return false
+  end
+  local frame <close> = om.window.capture()
+  local hit = ui.find_f_with_text(frame, { "吸收", "吸收声骸", "吸收聲骸" }, { scroll_if_below = true })
+  if hit ~= nil then
+    om.task.log("info", "战后检测到掉落声骸「" .. tostring(hit.text) .. "」，顺手按 " .. (cfg.interact_key or "F") .. " 吸收")
+    om.input.key_press(cfg.interact_key or "F")
+    om.task.sleep(700)
+    return true
+  end
+  return false
+end
+
 --- 领取副本奖励并严格核对回执；无法核实回执时返回 unknown 停止不重放。
 local function claim_domain_reward(opts, cfg)
   local double_claim = opts.double_claim == true
@@ -991,8 +1073,21 @@ function M.run_domain_loop(opts, cfg)
       break
     end
 
+    if opts.collectOptionalEcho == true then
+      collect_optional_echo(cfg)
+    end
+
+    local use_double_this_round = double_claim
+    if not use_double_this_round and opts.autoDoubleClaim == true then
+      local rem_runs = max_runs - runs_done
+      local rem_budget = stamina_limit > 0 and (stamina_limit - stamina_used) or 9999
+      if rem_runs >= 2 and rem_budget >= (single_cost * 2) then
+        use_double_this_round = true
+      end
+    end
+
     local claim_res = claim_domain_reward({
-      double_claim = double_claim,
+      double_claim = use_double_this_round,
       expected_cost = single_cost,
     }, cfg)
     if claim_res.status == "unknown" then
@@ -1501,9 +1596,38 @@ function M.run_cultivation(step_id, params)
     end
 
     local entries = parse_cultivation_entries(snap.lines)
+    -- 实机模式下若开启声骸/免费聚落刷取，向下滚轮扫描最多 3 次以收录下方声骸条目（参考 OK-WW CultivationTask.find_echo_row）。
+    if not is_fast_mode(cfg) and (filters.farm_echo_set or filters.claim_free_nests_first) then
+      local seen_titles = {}
+      for _, e in ipairs(entries) do seen_titles[e.title] = true end
+      for _scroll = 1, 3 do
+        pcall(om.input.scroll, 0.55, 0.55, -360)
+        wait_short(cfg, 450)
+        local s_snap = ui.capture_and_inspect()
+        local more = parse_cultivation_entries(s_snap.lines)
+        local added = 0
+        for _, e in ipairs(more) do
+          if not seen_titles[e.title] then
+            seen_titles[e.title] = true
+            entries[#entries + 1] = e
+            added = added + 1
+          end
+        end
+        if added == 0 then break end
+      end
+      -- 滚回顶部便于常规条目点击
+      for _back = 1, 3 do
+        pcall(om.input.scroll, 0.55, 0.55, 360)
+      end
+      wait_short(cfg, 350)
+    end
     local cur_stamina = M.read_stamina(snap.lines)
+    local backup_stamina = M.read_backup_stamina(snap.lines)
     if cur_stamina ~= nil then
       om.task.watch("stamina_current", cur_stamina, "当前波片")
+    end
+    if backup_stamina ~= nil then
+      om.task.watch("stamina_backup", backup_stamina, "备用波片")
     end
 
     local gap_names = {}
@@ -1620,6 +1744,7 @@ function M.run_cultivation(step_id, params)
         skipClaim = is_nest,
         requireStartInteract = not is_nest,
         isOpenWorld = is_nest,
+        collectOptionalEcho = (item.kind == "ascension"),
       }, cfg)
 
       if loop_res.status == "unknown" then

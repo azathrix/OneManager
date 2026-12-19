@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { Activity, Pause, Play } from '@lucide/vue'
+import { Activity, Copy, Pause, Play, Trash2 } from '@lucide/vue'
 import type { LiveState } from '../model'
 
-const props = defineProps<{ runId: string; live: LiveState; pausing?: boolean }>()
-const emit = defineEmits<{ pause: [paused: boolean]; preview: [enabled: boolean] }>()
+const props = defineProps<{ runId: string; live: LiveState; pausing?: boolean; running?: boolean }>()
+const emit = defineEmits<{ pause: [paused: boolean]; preview: [enabled: boolean]; clear: [] }>()
 
 const open = ref(false)
 const level = ref('')
 const query = ref('')
+const copied = ref(false)
 const logBox = ref<HTMLElement>()
 const levels = [['', '全部'], ['debug', '调试'], ['info', '信息'], ['warn', '警告'], ['error', '错误']] as const
 
@@ -20,6 +21,19 @@ const logs = computed(() => {
   return state.value.logs.filter(entry => (!level.value || normalLevel(entry.level) === level.value) &&
     (!search || (entry.message + ' ' + entry.target).toLowerCase().includes(search)))
 })
+const errorCount = computed(() => state.value.logs.filter(entry => normalLevel(entry.level) === 'error').length)
+const latestLog = computed(() => state.value.logs.at(-1))
+
+async function copyLogs() {
+  const text = logs.value.map(entry =>
+    `[${time(entry.tsMs)}][${normalLevel(entry.level).toUpperCase()}]${entry.target ? `[${entry.target}]` : ''} ${entry.message}`
+  ).join('\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    copied.value = true
+    window.setTimeout(() => { copied.value = false }, 1500)
+  } catch { /* 剪贴板不可用时静默 */ }
+}
 const frame = computed(() => state.value.frame)
 // 识别框坐标：0–1 为归一化，否则按帧像素换算。
 const overlays = computed(() => {
@@ -68,17 +82,25 @@ watch(() => state.value.logs.at(-1)?.seq, async () => {
 <template>
   <details class="live-monitor" data-testid="live-monitor" @toggle="toggle">
     <summary>
-      <Activity :size="16"/><span>实时监视</span>
+      <Activity :size="16"/><span>运行控制台 · 实时监视</span>
       <small v-if="state.paused" class="paused-tag" data-testid="live-paused">已暂停</small>
+      <small v-if="errorCount > 0" class="err-tag">{{ errorCount }} 条报错</small>
+      <small v-if="latestLog" class="latest-preview truncate">{{ latestLog.message }}</small>
       <small class="muted">{{ state.logs.length }} 条日志 · {{ state.vars.length }} 个变量</small>
     </summary>
     <div class="monitor-body">
       <div class="monitor-actions">
-        <button type="button" class="btn outline" data-testid="live-pause" :disabled="pausing"
+        <button v-if="running !== false" type="button" class="btn outline" data-testid="live-pause" :disabled="pausing"
           @click="emit('pause', !state.paused)">
           <component :is="state.paused ? Play : Pause" :size="14"/>{{ state.paused ? '恢复运行' : '暂停运行' }}
         </button>
-        <small class="muted">暂停会在当前步骤的安全检查点生效，取消仍可随时进行。</small>
+        <button type="button" class="btn outline" data-testid="live-copy" :disabled="!logs.length" @click="copyLogs">
+          <Copy :size="14"/>{{ copied ? '已复制' : '复制日志' }}
+        </button>
+        <button v-if="running === false" type="button" class="btn outline" data-testid="live-clear" @click="emit('clear')">
+          <Trash2 :size="14"/>清空控制台
+        </button>
+        <small class="muted">{{ running === false ? '运行已结束，日志保留在此便于排查或复制。' : '暂停会在当前步骤的安全检查点生效，取消仍可随时进行。' }}</small>
       </div>
       <p v-if="state.error" class="failed" role="alert">{{ state.error }}</p>
       <div class="monitor-grid">
@@ -136,6 +158,8 @@ watch(() => state.value.logs.at(-1)?.seq, async () => {
 .live-monitor summary { display: flex; align-items: center; gap: 8px; padding: 11px 16px; cursor: pointer; font-weight: 600; color: #384867; }
 .live-monitor summary .muted { margin-left: auto; font-weight: 400; }
 .paused-tag { padding: 1px 7px; border-radius: 6px; background: #fff3dc; color: #a5610a; font-weight: 600; }
+.err-tag { padding: 1px 7px; border-radius: 6px; background: #ffe4e8; color: #b4233b; font-weight: 600; }
+.latest-preview { max-width: 340px; color: var(--muted); font-size: 12px; font-weight: 400; }
 .monitor-body { display: grid; gap: 12px; padding: 0 16px 16px; }
 .monitor-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .monitor-actions .btn { height: 32px; }

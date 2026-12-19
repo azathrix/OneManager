@@ -289,7 +289,7 @@ async function main() {
   const hasLuaPack = pluginEntries.some(entry => entry.kind === 'lua-pack')
   const index = {
     protocol: hasLuaPack ? 2 : 1,
-    app: (pluginsOnly || luaOnly) ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.4 优化插件更新兼容性：更新时自动移除任务表中已弃用的子任务与空任务表，不再阻塞自动或手动升级，同时完整保留历史运行报告与游戏路径。', 'onemanager.exe'),
+    app: (pluginsOnly || luaOnly) ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.5 升级通用引擎至 0.4.1：支持单特征 refWidth/refHeight 跨分辨率模板缩放与纯 Rust om.vision.ring_color_coverage 环形色域覆盖率接口，供 Lua 插件进行跨分辨率图标匹配与圆环进度识别。', 'onemanager.exe'),
     plugins: pluginEntries,
   }
   writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

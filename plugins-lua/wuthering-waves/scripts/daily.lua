@@ -118,6 +118,18 @@ function M.run_auto_login(step_id, _params)
   }
 end
 
+--- 1:1 参考 OK-WW DailyTask.leave_realm_after_login：登录后若停留在副本内先安全退回大世界。
+function M.leave_realm_after_login(cfg)
+  cfg = cfg or base.read_settings()
+  local snap = ui.capture_and_inspect()
+  if snap.in_realm or snap.scene == "realm_exit_dialog" then
+    om.task.log("info", "登录后检测到位于副本内，先安全退出返回大世界")
+    base.ensure_main({ esc = true, allow_in_realm = false }, cfg)
+    return true
+  end
+  return false
+end
+
 --- 任务 3：领取日常活跃度奖励。
 function M.run_claim_daily(step_id, params)
   params = type(params) == "table" and params or {}
@@ -134,7 +146,8 @@ function M.run_claim_daily(step_id, params)
     om.task.watch("input_backend", ready.input_backend, "输入后端")
     base.require_input_ready(ready)
 
-    -- 1. 通过底座进入索拉指南「活跃度」页（自动处理冷启动登录/月卡及 F2 失灵回退）。
+    -- 1. 登录后若停留在副本内先退本，再通过底座进入索拉指南「活跃度」页。
+    M.leave_realm_after_login(cfg)
     local snap = base.open_f2_book("activity", cfg)
     check_danger(snap.lines)
 

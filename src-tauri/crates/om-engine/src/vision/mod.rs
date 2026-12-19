@@ -173,6 +173,151 @@ pub fn color_percent(frame: &Frame, rect: NormRect, range: ColorRange) -> f64 {
     frame.color_ratio(pixel_rect, range)
 }
 
+/// 环形色域覆盖率测量参数（HSV 采用与 OpenCV 一致的范围：H 0..179，S/V 0..255）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RingCoverageOptions {
+    pub hue: u8,
+    pub hue_tolerance: u8,
+    pub min_saturation: u8,
+    pub min_value: u8,
+    pub inner_ratio: f32,
+    pub outer_ratio: f32,
+    pub bins: usize,
+    pub min_pixels_per_bin: u32,
+    pub bridge_single_gap: bool,
+}
+
+impl Default for RingCoverageOptions {
+    fn default() -> Self {
+        Self {
+            hue: 0,
+            hue_tolerance: 8,
+            min_saturation: 100,
+            min_value: 170,
+            inner_ratio: 0.35,
+            outer_ratio: 0.43,
+            bins: 72,
+            min_pixels_per_bin: 3,
+            bridge_single_gap: true,
+        }
+    }
+}
+
+/// 将 RGB8 转换为 OpenCV 口径 HSV（H 0..=179，S 0..=255，V 0..=255）。
+pub fn rgb_to_hsv_ocv(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let rf = r as f32;
+    let gf = g as f32;
+    let bf = b as f32;
+    let max_c = rf.max(gf).max(bf);
+    let min_c = rf.min(gf).min(bf);
+    let delta = max_c - min_c;
+    let v = max_c.round().clamp(0.0, 255.0) as u8;
+    if max_c <= 0.0 || delta <= 0.0 {
+        return (0, 0, v);
+    }
+    let s = ((delta / max_c) * 255.0).round().clamp(0.0, 255.0) as u8;
+    let mut h_deg = if (max_c - rf).abs() < f32::EPSILON {
+        60.0 * ((gf - bf) / delta)
+    } else if (max_c - gf).abs() < f32::EPSILON {
+        60.0 * ((bf - rf) / delta + 2.0)
+    } else {
+        60.0 * ((rf - gf) / delta + 4.0)
+    };
+    if h_deg < 0.0 {
+        h_deg += 360.0;
+    }
+    let h = ((h_deg / 2.0).round() as i32).rem_euclid(180) as u8;
+    (h, s, v)
+}
+
+/// 计算归一化区域中心圆环内指定色相的角度覆盖率（0.0–1.0）。
+/// 适用于测量各类圆形能量环/冷却环的填充进度；整圈覆盖时返回 1.0，否则不超过 0.99。
+pub fn ring_color_coverage(
+    frame: &Frame,
+    rect: NormRect,
+    opts: &RingCoverageOptions,
+) -> EngineResult<f64> {
+    if opts.bins == 0 || opts.bins > 720 {
+        return Err(EngineError::validation("ring_color_coverage 的 bins 必须在 1..=720 之间"));
+    }
+    if !opts.inner_ratio.is_finite()
+        || !opts.outer_ratio.is_finite()
+        || opts.inner_ratio < 0.0
+        || opts.outer_ratio <= opts.inner_ratio
+    {
+        return Err(EngineError::validation("ring_color_coverage 的 inner_ratio / outer_ratio 无效"));
+    }
+    if opts.min_pixels_per_bin == 0 {
+        return Err(EngineError::validation("ring_color_coverage 的 min_pixels_per_bin 必须大于 0"));
+    }
+
+    let pr = rect.to_pixel(frame.width, frame.height);
+    if pr.w == 0 || pr.h == 0 {
+        return Ok(0.0);
+    }
+    let cx = (pr.w as f32 - 1.0) * 0.5;
+    let cy = (pr.h as f32 - 1.0) * 0.5;
+    let inner_r = pr.h as f32 * opts.inner_ratio;
+    let outer_r = pr.h as f32 * opts.outer_ratio + 1.0;
+    let target_h = (opts.hue % 180) as i32;
+    let tol = opts.hue_tolerance as i32;
+    let bin_size = 360.0 / opts.bins as f32;
+    let mut counts = vec![0u32; opts.bins];
+
+    for dy in 0..pr.h {
+        let fy = dy as f32;
+        let py = (pr.y + dy).min(frame.height - 1);
+        for dx in 0..pr.w {
+            let fx = dx as f32;
+            let dist = (fy - cy).hypot(fx - cx);
+            if dist < inner_r || dist > outer_r {
+                continue;
+            }
+            let px = (pr.x + dx).min(frame.width - 1);
+            let Some([r, g, b]) = frame.rgb_at(px, py) else {
+                continue;
+            };
+            let (h, s, v) = rgb_to_hsv_ocv(r, g, b);
+            if s < opts.min_saturation || v < opts.min_value {
+                continue;
+            }
+            let diff = (h as i32 - target_h).abs();
+            let circ_diff = diff.min(180 - diff);
+            if circ_diff > tol {
+                continue;
+            }
+            let mut angle = (fx - cx).atan2(cy - fy).to_degrees() + 360.0;
+            if angle >= 360.0 {
+                angle -= 360.0;
+            }
+            let idx = ((angle / bin_size) as usize) % opts.bins;
+            counts[idx] = counts[idx].saturating_add(1);
+        }
+    }
+
+    let covered: Vec<bool> = counts.iter().map(|&c| c >= opts.min_pixels_per_bin).collect();
+    if covered.iter().all(|&c| c) {
+        return Ok(1.0);
+    }
+    if !covered.iter().any(|&c| c) {
+        return Ok(0.0);
+    }
+
+    let bridged = if opts.bridge_single_gap {
+        let n = covered.len();
+        (0..n)
+            .map(|i| covered[i] || (covered[(i + n - 1) % n] && covered[(i + 1) % n]))
+            .collect::<Vec<bool>>()
+    } else {
+        covered
+    };
+    if bridged.iter().all(|&c| c) {
+        return Ok(1.0);
+    }
+    let hit = bridged.iter().filter(|&&c| c).count();
+    Ok((hit as f64 / opts.bins as f64).min(0.99))
+}
+
 /// 缩放并编码帧为 Base64 JPEG，供实时监视预览使用。
 /// 返回 `(预览宽, 预览高, base64_jpeg)`。
 pub fn encode_preview_jpeg(

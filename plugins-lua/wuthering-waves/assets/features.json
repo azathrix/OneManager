@@ -24,25 +24,25 @@
       "x": 0.25,
       "y": 0.18,
       "w": 0.74,
-      "h": 0.60
+      "h": 0.6
     },
     "activity_milestones": {
       "x": 0.28,
       "y": 0.78,
       "w": 0.71,
-      "h": 0.20
+      "h": 0.2
     },
     "reward_popup": {
-      "x": 0.20,
+      "x": 0.2,
       "y": 0.12,
-      "w": 0.60,
+      "w": 0.6,
       "h": 0.78
     },
     "exit_dialog": {
       "x": 0.25,
       "y": 0.25,
-      "w": 0.50,
-      "h": 0.50
+      "w": 0.5,
+      "h": 0.5
     },
     "world_hud": {
       "x": 0.0,
@@ -115,6 +115,60 @@
       "y": 0.8991,
       "w": 0.0328,
       "h": 0.0583
+    },
+    "box_char_1": {
+      "x": 0.908,
+      "y": 0.185,
+      "w": 0.052,
+      "h": 0.09
+    },
+    "box_char_2": {
+      "x": 0.908,
+      "y": 0.31,
+      "w": 0.052,
+      "h": 0.088
+    },
+    "box_char_3": {
+      "x": 0.908,
+      "y": 0.434,
+      "w": 0.052,
+      "h": 0.088
+    },
+    "box_forte_full": {
+      "x": 0.5862,
+      "y": 0.9227,
+      "w": 0.0156,
+      "h": 0.0106
+    },
+    "box_target_enemy_long": {
+      "x": 0.675,
+      "y": 0.87,
+      "w": 0.065,
+      "h": 0.065
+    },
+    "box_cd_ocr": {
+      "x": 0.82,
+      "y": 0.86,
+      "w": 0.15,
+      "h": 0.07
+    },
+    "box_cd_resonance": {
+      "x": 0.82,
+      "y": 0.86,
+      "w": 0.04,
+      "h": 0.07
+    },
+    "box_cd_echo": {
+      "x": 0.86,
+      "y": 0.86,
+      "w": 0.05,
+      "h": 0.07
+    },
+    "box_cd_liberation": {
+      "x": 0.91,
+      "y": 0.86,
+      "w": 0.06,
+      "h": 0.07
     }
   },
   "features": {
@@ -205,6 +259,903 @@
       },
       "threshold": 0.82,
       "description": "副本挑战进行中左上角 [P] 点击放弃图标"
+    },
+    "target_enemy_long_inner": {
+      "template": "templates/target_enemy_long_inner.png",
+      "box": {
+        "x": 0.675,
+        "y": 0.87,
+        "w": 0.065,
+        "h": 0.065
+      },
+      "threshold": 0.65,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "战斗锁敌长动作条内芯图标"
+    },
+    "augusta": {
+      "template": "templates/chars/augusta.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：augusta"
+    },
+    "chang_changli": {
+      "template": "templates/chars/chang_changli.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：chang_changli"
+    },
+    "char_aalto": {
+      "template": "templates/chars/char_aalto.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_aalto"
+    },
+    "char_aemeath": {
+      "template": "templates/chars/char_aemeath.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_aemeath"
+    },
+    "char_baizhi": {
+      "template": "templates/chars/char_baizhi.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_baizhi"
+    },
+    "char_brant": {
+      "template": "templates/chars/char_brant.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_brant"
+    },
+    "char_calcharo": {
+      "template": "templates/chars/char_calcharo.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_calcharo"
+    },
+    "char_camellya": {
+      "template": "templates/chars/char_camellya.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_camellya"
+    },
+    "char_cantarella": {
+      "template": "templates/chars/char_cantarella.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_cantarella"
+    },
+    "char_carlotta2": {
+      "template": "templates/chars/char_carlotta2.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_carlotta2"
+    },
+    "char_carlotta": {
+      "template": "templates/chars/char_carlotta.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_carlotta"
+    },
+    "char_cartethyia": {
+      "template": "templates/chars/char_cartethyia.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_cartethyia"
+    },
+    "char_changli2": {
+      "template": "templates/chars/char_changli2.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_changli2"
+    },
+    "char_chisa2": {
+      "template": "templates/chars/char_chisa2.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_chisa2"
+    },
+    "char_chisa": {
+      "template": "templates/chars/char_chisa.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_chisa"
+    },
+    "char_chixia": {
+      "template": "templates/chars/char_chixia.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_chixia"
+    },
+    "char_chouyuan": {
+      "template": "templates/chars/char_chouyuan.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_chouyuan"
+    },
+    "char_ciaccona": {
+      "template": "templates/chars/char_ciaccona.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_ciaccona"
+    },
+    "char_danjin": {
+      "template": "templates/chars/char_danjin.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_danjin"
+    },
+    "char_denia": {
+      "template": "templates/chars/char_denia.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_denia"
+    },
+    "char_douling": {
+      "template": "templates/chars/char_douling.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_douling"
+    },
+    "char_encore": {
+      "template": "templates/chars/char_encore.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_encore"
+    },
+    "char_galbrena": {
+      "template": "templates/chars/char_galbrena.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_galbrena"
+    },
+    "char_hiyuki2": {
+      "template": "templates/chars/char_hiyuki2.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_hiyuki2"
+    },
+    "char_hiyuki": {
+      "template": "templates/chars/char_hiyuki.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_hiyuki"
+    },
+    "char_hsin": {
+      "template": "templates/chars/char_hsin.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_hsin"
+    },
+    "char_iuno": {
+      "template": "templates/chars/char_iuno.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_iuno"
+    },
+    "char_jianxin": {
+      "template": "templates/chars/char_jianxin.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_jianxin"
+    },
+    "char_jingran": {
+      "template": "templates/chars/char_jingran.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_jingran"
+    },
+    "char_jinhsi2": {
+      "template": "templates/chars/char_jinhsi2.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_jinhsi2"
+    },
+    "char_jinhsi": {
+      "template": "templates/chars/char_jinhsi.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_jinhsi"
+    },
+    "char_jiyan": {
+      "template": "templates/chars/char_jiyan.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_jiyan"
+    },
+    "char_lily": {
+      "template": "templates/chars/char_lily.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_lily"
+    },
+    "char_lingyang": {
+      "template": "templates/chars/char_lingyang.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "description": "角色头像模板：char_lingyang"
+    },
+    "char_linnai2": {
+      "template": "templates/chars/char_linnai2.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_linnai2"
+    },
+    "char_linnai": {
+      "template": "templates/chars/char_linnai.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_linnai"
+    },
+    "char_lucilla": {
+      "template": "templates/chars/char_lucilla.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_lucilla"
+    },
+    "char_lucy": {
+      "template": "templates/chars/char_lucy.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_lucy"
+    },
+    "char_luhesi": {
+      "template": "templates/chars/char_luhesi.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_luhesi"
+    },
+    "char_lumi": {
+      "template": "templates/chars/char_lumi.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_lumi"
+    },
+    "char_lupa": {
+      "template": "templates/chars/char_lupa.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_lupa"
+    },
+    "char_moning": {
+      "template": "templates/chars/char_moning.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_moning"
+    },
+    "char_moning_new": {
+      "template": "templates/chars/char_moning_new.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_moning_new"
+    },
+    "char_mortefi": {
+      "template": "templates/chars/char_mortefi.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_mortefi"
+    },
+    "char_phoebe": {
+      "template": "templates/chars/char_phoebe.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_phoebe"
+    },
+    "char_phrolova": {
+      "template": "templates/chars/char_phrolova.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_phrolova"
+    },
+    "char_qingxiao": {
+      "template": "templates/chars/char_qingxiao.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_qingxiao"
+    },
+    "char_rebecca": {
+      "template": "templates/chars/char_rebecca.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_rebecca"
+    },
+    "char_roccia": {
+      "template": "templates/chars/char_roccia.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_roccia"
+    },
+    "char_rover": {
+      "template": "templates/chars/char_rover.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_rover"
+    },
+    "char_rover_male": {
+      "template": "templates/chars/char_rover_male.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_rover_male"
+    },
+    "char_sanhua2": {
+      "template": "templates/chars/char_sanhua2.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_sanhua2"
+    },
+    "char_sanhua": {
+      "template": "templates/chars/char_sanhua.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_sanhua"
+    },
+    "char_shorekeeper": {
+      "template": "templates/chars/char_shorekeeper.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_shorekeeper"
+    },
+    "char_suisui": {
+      "template": "templates/chars/char_suisui.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_suisui"
+    },
+    "char_suoming": {
+      "template": "templates/chars/char_suoming.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_suoming"
+    },
+    "char_taoqi": {
+      "template": "templates/chars/char_taoqi.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_taoqi"
+    },
+    "char_verina": {
+      "template": "templates/chars/char_verina.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_verina"
+    },
+    "char_xiangliyao": {
+      "template": "templates/chars/char_xiangliyao.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_xiangliyao"
+    },
+    "char_xigelika": {
+      "template": "templates/chars/char_xigelika.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_xigelika"
+    },
+    "char_yangyang": {
+      "template": "templates/chars/char_yangyang.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：char_yangyang"
+    },
+    "char_yinlin": {
+      "template": "templates/chars/char_yinlin.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_yinlin"
+    },
+    "char_youhu": {
+      "template": "templates/chars/char_youhu.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_youhu"
+    },
+    "char_yuanwu": {
+      "template": "templates/chars/char_yuanwu.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_yuanwu"
+    },
+    "char_zani2": {
+      "template": "templates/chars/char_zani2.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_zani2"
+    },
+    "char_zani": {
+      "template": "templates/chars/char_zani.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_zani"
+    },
+    "char_zhezhi": {
+      "template": "templates/chars/char_zhezhi.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "角色头像模板：char_zhezhi"
+    },
+    "yangyang_sp": {
+      "template": "templates/chars/yangyang_sp.png",
+      "box": {
+        "x": 0.908,
+        "y": 0.185,
+        "w": 0.052,
+        "h": 0.34
+      },
+      "threshold": 0.62,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "角色头像模板：yangyang_sp"
     }
   }
 }

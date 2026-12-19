@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.13",
-  "minEngineVersion": "0.4.0",
+  "version": "0.4.14",
+  "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.13：1:1 对齐 OK-WW 视觉闭环战斗与战后寻路领奖）。",
-  "releaseNotes": "0.4.13 战斗引擎升级为 OK-WW 1:1 视觉闭环：接入 E/Q/R 技能就绪色域检测、共鸣解放演出动画等待、满协奏追打再切人、每 2.5 秒自动中键补锁敌；新增 [P] 挑战进行中模板与 6 秒脱战宽限期彻底防提前脱战；战后 1:1 移植 walk_to_treasure 寻路靠近领奖晶体。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.14：代码级 1:1 移植 OK-WW 角色识别、HSV 协奏环、CD OCR、冻结补偿、智能切人与核心角色状态机）。",
+  "releaseNotes": "0.4.14 导入 68 张 OK-WW 跨分辨率角色头像与锁敌模板（依托 om-engine 0.4.1 单特征 refWidth/refHeight）；新增纯 Rust om.vision.ring_color_coverage 测量协奏圆环角度；1:1 移植 BaseCombatTask（load_chars / refresh_cd / freeze / choose_switch_target / in_combat）及 16 个核心角色状态机（含心 / 锁明 / 莉莉）；独立无音区大世界接敌模式并对齐培养领奖波片核对与登录后退本。",
   "capabilities": {
     "capture": [
       "wgc",

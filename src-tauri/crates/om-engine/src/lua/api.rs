@@ -1317,6 +1317,61 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         )?;
     }
 
+    // ring_color_coverage(frame, box, opts) -> f64
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "ring_color_coverage",
+            move |_, (ud, box_tbl, opts_tbl): (AnyUserData, Table, Table)| {
+                st.control.check().map_err(to_lua_err)?;
+                let rect = parse_rect(&box_tbl).map_err(to_lua_err)?;
+                let mut opts = vision::RingCoverageOptions::default();
+                if let Some(hue) = opts_tbl.get::<Option<u8>>("hue").ok().flatten() {
+                    opts.hue = hue;
+                }
+                if let Some(tol) = opts_tbl.get::<Option<u8>>("hue_tolerance").ok().flatten() {
+                    opts.hue_tolerance = tol;
+                }
+                if let Some(sat) = opts_tbl.get::<Option<u8>>("min_saturation").ok().flatten() {
+                    opts.min_saturation = sat;
+                }
+                if let Some(val) = opts_tbl.get::<Option<u8>>("min_value").ok().flatten() {
+                    opts.min_value = val;
+                }
+                if let Some(inner) = opts_tbl.get::<Option<f32>>("inner_ratio").ok().flatten() {
+                    opts.inner_ratio = inner;
+                }
+                if let Some(outer) = opts_tbl.get::<Option<f32>>("outer_ratio").ok().flatten() {
+                    opts.outer_ratio = outer;
+                }
+                if let Some(bins) = opts_tbl.get::<Option<usize>>("bins").ok().flatten() {
+                    opts.bins = bins;
+                }
+                if let Some(mp) = opts_tbl
+                    .get::<Option<u32>>("min_pixels_per_bin")
+                    .ok()
+                    .flatten()
+                {
+                    opts.min_pixels_per_bin = mp;
+                }
+                if let Some(bridge) = opts_tbl
+                    .get::<Option<bool>>("bridge_single_gap")
+                    .ok()
+                    .flatten()
+                {
+                    opts.bridge_single_gap = bridge;
+                }
+                let frame = ud.borrow::<LuaFrame>()?;
+                let cov = frame
+                    .with_frame(|f| vision::ring_color_coverage(f, rect, &opts))
+                    .map_err(to_lua_err)?;
+                Ok(cov)
+            },
+        )?;
+    }
+
     // find_template(frame, name_or_list, opts?) -> { { name, x, y, w, h, score }, ... }
     {
         let st = Arc::clone(&state);
@@ -1354,10 +1409,12 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
                                     "features.json 中不存在特征 '{name}'"
                                 ))
                             })?;
+                            let tpl_ref_w = spec.ref_width.unwrap_or(catalog.reference_width);
+                            let tpl_ref_h = spec.ref_height.unwrap_or(catalog.reference_height);
                             let tpl = st.load_template_cached(
                                 &spec.template,
-                                catalog.reference_width,
-                                catalog.reference_height,
+                                tpl_ref_w,
+                                tpl_ref_h,
                             )?;
                             let roi = override_box.or(spec.r#box);
                             let threshold = override_threshold.unwrap_or(spec.threshold);

@@ -648,9 +648,48 @@ local function walk_to_treasure(cfg)
   return ui.find_pick_up_f(final_frame) ~= nil
 end
 
+--- 1:1 参考 OK-WW CultivationTask.read_claim_cost：读取领奖弹窗要求的波片消耗。
+local function read_claim_cost(lines)
+  for _, line in ipairs(lines or {}) do
+    if type(line) == "table" then
+      local c = ui.compact(line.text)
+      local n = c:match("领取奖励需消耗(%d+)点结晶波片") or c:match("消耗(%d+)点结晶波片") or c:match("需消耗(%d+)结晶波片")
+      if n ~= nil then
+        return tonumber(n)
+      end
+    end
+  end
+  return nil
+end
+
+--- 1:1 参考 OK-WW CultivationTask.read_remaining_stamina：读取结算页「剩余XXX」波片。
+local function read_remaining_stamina(lines)
+  for _, line in ipairs(lines or {}) do
+    if type(line) == "table" and (tonumber(line.y) or 0) >= 0.80 then
+      local c = ui.compact(line.text)
+      local n = c:match("^剩余(%d+)$") or c:match("剩余(%d+)")
+      if n ~= nil then
+        return tonumber(n)
+      end
+    end
+  end
+  return nil
+end
+
+--- 1:1 参考 OK-WW CultivationTask.result_buttons：检测结算页是否同时存在「退出副本」与「重新挑战」。
+local function find_result_buttons(lines)
+  local exit_btn = ui.find_text(lines, EXIT_DOMAIN_KEYWORDS, false)
+  local rech_btn = ui.find_text(lines, RECHALLENGE_KEYWORDS, false)
+  if exit_btn ~= nil and rech_btn ~= nil then
+    return exit_btn, rech_btn
+  end
+  return nil, nil
+end
+
 --- 领取副本奖励并严格核对回执；无法核实回执时返回 unknown 停止不重放。
 local function claim_domain_reward(opts, cfg)
   local double_claim = opts.double_claim == true
+  local expected_cost = tonumber(opts.expected_cost) or nil
   local interact_key = cfg.interact_key or "F"
   local snap = ui.capture_and_inspect()
   check_danger(snap.lines)
@@ -703,12 +742,31 @@ local function claim_domain_reward(opts, cfg)
   end
 
   local before_stamina = M.read_stamina(snap.lines)
-  local claim_btn = nil
-  if double_claim then
-    claim_btn = ui.find_text(snap.lines, { "双倍领取", "雙倍領取" }, false)
+  local claim_cost = read_claim_cost(snap.lines)
+  if claim_cost ~= nil and expected_cost ~= nil and claim_cost ~= expected_cost then
+    om.input.key_press(cfg.back_key)
+    return {
+      status = "unknown",
+      message = string.format("领奖弹窗显示消耗 %d 波片，与预期 %d 不符，为防误扣已取消并停止", claim_cost, expected_cost),
+    }
   end
-  if claim_btn == nil then
-    claim_btn = ui.find_text(snap.lines, { "单倍领取", "單倍領取", "领取奖励", "领取", "确认" }, false)
+
+  local claim_btn = nil
+  if claim_cost ~= nil then
+    -- 单一消耗确认弹窗（参考 OK-WW CultivationTask.confirm_single_claim）：点击右侧「确认/确定」。
+    local candidates = ui.find_all_text(snap.lines, { "确认", "确定", "確認", "领取奖励", "领取" }, false)
+    for _, c in ipairs(candidates) do
+      if claim_btn == nil or box_center_x(c) > box_center_x(claim_btn) then
+        claim_btn = c
+      end
+    end
+  else
+    if double_claim then
+      claim_btn = ui.find_text(snap.lines, { "双倍领取", "雙倍領取" }, false)
+    end
+    if claim_btn == nil then
+      claim_btn = ui.find_text(snap.lines, { "单倍领取", "單倍領取", "领取奖励", "领取", "确认" }, false)
+    end
   end
 
   if claim_btn == nil then
@@ -721,8 +779,8 @@ local function claim_domain_reward(opts, cfg)
   -- 二次防误触：禁止在补充结晶/消耗星声弹窗中点击确认。
   check_danger(snap.lines)
   om.task.progress("点击领取副本奖励：" .. tostring(claim_btn.text))
-  om.task.log("info", string.format("点击「%s」（领奖前波片=%s，双倍=%s）",
-    tostring(claim_btn.text), tostring(before_stamina or "未知"), tostring(double_claim)))
+  om.task.log("info", string.format("点击「%s」（领奖前波片=%s，弹窗消耗=%s，双倍=%s）",
+    tostring(claim_btn.text), tostring(before_stamina or "未知"), tostring(claim_cost or "未知"), tostring(double_claim)))
   om.input.click_box(claim_btn)
 
   -- 核对回执：出现奖励弹窗、波片扣减，或领奖按钮消失且进入重新挑战/退出副本状态。
@@ -730,13 +788,15 @@ local function claim_domain_reward(opts, cfg)
     local cur = ui.capture_and_inspect()
     check_danger(cur.lines)
     if cur.scene == "reward_popup" then
-      return { kind = "popup", snap = cur }
+      return { kind = "popup", snap = cur, stamina_after = read_remaining_stamina(cur.lines) }
     end
-    local after_stamina = M.read_stamina(cur.lines)
+    local after_stamina = M.read_stamina(cur.lines) or read_remaining_stamina(cur.lines)
     if before_stamina ~= nil and after_stamina ~= nil and after_stamina < before_stamina then
       return { kind = "stamina_deducted", snap = cur, stamina_after = after_stamina }
     end
-    local has_post = ui.has_any_text(cur.lines, RECHALLENGE_KEYWORDS, false)
+    local exit_btn, rech_btn = find_result_buttons(cur.lines)
+    local has_post = (exit_btn ~= nil and rech_btn ~= nil)
+      or ui.has_any_text(cur.lines, RECHALLENGE_KEYWORDS, false)
       or ui.has_any_text(cur.lines, EXIT_DOMAIN_KEYWORDS, false)
     local still_has_claim = ui.has_any_text(cur.lines, { "单倍领取", "双倍领取", "领取奖励" }, false)
     if has_post and not still_has_claim then
@@ -830,13 +890,27 @@ function M.run_domain_loop(opts, cfg)
       end
     end
 
-    -- 2. 检查是否到达开战位置并触发 F 交互（严格校验：在副本内未触发 [F] 绝不盲目空挥攻击）
+    -- 2. 开战前准备：副本内必须触发 [F] 开启挑战；无音区等大世界场地则先尝试触发 [F]，未出现也直接接敌。
+    local require_start_f = opts.requireStartInteract ~= false
+    local is_open_world_fight = opts.isOpenWorld == true
     om.task.progress(string.format("%s 第 %d/%d 轮：准备开战", label, round, max_runs))
-    local triggered = try_trigger_challenge_start(cfg)
-    if not triggered then
-      local after_try = ui.capture_and_inspect()
-      if not M.is_domain_settled(after_try) then
-        error(string.format("%s 第 %d 轮未能定位或触发 [F] 开启挑战交互，已中止以避免原地空挥。", label, round))
+    if require_start_f then
+      local triggered = try_trigger_challenge_start(cfg)
+      if not triggered then
+        local after_try = ui.capture_and_inspect()
+        if not M.is_domain_settled(after_try) then
+          error(string.format("%s 第 %d 轮未能定位或触发 [F] 开启挑战交互，已中止以避免原地空挥。", label, round))
+        end
+      end
+    else
+      local snap0 = ui.capture_and_inspect()
+      if snap0.has_pick_up_f or find_center_interact_prompt(snap0.lines, { "开启挑战", "开始挑战", "启动" }) ~= nil then
+        try_trigger_challenge_start(cfg)
+      elseif not is_fast_mode(cfg) then
+        om.task.log("info", "大世界无音区模式：未见 [F] 提示，向场地中央移动接敌")
+        om.input.hold_key("W", 1200)
+        om.input.click(0.5, 0.5, { button = "middle" })
+        wait_short(cfg, 350)
       end
     end
 
@@ -846,6 +920,8 @@ function M.run_domain_loop(opts, cfg)
     local fight_res = combat.run_fight({
       max_duration_ms = 180000,
       team_preset = opts.teamPreset,
+      is_open_world = is_open_world_fight,
+      no_target_grace_sec = is_open_world_fight and 9.0 or 6.0,
       keep_fighting_when = function(frame, lines)
         if frame ~= nil and ui.has_challenge_p(frame) then
           return true
@@ -902,7 +978,10 @@ function M.run_domain_loop(opts, cfg)
       break
     end
 
-    local claim_res = claim_domain_reward({ double_claim = double_claim }, cfg)
+    local claim_res = claim_domain_reward({
+      double_claim = double_claim,
+      expected_cost = single_cost,
+    }, cfg)
     if claim_res.status == "unknown" then
       return {
         status = "unknown",
@@ -1109,6 +1188,8 @@ function M.run_farm_tacet(step_id, params)
       returnToWorld = params.returnToWorld ~= false,
       skipClaim = params.skipClaim == true,
       teamPreset = params.teamPreset,
+      requireStartInteract = false,
+      isOpenWorld = true,
       domainLabel = target_name ~= "" and ("无音区(" .. target_name .. ")") or "无音区",
     }, cfg)
   end)

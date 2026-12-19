@@ -546,6 +546,87 @@ function M.has_challenge_p(frame)
   return ok and type(matched) == "table" and #matched > 0
 end
 
+--- 1:1 参考 OK-WW has_long_action：检测锁敌长动作条内芯模板（命中即说明正在锁敌战斗中）。
+function M.has_target_enemy_long(frame)
+  if frame == nil then
+    return false
+  end
+  local ok_feat = pcall(om.asset.feature, "target_enemy_long_inner")
+  if not ok_feat then
+    return false
+  end
+  local ok, matched = pcall(om.vision.find_template, frame, "target_enemy_long_inner", { max_results = 1 })
+  return ok and type(matched) == "table" and #matched > 0
+end
+
+--- 检测右侧未锁敌白骷髅图标（no_target）。
+function M.has_no_target(frame)
+  if frame == nil then
+    return false
+  end
+  local ok_feat = pcall(om.asset.feature, "no_target")
+  if not ok_feat then
+    return false
+  end
+  local ok, matched = pcall(om.vision.find_template, frame, "no_target", { max_results = 1 })
+  return ok and type(matched) == "table" and #matched > 0
+end
+
+--- 基于右侧 1/2/3 白色数字徽标判定是否在队伍 HUD 中及当前场上角色槽位（鸣潮中场上角色隐藏数字徽标）。
+-- 返回: in_team(boolean), current_slot(1..3 或 nil), team_count(0..3), badges(table)
+function M.is_in_team(frame)
+  if frame == nil then
+    return false, nil, 0, {}
+  end
+  local present = { false, false, false }
+  local hits = 0
+  for slot = 1, 3 do
+    local name = CHAR_BADGE_NAMES[slot]
+    local ok_feat = pcall(om.asset.feature, name)
+    if ok_feat then
+      local ok, matched = pcall(om.vision.find_template, frame, name, { max_results = 1 })
+      if ok and type(matched) == "table" and #matched > 0 then
+        present[slot] = true
+        hits = hits + 1
+      end
+    end
+  end
+  if hits == 0 then
+    return false, nil, 0, present
+  end
+  -- 3 人队伍中 2 个后台位显示数字徽标，缺失的那个槽位即为当前场上角色。
+  if hits == 2 then
+    for slot = 1, 3 do
+      if not present[slot] then
+        return true, slot, 3, present
+      end
+    end
+  end
+  -- 2 人队（如某些试炼或单后台）仅显示 1 个徽标：推断缺失的较小槽位为当前角色。
+  if hits == 1 then
+    for slot = 1, 3 do
+      if not present[slot] then
+        return true, slot, 2, present
+      end
+    end
+  end
+  return true, 1, 3, present
+end
+
+--- 1:1 参考 OK-WW BaseChar.is_forte_full：检测共鸣回路指示条白色占比。
+function M.is_forte_full(frame)
+  if frame == nil then
+    return false
+  end
+  local ok_box, box = pcall(om.asset.box, "box_forte_full")
+  if not ok_box or box == nil then
+    return false
+  end
+  local white_range = { r = { 244, 255 }, g = { 246, 255 }, b = { 250, 255 } }
+  local ok, ratio = pcall(om.vision.color_percent, frame, box, white_range)
+  return ok and type(ratio) == "number" and ratio > 0.08
+end
+
 --- 导出给 combat.lua 检查大招演出动画期间右侧队标是否消失。
 M.count_char_badges = count_char_badges
 

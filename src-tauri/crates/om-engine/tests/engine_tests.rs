@@ -1261,6 +1261,8 @@ fn features_json_roundtrip_and_lua_vision_end_to_end() {
             template: "templates/btn_claim.png".into(),
             r#box: Some(roi_rect),
             threshold: 0.9,
+            ref_width: None,
+            ref_height: None,
             description: "领取按钮".into(),
         },
     );
@@ -2149,4 +2151,150 @@ return M
 
     ui_thread.join().unwrap();
     assert!(GOT_CLOSE.load(Ordering::Acquire), "expected WM_CLOSE to close test window");
+}
+
+#[test]
+fn ring_color_coverage_measures_full_partial_bridged_and_empty_rings() {
+    use om_engine::vision::{rgb_to_hsv_ocv, ring_color_coverage, RingCoverageOptions};
+
+    let (hr, sr, vr) = rgb_to_hsv_ocv(230, 50, 50);
+    assert!(hr <= 5 || hr >= 175, "红色色相应在 0/179 附近，实际 {hr}");
+    assert!(sr > 180 && vr > 200);
+
+    let (hy, sy, vy) = rgb_to_hsv_ocv(220, 206, 110);
+    assert!((20..=35).contains(&hy), "金黄色相范围异常：{hy}");
+    assert!(sy >= 100 && vy >= 170);
+
+    // 构造 64x64 居中画布，绘制圆环（半径 0.35..0.42 * 64 ≈ 22.4..26.9）
+    let build_ring = |fill_deg: f32, gap_deg: Option<f32>, rgb: [u8; 3]| -> Frame {
+        let mut frame = Frame::solid(64, 64, [40, 42, 46], 1);
+        let c = 31.5f32;
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let d = ((y as f32 - c).powi(2) + (x as f32 - c).powi(2)).sqrt();
+                if (22.4..=27.5).contains(&d) {
+                    let mut ang = (x as f32 - c).atan2(c - y as f32).to_degrees() + 360.0;
+                    if ang >= 360.0 {
+                        ang -= 360.0;
+                    }
+                    let in_gap = gap_deg.is_some_and(|g| (ang - g).abs() < 1.8);
+                    if ang <= fill_deg && !in_gap {
+                        frame.set_rgb(x, y, rgb);
+                    } else if in_gap {
+                        frame.set_rgb(x, y, [250, 250, 250]);
+                    } else {
+                        // 灰色空轨道（低饱和度/低亮度）
+                        frame.set_rgb(x, y, [120, 122, 126]);
+                    }
+                }
+            }
+        }
+        frame
+    };
+
+    let full_box = NormRect::new(0.0, 0.0, 1.0, 1.0).unwrap();
+    let opts = RingCoverageOptions {
+        hue: hy,
+        hue_tolerance: 8,
+        min_saturation: 100,
+        min_value: 170,
+        inner_ratio: 0.35119,
+        outer_ratio: 0.42261,
+        bins: 72,
+        min_pixels_per_bin: 3,
+        bridge_single_gap: true,
+    };
+
+    let full = build_ring(360.0, None, [220, 206, 110]);
+    assert_eq!(ring_color_coverage(&full, full_box, &opts).unwrap(), 1.0);
+
+    let bridged = build_ring(360.0, Some(90.0), [220, 206, 110]);
+    assert_eq!(
+        ring_color_coverage(&bridged, full_box, &opts).unwrap(),
+        1.0,
+        "单格白色刻度线缺口应自动桥接为满环"
+    );
+
+    let half = build_ring(180.0, None, [220, 206, 110]);
+    let cov = ring_color_coverage(&half, full_box, &opts).unwrap();
+    assert!((0.45..=0.56).contains(&cov), "半环覆盖率应约 0.5，实际 {cov}");
+
+    let empty = build_ring(0.0, None, [220, 206, 110]);
+    assert_eq!(ring_color_coverage(&empty, full_box, &opts).unwrap(), 0.0);
+
+    // 红色 0/179 环绕匹配
+    let red_ring = build_ring(360.0, None, [230, 50, 50]);
+    let red_opts = RingCoverageOptions { hue: 179, ..opts };
+    assert_eq!(ring_color_coverage(&red_ring, full_box, &red_opts).unwrap(), 1.0);
+}
+
+#[test]
+fn feature_catalog_validates_and_scales_per_feature_ref_size() {
+    // 只设置 refWidth 必须报错
+    let invalid = json!({
+        "referenceWidth": 1920,
+        "referenceHeight": 1080,
+        "features": {
+            "bad": { "template": "templates/bad.png", "refWidth": 3840 }
+        }
+    });
+    assert!(FeatureCatalog::parse_json(invalid.to_string().as_bytes()).is_err());
+
+    // 在 1920x1080 画布上用 refWidth=3840, refHeight=2160 的 2x 模板执行 Lua find_template
+    let dir = TempDir::new().unwrap();
+    let assets_dir = dir.path().join("assets");
+    let tpl_dir = assets_dir.join("templates");
+    fs::create_dir_all(&tpl_dir).unwrap();
+
+    let mut frame_4k = make_textured_bg(3840, 2160);
+    draw_pattern(&mut frame_4k, 1600, 800, 96, 96);
+    let tpl_4k_rect = NormRect::from_ref(1600.0, 800.0, 96.0, 96.0, 3840.0, 2160.0).unwrap();
+    fs::write(
+        tpl_dir.join("pat4k.png"),
+        crop_frame_png(&frame_4k, tpl_4k_rect).unwrap(),
+    )
+    .unwrap();
+
+    let features = json!({
+        "referenceWidth": 1920,
+        "referenceHeight": 1080,
+        "boxes": {
+            "ring": { "x": 0.0, "y": 0.0, "w": 0.1, "h": 0.1 }
+        },
+        "features": {
+            "pat4k": {
+                "template": "templates/pat4k.png",
+                "refWidth": 3840,
+                "refHeight": 2160,
+                "threshold": 0.85
+            }
+        }
+    });
+    fs::write(assets_dir.join("features.json"), features.to_string()).unwrap();
+
+    let mut frame_1080 = make_textured_bg(1920, 1080);
+    draw_pattern(&mut frame_1080, 800, 400, 48, 48);
+
+    let frames = VirtualFrames::default();
+    frames.push(frame_1080);
+    let vcap = VirtualCapture::with_frames(1920, 1080, frames);
+    let sink = Arc::new(RecordingSink::default());
+    let mut req = make_inline_req(
+        Box::new(vcap),
+        Arc::new(VirtualInput::new()),
+        ExecutionControl::new(),
+        Arc::clone(&sink) as Arc<dyn EventSink>,
+    );
+    req.assets_dir = Some(assets_dir);
+    req.target = Some(WindowTarget::virtual_client(1920, 1080));
+
+    let script = r#"
+      local f <close> = om.window.capture()
+      local hits = om.vision.find_template(f, "pat4k", { max_results = 1 })
+      assert(#hits == 1, "expected 4k template to match 1080p frame")
+      local cov = om.vision.ring_color_coverage(f, om.asset.box("ring"), { hue = 25, min_saturation = 100, min_value = 170 })
+      return { success = true, message = string.format("%.3f:%.2f", hits[1].score, cov) }
+    "#;
+    let res = om_engine::lua::run_inline_script(script, req).unwrap();
+    assert!(res.success, "expected cross-res match to succeed: {}", res.message);
 }

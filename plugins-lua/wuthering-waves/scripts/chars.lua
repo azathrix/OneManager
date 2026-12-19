@@ -466,4 +466,17 @@ function M.execute_turn(char_id, ctx)
   return run_sequence(ctx, profile.steps)
 end
 
+local char_logic = require("char_logic")
+
+--- 获取角色对应的 OK-WW 状态机实现（无专属实现时返回 BaseChar 默认实现）。
+function M.get_logic(name_or_id)
+  local profile = M.get(name_or_id)
+  return char_logic.get(profile and profile.id or name_or_id)
+end
+
+--- 执行 OK-WW 状态机的一轮完整动作（含切人）。
+function M.perform(char_obj, ctx)
+  return char_logic.perform(char_obj, ctx)
+end
+
 return M

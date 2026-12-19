@@ -221,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.13");
+    assert_eq!(pkg.manifest.version, "0.4.14");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 13);
@@ -3502,4 +3502,151 @@ fn wuthering_real_screenshot_domain_arena_and_f_prompt_match_templates() {
         assert_eq!(vars.get("in_realm"), Some(&json!(true)), "副本截图应识别 in_realm=true：{vars:?}");
         assert_eq!(vars.get("has_pick_up_f"), Some(&json!(true)), "靠近水晶时应命中 pick_up_f 模板：{vars:?}");
     }
+}
+
+#[test]
+fn wuthering_real_screenshot_load_chars_and_combat_hud() {
+    use om_engine::vision::{decode_png_to_frame, PureRustTemplateMatcher};
+
+    let pack_dir = wuthering_pack_dir();
+    let pkg = LoadedPackage::from_dir(&pack_dir).unwrap();
+    let features = om_engine::package::FeatureCatalog::load_from_file(
+        &pack_dir.join("assets").join("features.json"),
+    )
+    .unwrap();
+    assert!(
+        features.features.len() >= 70,
+        "应包含 68 张 OK-WW 角色头像 + 核心 UI 模板，实际 {}",
+        features.features.len()
+    );
+
+    let team_bytes =
+        fs::read(fixture_png_path("ww_team_3char_1080p.png")).expect("读取 ww_team_3char_1080p.png 失败");
+    let team_frame = decode_png_to_frame(&team_bytes).unwrap();
+    let combat_bytes =
+        fs::read(fixture_png_path("ww_combat_4mobs_1080p.png")).expect("读取 ww_combat_4mobs_1080p.png 失败");
+    let combat_frame = decode_png_to_frame(&combat_bytes).unwrap();
+
+    // 1. 直接用纯 Rust 跨分辨率匹配器验证 4K 头像模板在 1080p 真实截图上命中 心/锁明/莉莉
+    let matcher = PureRustTemplateMatcher::new();
+    for (slot_box, expected_tpl) in [
+        ("box_char_1", "char_hsin"),
+        ("box_char_2", "char_suoming"),
+        ("box_char_3", "char_lily"),
+    ] {
+        let roi = *features.boxes.get(slot_box).unwrap();
+        let spec = features.features.get(expected_tpl).unwrap();
+        let tpl = om_engine::vision::TemplateImage::from_file_with_ref(
+            &pack_dir.join("assets").join(&spec.template),
+            spec.ref_width.unwrap_or(features.reference_width),
+            spec.ref_height.unwrap_or(features.reference_height),
+        )
+        .unwrap();
+        let hits = matcher
+            .match_image(&team_frame, &tpl, Some(roi), 0.60, 1)
+            .unwrap();
+        assert!(
+            !hits.is_empty(),
+            "{slot_box} 应命中 {expected_tpl}（阈值 0.60）"
+        );
+    }
+
+    // 2. 验证 combat_4mobs 截图命中左上角 [P] 挑战进行中图标，且 team_3char 不命中
+    let p_spec = features.features.get("in_challenge_p").unwrap();
+    let p_tpl = om_engine::vision::TemplateImage::from_file_with_ref(
+        &pack_dir.join("assets").join(&p_spec.template),
+        p_spec.ref_width.unwrap_or(features.reference_width),
+        p_spec.ref_height.unwrap_or(features.reference_height),
+    )
+    .unwrap();
+    let p_combat = matcher
+        .match_image(&combat_frame, &p_tpl, p_spec.r#box, 0.80, 1)
+        .unwrap();
+    let p_idle = matcher
+        .match_image(&team_frame, &p_tpl, p_spec.r#box, 0.80, 1)
+        .unwrap();
+    assert!(!p_combat.is_empty(), "战斗截图应命中 in_challenge_p");
+    assert!(p_idle.is_empty(), "大世界空闲截图不应命中 in_challenge_p");
+
+    // 3. 验证 check-window 在 ww_team_3char_1080p 上识别为 world 且 0 输入
+    let vinput = Arc::new(VirtualInput::new());
+    let sink = Arc::new(RecordingSink::default());
+    let req = make_real_screenshot_request("ww_team_3char_1080p.png", vinput, Arc::clone(&sink));
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success);
+    let vars = collect_watch_vars(&sink);
+    assert_eq!(vars.get("scene"), Some(&json!("world")));
+    assert_eq!(vars.get("in_team_badges"), Some(&json!(2)));
+}
+
+#[test]
+fn wuthering_okww_combat_switch_priority_and_freeze_compensation() {
+    let pack_dir = wuthering_pack_dir();
+    let script = r#"
+      local char_db = require("char_db")
+      local char_logic = require("char_logic")
+      local combat = require("combat")
+      local ui = require("ui")
+
+      assert(#char_db.ENTRIES == 58, "应完整收录 58 名角色元数据，实际 " .. tostring(#char_db.ENTRIES))
+      assert(#char_db.ALL_TEMPLATES == 68, "应完整收录 68 张头像模板，实际 " .. tostring(#char_db.ALL_TEMPLATES))
+
+      -- 1. 冻结/演出时长扣除验证
+      local t = 10.0
+      local st = combat.new_state({ step_timeout_ms = 500 }, { stateful = true, now_fn = function() return t end })
+      combat.add_freeze_duration(st, 11.0, 2.0, 0.1)
+      t = 15.0
+      local elapsed = combat.time_elapsed_accounting_for_freeze(st, 10.0, false)
+      assert(math.abs(elapsed - 3.1) < 0.01, "扣除冻结后应约 3.1s，实际 " .. tostring(elapsed))
+
+      -- 2. OK-WW choose_switch_target：变奏优先未上 Buff 辅助 -> 主 C -> 治疗 16s 锁定 -> 辅助链上限回主 C
+      local loaded = combat.load_chars(st, nil, { "jinhsi", "sanhua", "verina" })
+      local ctx = combat.build_context({ step_timeout_ms = 500 }, nil, st)
+      local jinhsi, sanhua, verina = loaded[1], loaded[2], loaded[3]
+
+      -- 今汐带变奏时优先级为 MUST，直接切今汐
+      local pick1 = combat.choose_switch_target(st, ctx, verina, true, false)
+      assert(pick1.id == "jinhsi", "变奏给今汐时应选 jinhsi，实际 " .. tostring(pick1.id))
+
+      -- 今汐变奏后进入 incarnation，仍为 MUST
+      jinhsi.incarnation = true
+      local pick2 = combat.choose_switch_target(st, ctx, sanhua, false, false)
+      assert(pick2.id == "jinhsi", "今汐 incarnation 期间应选 jinhsi，实际 " .. tostring(pick2.id))
+      jinhsi.incarnation = false
+
+      -- 治疗满协奏切走后 16s 锁定：主 C 非变奏切人时优先选散华而非维里奈
+      verina.last_full_con_switch_time = 12.0
+      local pick3 = combat.choose_switch_target(st, ctx, jinhsi, false, false)
+      assert(pick3.id == "sanhua", "维里奈 16s 锁定期间应切散华，实际 " .. tostring(pick3.id))
+
+      -- 辅助链无变奏达到上限 1 后回主 C
+      st.support_chain_without_intro = 1
+      jinhsi.incarnation = true
+      local pick4 = combat.choose_switch_target(st, ctx, sanhua, false, false)
+      assert(pick4.id == "jinhsi", "辅助链上限应回主 C，实际 " .. tostring(pick4.id))
+
+      -- 验证 16 个核心角色（含当前实机队 hsin/suoming/lily）均挂载了独立状态机
+      local core = { "verina", "shorekeeper", "sanhua", "jinhsi", "camellya", "carlotta", "encore", "yinlin", "cantarella", "baizhi", "mortefi", "changli", "zhezhi", "hsin", "suoming", "lily" }
+      for _, id in ipairs(core) do
+        local lg = char_logic.get(id)
+        assert(lg ~= char_logic.BASE, "角色 " .. id .. " 应有独立 OK-WW 状态机")
+      end
+
+      return { success = true, message = "okww-core-verified" }
+    "#;
+
+    let sink = Arc::new(RecordingSink::default());
+    let mut req = make_request(
+        "okww-unit",
+        json!({}),
+        json!({}),
+        Arc::new(VirtualInput::new()),
+        Arc::new(StaticOcr { lines: vec![] }),
+        Arc::clone(&sink),
+        false,
+    );
+    req.assets_dir = Some(pack_dir.join("assets"));
+    req.scripts_dir = Some(pack_dir.join("scripts"));
+    let res = om_engine::lua::run_inline_script(script, req).unwrap();
+    assert!(res.success, "OK-WW 核心状态机测试失败：{}", res.message);
 }

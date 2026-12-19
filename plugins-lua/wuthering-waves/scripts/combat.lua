@@ -1,11 +1,16 @@
--- 鸣潮通用战斗引擎：键位上下文、脱战判定、自定义战斗轴解析、智能/自定义轮换主循环与独立战斗任务入口。
+-- 鸣潮通用战斗引擎（1:1 参考 OK-WW BaseCombatTask.py / BaseChar.py）：
+-- 含 68 头像自动识别、HSV 协奏圆环角度测量、CD OCR 遮罩读数、冻结时长补偿、
+-- SwitchPriority/Buff/治疗锁定的智能切人、技能与大招演出等待、自定义轴与角色覆盖。
 
 local base = require("base")
 local ui = require("ui")
 local chars = require("chars")
+local char_db = require("char_db")
+local char_logic = require("char_logic")
 
 local M = {}
 
+local P = char_db.SWITCH_PRIORITY
 local DEFAULT_TEAM = { "generic", "sanhua", "verina" }
 
 local TEAM_PRESET_DEFAULTS = {
@@ -56,16 +61,11 @@ local NON_COMBAT_SCENES = {
   auth_required = "auth_required",
 }
 
-local has_no_target_feature = nil
-
-local function check_no_target_registered()
-  if has_no_target_feature ~= nil then
-    return has_no_target_feature
-  end
-  local ok = pcall(om.asset.feature, "no_target")
-  has_no_target_feature = ok == true
-  return has_no_target_feature
-end
+local CD_SLOTS = {
+  { name = "resonance", box = "box_cd_resonance", x1 = 0.82, x2 = 0.86 },
+  { name = "echo",      box = "box_cd_echo",      x1 = 0.86, x2 = 0.91 },
+  { name = "liberation",box = "box_cd_liberation",x1 = 0.91, x2 = 0.97 },
+}
 
 local function read_key(raw, field, fallback)
   if type(raw) == "table" and type(raw[field]) == "string" and raw[field] ~= "" then
@@ -74,7 +74,6 @@ local function read_key(raw, field, fallback)
   return fallback
 end
 
---- 从插件设置或传入 cfg 解析战斗键位映射。
 local function resolve_keys(cfg)
   local settings = om.task.settings()
   if type(settings) ~= "table" then
@@ -90,6 +89,7 @@ local function resolve_keys(cfg)
     dodge = read_key(keys_tbl, "dodge", read_key(settings, "dodgeKey", "LSHIFT")),
     jump = read_key(keys_tbl, "jump", read_key(settings, "jumpKey", "SPACE")),
     basic = read_key(keys_tbl, "basic", read_key(settings, "basicKey", "LMB")),
+    interact = read_key(keys_tbl, "interact", read_key(settings, "interactKey", "F")),
     switch1 = read_key(keys_tbl, "switch1", "1"),
     switch2 = read_key(keys_tbl, "switch2", "2"),
     switch3 = read_key(keys_tbl, "switch3", "3"),
@@ -110,8 +110,7 @@ local function read_non_empty_string(tbl, key)
   return nil
 end
 
---- 按配队编号（"team1" / "team2" / "team3"）从插件设置解析 3 槽角色、战斗模式、自定义轴与锁敌开关。
--- 当新配置键未设置时，team1 自动向后兼容旧版 slot1~slot3 / combatMode / customAxis 字段。
+--- 按配队编号（"team1" / "team2" / "team3"）解析 3 槽角色、战斗模式、自定义轴与锁敌开关。
 function M.resolve_team_preset(preset_id)
   local id = "team1"
   if preset_id == "team1" or preset_id == "team2" or preset_id == "team3" then
@@ -178,7 +177,6 @@ function M.resolve_team_preset(preset_id)
   }
 end
 
---- 规范化 3 人编队槽位（优先 opts.team，其次配队预设）。
 local function resolve_team(opt_team, preset)
   local base_slots = (type(preset) == "table" and type(preset.team) == "table") and preset.team or DEFAULT_TEAM
   local raw = type(opt_team) == "table" and opt_team or base_slots
@@ -198,11 +196,568 @@ local function resolve_team(opt_team, preset)
   return team
 end
 
---- 构造角色策略执行上下文 ctx。
--- 全部长按走 om.input.hold_key / om.input.hold_mouse，由 Rust HeldInputGuard 保证取消或异常时必然抬键。
-function M.build_context(cfg, stop_fn)
+--- 创建单角色运行时状态对象（1:1 对齐 OK-WW BaseChar 属性）。
+local function make_char_obj(index, id, meta, confidence)
+  local char_type = (meta and meta.char_type) or char_db.CHAR_TYPE.MAIN_DPS
+  local profile = chars.get(id)
+  local obj = {
+    index = index,
+    id = id,
+    name = (meta and meta.name) or (profile and profile.name) or id,
+    char_type = char_type,
+    is_main_dps = char_type == char_db.CHAR_TYPE.MAIN_DPS,
+    is_sub_dps = char_type == char_db.CHAR_TYPE.SUB_DPS,
+    is_healer = char_type == char_db.CHAR_TYPE.HEALER,
+    ring_index = (meta and meta.ring_index) or -1,
+    buff_time = (meta and meta.buff_time) or char_db.DEFAULT_BUFF_TIME[char_type] or 14,
+    confidence = confidence or 0,
+    last_switch_time = -1,
+    last_switch_in_time = -1,
+    last_full_con_switch_time = -1,
+    last_buff_time = -1,
+    last_outro_time = -1,
+    last_res = -1,
+    last_echo = -1,
+    last_liberation = -1,
+    has_intro = false,
+    has_sub_dps_intro = false,
+    is_current_char = index == 1,
+    current_con = 0,
+    intro_motion_freeze_duration = 0.9,
+  }
+  char_logic.reset_char(obj)
+  return obj
+end
+
+--- 创建战斗引擎运行时状态（无全局污染，支持独立单测）。
+function M.new_state(cfg, opts)
+  opts = type(opts) == "table" and opts or {}
+  local is_real_mode = opts.stateful == true
+    or (opts.stateful ~= false and type(cfg) == "table" and (tonumber(cfg.step_timeout_ms) or 12000) >= 5000)
+  return {
+    cfg = cfg or {},
+    is_real_mode = is_real_mode,
+    is_open_world = opts.is_open_world == true,
+    use_liberation = opts.use_liberation ~= false,
+    chars = {},
+    cds = {},
+    cd_dim_text = false,
+    cd_cache_time = -1,
+    freeze_durations = {},
+    support_chain_without_intro = 0,
+    in_liberation = false,
+    combat_start = os.clock(),
+    now_fn = type(opts.now_fn) == "function" and opts.now_fn or os.clock,
+  }
+end
+
+--- 记录冻结/大招演出时长（1:1 对齐 OK-WW BaseCombatTask.add_freeze_duration）。
+function M.add_freeze_duration(state, start_t, duration, freeze_time)
+  if type(start_t) ~= "number" or start_t <= 0 then
+    return
+  end
+  local now = state.now_fn()
+  local dur = (type(duration) == "number" and duration >= 0) and duration or (now - start_t)
+  local ft = type(freeze_time) == "number" and freeze_time or 0.1
+  if dur > ft then
+    local kept = {}
+    for _, item in ipairs(state.freeze_durations) do
+      if item[1] > now - 60 then
+        kept[#kept + 1] = item
+      end
+    end
+    kept[#kept + 1] = { start_t, dur, ft }
+    state.freeze_durations = kept
+  end
+end
+
+--- 计算扣除冻结/演出时长后的经过秒数（1:1 对齐 OK-WW time_elapsed_accounting_for_freeze）。
+function M.time_elapsed_accounting_for_freeze(state, start_t, intro_motion_freeze)
+  if type(start_t) ~= "number" or start_t < 0 then
+    return 10000
+  end
+  local to_minus = 0
+  for _, item in ipairs(state.freeze_durations) do
+    local fstart, dur, ft = item[1], item[2], item[3]
+    if start_t < fstart then
+      if intro_motion_freeze then
+        if ft == -100 then
+          ft = 0
+        end
+      elseif ft == -100 then
+        dur = ft
+      end
+      to_minus = to_minus + (dur - ft)
+    end
+  end
+  return state.now_fn() - start_t - to_minus
+end
+
+--- 自动识别队伍 1/2/3 号位角色头像（1:1 参考 OK-WW load_chars + CharFactory.get_char_by_pos）。
+-- 优先使用 features.json 注册的 68 张角色头像模板匹配，未命中槽位回退到 fallback_team 配置。
+function M.load_chars(state, frame, fallback_team)
+  local loaded = {}
+  local any_tpl_hit = false
+  local team_fallback = type(fallback_team) == "table" and fallback_team or DEFAULT_TEAM
+
+  local in_team, current_slot = false, 1
+  if frame ~= nil then
+    local ok_t, t_in, t_cur = pcall(ui.is_in_team, frame)
+    if ok_t and t_in then
+      in_team = true
+      current_slot = t_cur or 1
+    end
+  end
+
+  local available_tpls = nil
+  local function get_available_tpls()
+    if available_tpls ~= nil then
+      return available_tpls
+    end
+    available_tpls = {}
+    for _, name in ipairs(char_db.ALL_TEMPLATES) do
+      if pcall(om.asset.feature, name) then
+        available_tpls[#available_tpls + 1] = name
+      end
+    end
+    return available_tpls
+  end
+
+  for slot = 1, 3 do
+    local meta = nil
+    local char_id = team_fallback[slot] or DEFAULT_TEAM[slot]
+    local confidence = 0
+
+    if frame ~= nil then
+      local ok_box, box = pcall(om.asset.box, "box_char_" .. tostring(slot))
+      local tpls = get_available_tpls()
+      if ok_box and box ~= nil and #tpls > 0 then
+        local ok_m, hits = pcall(om.vision.find_template, frame, tpls, {
+          box = box,
+          threshold = 0.62,
+          max_results = 1,
+        })
+        if ok_m and type(hits) == "table" and #hits > 0 then
+          local hit = hits[1]
+          local found_meta = char_db.get_by_template(hit.name)
+          if found_meta ~= nil then
+            meta = found_meta
+            char_id = found_meta.id
+            confidence = tonumber(hit.score) or 0
+            any_tpl_hit = true
+          end
+        end
+      end
+    end
+
+    if meta == nil then
+      meta = char_db.get_by_id(char_id)
+    end
+    local obj = make_char_obj(slot, char_id, meta, confidence)
+    obj.is_current_char = (slot == current_slot)
+    loaded[slot] = obj
+  end
+
+  state.chars = loaded
+  state.support_chain_without_intro = 0
+  state.combat_start = state.now_fn()
+  return loaded, any_tpl_hit, in_team, current_slot
+end
+
+--- 确保当前角色协奏属性环索引已识别（1:1 参考 OK-WW _ensure_ring_index）。
+local function ensure_ring_index(state, frame, char_obj)
+  if char_obj.ring_index ~= nil and char_obj.ring_index >= 1 and char_obj.ring_index <= #char_db.CON_HUES then
+    return char_obj.ring_index
+  end
+  local ok_box, box = pcall(om.asset.box, "box_concerto")
+  if not ok_box or box == nil or frame == nil then
+    return -1
+  end
+  local best_idx = 1
+  local best_pct = -1
+  for i = 1, #char_db.CON_COLORS do
+    local ok_p, pct = pcall(om.vision.color_percent, frame, box, char_db.CON_COLORS[i])
+    if ok_p and type(pct) == "number" and pct > best_pct then
+      best_pct = pct
+      best_idx = i
+    end
+  end
+  char_obj.ring_index = best_idx
+  return best_idx
+end
+
+--- 1:1 移植 OK-WW BaseCombatTask.measure_con_arc：通过纯 Rust HSV 圆环角度覆盖率读取协奏进度 [0.0..1.0]。
+function M.measure_con_arc(state, frame, char_obj)
+  if frame == nil or char_obj == nil then
+    return 0
+  end
+  local ok_box, box = pcall(om.asset.box, "box_concerto")
+  if not ok_box or box == nil then
+    return 0
+  end
+  local idx = ensure_ring_index(state, frame, char_obj)
+  if idx < 1 or idx > #char_db.CON_HUES then
+    return 0
+  end
+  local opts = {
+    hue = char_db.CON_HUES[idx],
+    hue_tolerance = char_db.CON_RING_OPTS.hue_tolerance,
+    min_saturation = char_db.CON_RING_OPTS.min_saturation,
+    min_value = char_db.CON_RING_OPTS.min_value,
+    inner_ratio = char_db.CON_RING_OPTS.inner_ratio,
+    outer_ratio = char_db.CON_RING_OPTS.outer_ratio,
+    bins = char_db.CON_RING_OPTS.bins,
+    min_pixels_per_bin = char_db.CON_RING_OPTS.min_pixels_per_bin,
+    bridge_single_gap = char_db.CON_RING_OPTS.bridge_single_gap,
+  }
+  local ok, cov = pcall(om.vision.ring_color_coverage, frame, box, opts)
+  if ok and type(cov) == "number" then
+    char_obj.current_con = cov
+    return cov
+  end
+  return 0
+end
+
+local function parse_cd_value(text)
+  if type(text) ~= "string" then
+    return nil
+  end
+  local cleaned = text:gsub("%s+", ""):gsub(",", ".")
+  local num = tonumber(cleaned)
+  if num ~= nil and num >= 0 and num < 100 then
+    return num
+  end
+  local m = cleaned:match("(%d+%.%d)")
+  if m ~= nil then
+    return tonumber(m)
+  end
+  return nil
+end
+
+--- 1:1 移植 OK-WW BaseCombatTask.refresh_cd + _cd_ocr_text（白字优先，压暗半透明白回退）。
+function M.refresh_cd(state, frame, char_index)
+  if frame == nil then
+    return {}
+  end
+  local now = state.now_fn()
+  if state.cd_cache_time >= 0 and (now - state.cd_cache_time) < 0.08 and state.cds[char_index] ~= nil then
+    return state.cds[char_index]
+  end
+  local ok_box, box = pcall(om.asset.box, "box_cd_ocr")
+  if not ok_box or box == nil then
+    return {}
+  end
+
+  local function ocr_with_mask(mask)
+    local ok, lines = pcall(om.vision.ocr, frame, {
+      box = box,
+      color_mask = mask,
+      digits_only = false,
+    })
+    if ok and type(lines) == "table" then
+      return lines
+    end
+    return {}
+  end
+
+  local lines = nil
+  if state.cd_dim_text then
+    lines = ocr_with_mask(char_db.CD_DIM_MASK)
+    if #lines == 0 then
+      state.cd_dim_text = false
+      lines = ocr_with_mask(char_db.CD_WHITE_MASK)
+    end
+  else
+    lines = ocr_with_mask(char_db.CD_WHITE_MASK)
+    if #lines == 0 then
+      local dim_lines = ocr_with_mask(char_db.CD_DIM_MASK)
+      if #dim_lines > 0 then
+        state.cd_dim_text = true
+        lines = dim_lines
+      end
+    end
+  end
+
+  local cds = { time = now, resonance = 0, echo = 0, liberation = 0 }
+  local crossed = {}
+  for _, line in ipairs(lines) do
+    if type(line) == "table" then
+      local left = tonumber(line.x) or 0
+      local right = left + (tonumber(line.w) or 0)
+      if (left < 0.86 and right > 0.86) or (left < 0.91 and right > 0.91) then
+        for _, slot in ipairs(CD_SLOTS) do
+          if left < slot.x2 and right > slot.x1 then
+            crossed[slot.name] = true
+          end
+        end
+      else
+        local cd = parse_cd_value(line.text)
+        if cd ~= nil then
+          if left < 0.86 then
+            cds.resonance = cd
+          elseif left > 0.91 then
+            cds.liberation = cd
+          else
+            cds.echo = cd
+          end
+        end
+      end
+    end
+  end
+
+  local active_mask = state.cd_dim_text and char_db.CD_DIM_MASK or char_db.CD_WHITE_MASK
+  for _, slot in ipairs(CD_SLOTS) do
+    if crossed[slot.name] then
+      local ok_sb, sb = pcall(om.asset.box, slot.box)
+      if ok_sb and sb ~= nil then
+        local ok_s, slines = pcall(om.vision.ocr, frame, { box = sb, color_mask = active_mask })
+        if ok_s and type(slines) == "table" and #slines > 0 then
+          local cd = parse_cd_value(slines[1].text)
+          if cd ~= nil then
+            cds[slot.name] = cd
+          end
+        end
+      end
+    end
+  end
+
+  state.cds[char_index] = cds
+  state.cd_cache_time = now
+  return cds
+end
+
+function M.get_cd(state, frame, box_name, char_index)
+  local idx = char_index or 1
+  if frame ~= nil then
+    M.refresh_cd(state, frame, idx)
+  end
+  local cds = state.cds[idx]
+  if type(cds) ~= "table" then
+    return 0
+  end
+  local elapsed = M.time_elapsed_accounting_for_freeze(state, cds.time or -1, false)
+  return (tonumber(cds[box_name]) or 0) - elapsed
+end
+
+function M.has_cd(state, frame, box_name, char_index)
+  return M.get_cd(state, frame, box_name, char_index) > 0.2
+end
+
+local function has_buff(state, char_obj)
+  return char_obj.buff_time > 0
+    and char_obj.last_buff_time > 0
+    and M.time_elapsed_accounting_for_freeze(state, char_obj.last_buff_time, false) < char_obj.buff_time
+end
+
+local function buff_remaining(state, char_obj)
+  if not has_buff(state, char_obj) then
+    return 0
+  end
+  return math.max(0, char_obj.buff_time - M.time_elapsed_accounting_for_freeze(state, char_obj.last_buff_time, false))
+end
+
+local function healer_full_con_switch_locked(state, char_obj)
+  return char_obj.is_healer
+    and char_obj.last_full_con_switch_time >= 0
+    and M.time_elapsed_accounting_for_freeze(state, char_obj.last_full_con_switch_time, false)
+      < char_db.HEALER_FULL_CON_SWITCH_LOCKOUT
+end
+
+local function oldest_switch_target(candidates)
+  if #candidates == 0 then
+    return nil
+  end
+  local best = candidates[1]
+  for i = 2, #candidates do
+    local c = candidates[i]
+    if c.last_switch_in_time < best.last_switch_in_time
+      or (c.last_switch_in_time == best.last_switch_in_time and c.index < best.index)
+    then
+      best = c
+    end
+  end
+  return best
+end
+
+--- 1:1 移植 OK-WW BaseCombatTask._choose_switch_target。
+function M.choose_switch_target(state, ctx, current_char, has_intro, target_low_con)
+  local candidates = {}
+  for _, c in ipairs(state.chars) do
+    if c ~= nil and c ~= current_char then
+      candidates[#candidates + 1] = c
+    end
+  end
+  if #candidates == 0 then
+    return current_char
+  end
+
+  local prioritized = {}
+  local locked_healers = {}
+  for _, c in ipairs(candidates) do
+    local pri = char_logic.switch_priority(c, ctx, current_char, has_intro, target_low_con)
+    if healer_full_con_switch_locked(state, c) then
+      if pri > P.NO then
+        locked_healers[#locked_healers + 1] = c
+      end
+      pri = P.NO
+    end
+    if pri > P.NO then
+      prioritized[#prioritized + 1] = { priority = pri, char = c }
+    end
+  end
+
+  if #prioritized == 0 then
+    if #locked_healers > 0 and (not current_char.is_healer or has_intro) then
+      table.sort(locked_healers, function(a, b)
+        local ra = char_db.HEALER_FULL_CON_SWITCH_LOCKOUT - M.time_elapsed_accounting_for_freeze(state, a.last_full_con_switch_time, false)
+        local rb = char_db.HEALER_FULL_CON_SWITCH_LOCKOUT - M.time_elapsed_accounting_for_freeze(state, b.last_full_con_switch_time, false)
+        if ra ~= rb then return ra < rb end
+        return a.index < b.index
+      end)
+      return locked_healers[1]
+    end
+    return current_char
+  end
+
+  local highest = prioritized[1].priority
+  for i = 2, #prioritized do
+    if prioritized[i].priority > highest then
+      highest = prioritized[i].priority
+    end
+  end
+  local top = {}
+  for _, item in ipairs(prioritized) do
+    if item.priority == highest then
+      top[#top + 1] = item.char
+    end
+  end
+
+  if has_intro then
+    if highest >= P.MUST then
+      return oldest_switch_target(top) or current_char
+    end
+    local unbuffed_supports = {}
+    for _, c in ipairs(top) do
+      if not c.is_main_dps and c.buff_time > 0 and not has_buff(state, c) then
+        unbuffed_supports[#unbuffed_supports + 1] = c
+      end
+    end
+    if #unbuffed_supports > 0 then
+      return oldest_switch_target(unbuffed_supports)
+    end
+    for _, role_flag in ipairs({ "is_main_dps", "is_sub_dps", "is_healer" }) do
+      local bucket = {}
+      for _, c in ipairs(top) do
+        if c[role_flag] then bucket[#bucket + 1] = c end
+      end
+      if #bucket > 0 then
+        return oldest_switch_target(bucket)
+      end
+    end
+    return top[1] or current_char
+  end
+
+  -- 非变奏切人：过滤 1 秒切人冷却
+  local off_cd = {}
+  for _, c in ipairs(top) do
+    if c.last_switch_time < 0 or M.time_elapsed_accounting_for_freeze(state, c.last_switch_time, false) > 1.0 then
+      off_cd[#off_cd + 1] = c
+    end
+  end
+  if #off_cd > 0 then
+    top = off_cd
+  end
+
+  if current_char.is_main_dps then
+    local buffers = {}
+    for _, c in ipairs(top) do
+      if not c.is_main_dps and c.buff_time > 0 then buffers[#buffers + 1] = c end
+    end
+    if #buffers > 0 then
+      table.sort(buffers, function(a, b)
+        local ra, rb = buff_remaining(state, a), buff_remaining(state, b)
+        if ra ~= rb then return ra < rb end
+        return a.index < b.index
+      end)
+      return buffers[1]
+    end
+  end
+
+  local chain_limited = (not current_char.is_main_dps)
+    and state.support_chain_without_intro >= char_db.MAX_SUPPORT_CHAIN_WITHOUT_INTRO
+  if chain_limited then
+    local mains = {}
+    for _, c in ipairs(top) do
+      if c.is_main_dps then mains[#mains + 1] = c end
+    end
+    if #mains > 0 then
+      return oldest_switch_target(mains)
+    end
+  end
+
+  if not current_char.is_main_dps and current_char.buff_time > 0 then
+    local unbuffed = {}
+    for _, c in ipairs(top) do
+      if not c.is_main_dps and c.buff_time > 0 and not has_buff(state, c) then
+        unbuffed[#unbuffed + 1] = c
+      end
+    end
+    if #unbuffed > 0 then
+      return oldest_switch_target(unbuffed)
+    end
+  end
+
+  if current_char.is_sub_dps or current_char.is_healer then
+    local mains = {}
+    for _, c in ipairs(top) do
+      if c.is_main_dps then mains[#mains + 1] = c end
+    end
+    if #mains > 0 then
+      return oldest_switch_target(mains)
+    end
+  end
+
+  return oldest_switch_target(top) or current_char
+end
+
+--- 检测当前帧是否处于交战中（1:1 对齐 OK-WW：优先非战斗场景/结算 -> 锁敌红标 -> 挑战进行中 -> no_target）。
+function M.in_combat(frame, lines)
+  if lines == nil and frame ~= nil then
+    lines = ui.ocr_lines(frame)
+  end
+  lines = type(lines) == "table" and lines or {}
+
+  local scene = ui.classify_scene(lines)
+  if NON_COMBAT_SCENES[scene] ~= nil then
+    return false, NON_COMBAT_SCENES[scene]
+  end
+
+  local settle_hit = ui.find_text(lines, SETTLE_KEYWORDS, false)
+  if settle_hit ~= nil then
+    return false, "settled:" .. tostring(settle_hit.text)
+  end
+
+  if frame ~= nil then
+    if ui.has_target_enemy_long(frame) then
+      return true, "target_locked"
+    end
+    if ui.has_challenge_p(frame) then
+      return true, "challenge_active"
+    end
+    if ui.has_no_target(frame) then
+      return false, "no_target"
+    end
+  end
+
+  return true, "in_combat"
+end
+
+--- 构造角色策略执行上下文 ctx（兼容旧版无参方法 + 完整 OK-WW BaseChar 原语）。
+function M.build_context(cfg, stop_fn, state)
   local keys = resolve_keys(cfg)
+  local st = state or M.new_state(cfg, { stateful = false })
   local stopped = false
+  local switch_keys = { keys.switch1, keys.switch2, keys.switch3 }
 
   local function is_done()
     if stopped then
@@ -306,152 +861,473 @@ function M.build_context(cfg, stop_fn)
     return not is_done()
   end
 
-  local is_real_mode = (type(cfg) == "table" and (tonumber(cfg.step_timeout_ms) or 12000) >= 5000)
-  local WHITE_RANGE = { r = { 225, 255 }, g = { 225, 255 }, b = { 225, 255 } }
-  local CONCERTO_BRIGHT_RANGE = { r = { 170, 255 }, g = { 170, 255 }, b = { 170, 255 } }
-
-  --- 1:1 参考 OK-WW BaseCombatTask.available：通过技能图标高亮白色像素占比判断 E/Q/R 是否就绪。
-  local function available(skill_name)
-    if not is_real_mode then
+  local function box_highlighted(name)
+    if not st.is_real_mode then
       return true
     end
-    local box_key = "box_" .. tostring(skill_name)
-    local ok_box, box = pcall(om.asset.box, box_key)
+    local ok_box, box = pcall(om.asset.box, "box_" .. tostring(name))
     if not ok_box or box == nil then
       return true
     end
     local frame <close> = om.window.capture()
-    local ok_pct, ratio = pcall(om.vision.color_percent, frame, box, WHITE_RANGE)
+    local ok_pct, ratio = pcall(om.vision.color_percent, frame, box, char_db.TEXT_WHITE_COLOR)
     if not ok_pct or type(ratio) ~= "number" then
       return true
     end
-    if skill_name == "liberation" then
-      return ratio >= 0.04
-    elseif skill_name == "echo" then
-      return ratio >= 0.06
-    else
-      return ratio >= 0.04
-    end
+    return ratio > 0.0
   end
 
-  --- 1:1 参考 OK-WW is_con_full：检测血条左侧协奏能量环是否高亮满能。
-  local function is_con_full()
-    if not is_real_mode then
-      return true
+  local function get_current_con(char_obj)
+    if not st.is_real_mode then
+      return 1.0
     end
-    local ok_box, box = pcall(om.asset.box, "box_concerto")
-    if not ok_box or box == nil then
-      return false
+    local target = char_obj or st.chars[1]
+    if target == nil then
+      return 0
     end
     local frame <close> = om.window.capture()
-    local ok_pct, ratio = pcall(om.vision.color_percent, frame, box, CONCERTO_BRIGHT_RANGE)
-    return ok_pct and type(ratio) == "number" and ratio >= 0.22
+    return M.measure_con_arc(st, frame, target)
   end
 
-  --- 1:1 参考 OK-WW send_key_and_wait_animation：放共鸣解放后等待演出动画结束（右侧队标恢复）。
-  local function cast_liberation()
-    if is_real_mode and not available("liberation") then
-      return not is_done()
+  local function is_con_full(char_obj)
+    if not st.is_real_mode then
+      return true
     end
-    if not press(keys.liberation, 160) then
-      return false
+    return get_current_con(char_obj) >= 1.0
+  end
+
+  local function is_in_team()
+    if not st.is_real_mode then
+      return true, 1, 3
     end
-    if not is_real_mode or type(ui.count_char_badges) ~= "function" then
-      return not is_done()
+    local frame <close> = om.window.capture()
+    return ui.is_in_team(frame)
+  end
+
+  local function wait_in_team(timeout_sec)
+    if not st.is_real_mode then
+      return true
     end
-    local anim_started = false
-    local wait_start = os.clock()
-    while (os.clock() - wait_start) < 4.2 do
+    local t0 = st.now_fn()
+    local limit = tonumber(timeout_sec) or 2.0
+    while (st.now_fn() - t0) < limit do
       if is_done() then
         return false
       end
-      local frame <close> = om.window.capture()
-      local badges = ui.count_char_badges(frame)
-      if badges == 0 then
-        anim_started = true
-      elseif anim_started then
-        -- 演出动画已结束且队标恢复。
-        break
-      elseif (os.clock() - wait_start) >= 0.55 then
-        -- 未进入演出动画（例如被受击打断或刚差一点能量），立即继续输出。
-        break
+      local ok_t = is_in_team()
+      if ok_t then
+        return true
       end
-      if not sleep(120) then
+      if not sleep(100) then
         return false
       end
+    end
+    return false
+  end
+
+  local function has_cd(char_obj, box_name)
+    if not st.is_real_mode then
+      return false
+    end
+    local frame <close> = om.window.capture()
+    return M.has_cd(st, frame, box_name, char_obj and char_obj.index or 1)
+  end
+
+  local function available(skill_name, char_obj, check_color)
+    if not st.is_real_mode then
+      return true
+    end
+    local use_color = (check_color ~= false)
+    local frame <close> = om.window.capture()
+    if use_color then
+      local ok_box, box = pcall(om.asset.box, "box_" .. tostring(skill_name))
+      if ok_box and box ~= nil then
+        local ok_pct, ratio = pcall(om.vision.color_percent, frame, box, char_db.TEXT_WHITE_COLOR)
+        if ok_pct and type(ratio) == "number" and ratio <= 0 then
+          return false
+        end
+      end
+    end
+    return not M.has_cd(st, frame, skill_name, char_obj and char_obj.index or 1)
+  end
+
+  local function resonance_available(char_obj)
+    return available("resonance", char_obj, false)
+  end
+
+  local function echo_available(char_obj)
+    return available("echo", char_obj, false)
+  end
+
+  local function liberation_available(char_obj)
+    return st.use_liberation and available("liberation", char_obj, true)
+  end
+
+  local function is_forte_full(_char_obj)
+    if not st.is_real_mode then
+      return false
+    end
+    local frame <close> = om.window.capture()
+    return ui.is_forte_full(frame)
+  end
+
+  local function send_resonance_key(char_obj)
+    if char_obj then char_obj.resonance_ready_cached = false end
+    return press(keys.skill, 40)
+  end
+
+  local function send_echo_key(char_obj)
+    if char_obj then char_obj.echo_ready_cached = false end
+    return press(keys.echo, 40)
+  end
+
+  local function send_liberation_key(char_obj)
+    if char_obj then char_obj.liberation_ready_cached = false end
+    return press(keys.liberation, 40)
+  end
+
+  local function click_resonance(char_obj, opts)
+    opts = type(opts) == "table" and opts or {}
+    if not st.is_real_mode then
+      return press(keys.skill, 120)
+    end
+    if not resonance_available(char_obj) then
+      return false
+    end
+    local clicked = false
+    local first_click = 0
+    local start_t = st.now_fn()
+    local limit = tonumber(opts.time_out) or 2.0
+    local send_click = opts.send_click ~= false
+    local last_op = "click"
+    while (st.now_fn() - start_t) <= math.max(limit, 0.25) do
+      if is_done() then break end
+      if not resonance_available(char_obj) then break end
+      if clicked and (st.now_fn() - first_click) > 2.0 then break end
+      if send_click and last_op == "resonance" then
+        press(keys.basic, 60)
+        last_op = "click"
+      else
+        send_resonance_key(char_obj)
+        if not clicked then
+          clicked = true
+          first_click = st.now_fn()
+          if char_obj then char_obj.last_res = first_click end
+        end
+        last_op = "resonance"
+        sleep(90)
+      end
+    end
+    return clicked
+  end
+
+  local function click_echo(char_obj, opts)
+    opts = type(opts) == "table" and opts or {}
+    if not st.is_real_mode then
+      return press(keys.echo, 120)
+    end
+    if (tonumber(opts.time_out) or 0) == 0 then
+      if echo_available(char_obj) then
+        send_echo_key(char_obj)
+        if char_obj then char_obj.last_echo = st.now_fn() end
+        return true
+      end
+      return false
+    end
+    if not echo_available(char_obj) then
+      return false
+    end
+    send_echo_key(char_obj)
+    if char_obj then char_obj.last_echo = st.now_fn() end
+    sleep(120)
+    return true
+  end
+
+  local function click_liberation(char_obj, opts)
+    opts = type(opts) == "table" and opts or {}
+    if not st.use_liberation then
+      return false
+    end
+    if not st.is_real_mode then
+      return press(keys.liberation, 160)
+    end
+    local con_lt = tonumber(opts.con_less_than) or -1
+    if con_lt > 0 and get_current_con(char_obj) > con_lt then
+      return false
+    end
+    local clicked = false
+    if liberation_available(char_obj) then
+      send_liberation_key(char_obj)
+      clicked = true
+    elseif (tonumber(opts.wait_if_cd_ready) or 0) > 0 and not has_cd(char_obj, "liberation") then
+      local ws = st.now_fn()
+      while (st.now_fn() - ws) < opts.wait_if_cd_ready do
+        if is_done() then return false end
+        send_liberation_key(char_obj)
+        if not is_in_team() then
+          clicked = true
+          break
+        end
+        sleep(60)
+      end
+    end
+    if not clicked then
+      return false
+    end
+    -- 检测是否进入大招演出动画（队标隐藏 -> 恢复）。
+    local anim_started = false
+    local wait_start = st.now_fn()
+    local click_f = opts.click_f ~= false
+    local last_f = 0
+    while (st.now_fn() - wait_start) < 6.5 do
+      if is_done() then
+        st.in_liberation = false
+        return false
+      end
+      local in_team = is_in_team()
+      if not in_team then
+        if not anim_started then
+          anim_started = true
+          st.in_liberation = true
+        end
+        if click_f and (st.now_fn() - last_f) >= 0.15 then
+          press(keys.interact, 0)
+          last_f = st.now_fn()
+        end
+      elseif anim_started then
+        break
+      elseif (st.now_fn() - wait_start) >= 0.45 then
+        break
+      end
+      sleep(90)
+    end
+    if anim_started then
+      M.add_freeze_duration(st, wait_start, st.now_fn() - wait_start, 0.1)
+    end
+    st.in_liberation = false
+    if char_obj then
+      char_obj.last_liberation = st.now_fn()
+    end
+    return true
+  end
+
+  local function heavy_attack(_char_obj, duration_sec, opts)
+    opts = type(opts) == "table" and opts or {}
+    local ms = math.max(80, math.floor((tonumber(duration_sec) or 0.6) * 1000))
+    local check_con = opts.until_con_full == true and st.is_real_mode
+    local upper = tostring(keys.basic or "LMB"):upper()
+    if upper == "LMB" or upper == "MOUSE_LEFT" then
+      om.input.hold_mouse(0.5, 0.5, ms, { button = "left" }, function()
+        if is_done() then return false end
+        if check_con and is_con_full(_char_obj) then return false end
+        return true
+      end)
+    else
+      om.input.hold_key(keys.basic, ms, function()
+        if is_done() then return false end
+        if check_con and is_con_full(_char_obj) then return false end
+        return true
+      end)
     end
     return not is_done()
   end
 
-  local function cast_skill()
-    if is_real_mode and not available("resonance") then
-      return not is_done()
+  local function heavy_click_forte(char_obj)
+    if not is_forte_full(char_obj) then
+      return false
     end
-    return press(keys.skill, 120)
+    om.input.hold_mouse(0.5, 0.5, 2000, { button = "left" }, function()
+      return not is_done() and is_forte_full(char_obj)
+    end)
+    sleep(50)
+    return true
   end
 
-  local function cast_echo()
-    if is_real_mode and not available("echo") then
-      return not is_done()
+  local function continues_normal_attack(char_obj, duration_sec, opts)
+    opts = type(opts) == "table" and opts or {}
+    local start_t = st.now_fn()
+    local limit = tonumber(duration_sec) or 0.6
+    while (st.now_fn() - start_t) < limit do
+      if is_done() then
+        return false
+      end
+      if opts.click_resonance_if_ready_and_return and resonance_available(char_obj) then
+        return click_resonance(char_obj, { send_click = true })
+      end
+      if opts.until_con_full and is_con_full(char_obj) then
+        return true
+      end
+      press(keys.basic, 95)
     end
-    return press(keys.echo, 120)
+    return not is_done()
   end
 
-  local function dodge()
-    return press(keys.dodge, 120)
+  local function wait_intro(char_obj, timeout_sec, click)
+    if not char_obj or not char_obj.has_intro or not st.is_real_mode then
+      return true
+    end
+    local t0 = st.now_fn()
+    local limit = tonumber(timeout_sec) or 1.2
+    while (st.now_fn() - t0) < limit do
+      if is_done() then return false end
+      if resonance_available(char_obj) or liberation_available(char_obj) then
+        return true
+      end
+      if click then press(keys.basic, 90) else sleep(90) end
+    end
+    return true
   end
 
-  local function jump()
-    return press(keys.jump, 100)
+  local function wait_down(char_obj, click)
+    return wait_intro(char_obj, 0.9, click)
   end
 
-  return {
+  local function need_fast_perform(char_obj)
+    for _, other in ipairs(st.chars) do
+      if other ~= nil and other ~= char_obj then
+        local pri = char_logic.switch_priority(other, st.ctx_ref, char_obj, false, false)
+        if pri >= P.MUST then
+          return true
+        end
+      end
+    end
+    return false
+  end
+
+  local function switch_other_char(char_obj, list)
+    local arr = list or st.chars
+    if #arr == 0 then return end
+    local target_idx = nil
+    for _, c in ipairs(arr) do
+      if c and c.is_healer and c ~= char_obj then
+        target_idx = c.index
+        break
+      end
+    end
+    if target_idx == nil then
+      target_idx = (char_obj.index % #arr) + 1
+    end
+    press(switch_keys[target_idx] or tostring(target_idx), 150)
+  end
+
+  local function switch_next_char(current_char, opts)
+    opts = type(opts) == "table" and opts or {}
+    local has_intro = opts.free_intro == true
+    local target_low_con = opts.target_low_con == true
+    local con = 0
+    if not has_intro and st.is_real_mode then
+      con = get_current_con(current_char)
+      if con > 0.8 and con < 1.0 then
+        sleep(60)
+        con = get_current_con(current_char)
+      end
+      if con >= 1.0 then
+        has_intro = true
+      end
+    end
+
+    local switch_to = M.choose_switch_target(st, st.ctx_ref, current_char, has_intro, target_low_con)
+    if switch_to == nil or switch_to == current_char then
+      continues_normal_attack(current_char, 0.25)
+      return false
+    end
+
+    switch_to.has_intro = has_intro
+    switch_to.has_sub_dps_intro = has_intro and current_char.is_sub_dps
+    local start_t = st.now_fn()
+    local target_key = switch_keys[switch_to.index] or tostring(switch_to.index)
+    local switched = false
+
+    while (st.now_fn() - start_t) < 4.5 do
+      if is_done() then
+        break
+      end
+      if not st.is_real_mode then
+        press(target_key, 120)
+        switched = true
+        break
+      end
+      local in_team, cur_slot = is_in_team()
+      if in_team and cur_slot == switch_to.index then
+        switched = true
+        break
+      end
+      press(target_key, 100)
+      press(keys.basic, 60)
+    end
+
+    if switched then
+      local now = st.now_fn()
+      current_char.is_current_char = false
+      current_char.last_switch_time = now
+      current_char.current_con = 0
+      if has_intro then
+        current_char.last_buff_time = now
+        current_char.last_outro_time = now
+        current_char.last_full_con_switch_time = now
+        M.add_freeze_duration(st, now, switch_to.intro_motion_freeze_duration, -100)
+      end
+      switch_to.is_current_char = true
+      switch_to.last_switch_in_time = now
+      if has_intro or current_char.is_main_dps or switch_to.is_main_dps then
+        st.support_chain_without_intro = 0
+      else
+        st.support_chain_without_intro = st.support_chain_without_intro + 1
+      end
+      om.task.log("debug", string.format("切人：%s(%d) -> %s(%d) intro=%s con=%.2f",
+        current_char.name, current_char.index, switch_to.name, switch_to.index, tostring(has_intro), con))
+    end
+    return switched
+  end
+
+  local ctx = {
     keys = keys,
+    is_real_mode = st.is_real_mode,
+    is_open_world = st.is_open_world,
+    now = st.now_fn,
+    elapsed_freeze = function(start_t, intro_freeze)
+      return M.time_elapsed_accounting_for_freeze(st, start_t, intro_freeze)
+    end,
     press = press,
     click_attack = click_attack,
     hold_attack = hold_attack,
     hold_skill = hold_skill,
-    cast_echo = cast_echo,
-    cast_liberation = cast_liberation,
-    cast_skill = cast_skill,
-    dodge = dodge,
-    jump = jump,
+    cast_echo = function() return click_echo(nil, { time_out = 0 }) end,
+    cast_liberation = function() return click_liberation(nil) end,
+    cast_skill = function() return click_resonance(nil, { send_click = true }) end,
+    dodge = function() return press(keys.dodge, 120) end,
+    jump = function() return press(keys.jump, 100) end,
     sleep = sleep,
     is_done = is_done,
+    -- 1:1 OK-WW BaseChar 原语
+    box_highlighted = box_highlighted,
+    is_in_team = is_in_team,
+    wait_in_team = wait_in_team,
+    has_cd = has_cd,
     available = available,
+    resonance_available = resonance_available,
+    echo_available = echo_available,
+    liberation_available = liberation_available,
+    get_current_con = get_current_con,
     is_con_full = is_con_full,
+    is_forte_full = is_forte_full,
+    send_resonance_key = send_resonance_key,
+    send_echo_key = send_echo_key,
+    send_liberation_key = send_liberation_key,
+    click_resonance = click_resonance,
+    click_echo = click_echo,
+    click_liberation = click_liberation,
+    heavy_attack = heavy_attack,
+    heavy_click_forte = heavy_click_forte,
+    continues_normal_attack = continues_normal_attack,
+    wait_intro = wait_intro,
+    wait_down = wait_down,
+    need_fast_perform = need_fast_perform,
+    switch_next_char = switch_next_char,
+    switch_other_char = switch_other_char,
   }
-end
-
---- 检测当前帧是否处于交战中。
--- 返回: in_combat(boolean), reason(string)
-function M.in_combat(frame, lines)
-  if lines == nil and frame ~= nil then
-    lines = ui.ocr_lines(frame)
-  end
-  lines = type(lines) == "table" and lines or {}
-
-  -- 1. 非战斗弹窗/菜单场景直接判定脱战。
-  local scene = ui.classify_scene(lines)
-  if NON_COMBAT_SCENES[scene] ~= nil then
-    return false, NON_COMBAT_SCENES[scene]
-  end
-
-  -- 2. 副本结算或交互确认文字命中判定脱战。
-  local settle_hit = ui.find_text(lines, SETTLE_KEYWORDS, false)
-  if settle_hit ~= nil then
-    return false, "settled:" .. tostring(settle_hit.text)
-  end
-
-  -- 3. 若 features.json 注册了 no_target 模板且当前帧命中，则判定无目标脱战。
-  if frame ~= nil and check_no_target_registered() then
-    local ok, matched = pcall(om.vision.find_template, frame, "no_target")
-    if ok and type(matched) == "table" and #matched > 0 then
-      return false, "no_target"
-    end
-  end
-
-  return true, "in_combat"
+  st.ctx_ref = ctx
+  return ctx
 end
 
 --- 解析单段动作指令序列（支持 E / EH<ms> / R / Q / A[n] / H[ms] / D / J / W<ms>）。
@@ -495,16 +1371,11 @@ local function parse_action_tokens(body)
   return actions, nil
 end
 
---- 解析轻量自定义战斗轴文本。
--- 示例: "1:E,Q,R,A4; 2:E,R,H600; 3:E,A3,Q"
--- 支持指令: E / EH<ms> / R / Q / A[n] / H[ms] / D / J / W<ms>
--- 成功返回 compiled_segments 数组，失败返回 nil, err_msg。
 function M.parse_custom_axis(axis_text)
   if type(axis_text) ~= "string" then
     return nil, "战斗轴文本为空"
   end
 
-  -- 统一中文标点与换行分隔。
   local normalized = axis_text
     :gsub("；", ";")
     :gsub("，", ",")
@@ -520,29 +1391,19 @@ function M.parse_custom_axis(axis_text)
       if slot == nil or slot < 1 or slot > 3 then
         return nil, "无效的槽位段（需为 1/2/3）：" .. seg
       end
-
       local actions, err = parse_action_tokens(body)
       if actions == nil then
         return nil, "槽位 " .. tostring(slot) .. " " .. tostring(err)
       end
-
-      segments[#segments + 1] = {
-        slot = slot,
-        actions = actions,
-      }
+      segments[#segments + 1] = { slot = slot, actions = actions }
     end
   end
-
   if #segments == 0 then
     return nil, "未解析到任何有效战斗轴段落"
   end
-
   return segments, nil
 end
 
---- 解析按角色定制的战斗脚本覆盖表。
--- 每行或分号分隔一条，格式如：encore=R,E,A4,H700 或 散华=E,R,H650,Q。
--- 返回按规范化角色 ID / 名称索引的动作序列映射表。
 function M.parse_char_overrides(text)
   local overrides = {}
   if type(text) ~= "string" or text == "" then
@@ -577,7 +1438,6 @@ function M.parse_char_overrides(text)
       end
     end
   end
-
   return overrides
 end
 
@@ -630,17 +1490,7 @@ local function ocr_signature(lines)
   return table.concat(buf, "|")
 end
 
---- 通用战斗主循环。
--- opts: {
---   max_duration_ms?: integer (默认 120000),
---   team?: { slot1, slot2, slot3 },
---   mode?: "smart" | "custom" (默认 "smart"),
---   custom_axis?: string,
---   auto_lock?: boolean (默认 true),
---   check_interval_ms?: integer (默认 400),
---   idle_frames_limit?: integer (大世界连续无变化帧上限，默认 0 关闭；设正整数启用),
---   stop_when?: fun(frame, lines): boolean,
--- }
+--- 通用战斗主循环（实机自动启用 OK-WW 1:1 状态机 + 头像识别 + 协奏环 + CD OCR + 优先度切人）。
 function M.run_fight(opts)
   opts = type(opts) == "table" and opts or {}
   local cfg = base.read_settings()
@@ -686,6 +1536,11 @@ function M.run_fight(opts)
     end
   end
 
+  local st = M.new_state(cfg, {
+    stateful = opts.stateful,
+    is_open_world = opts.is_open_world,
+    use_liberation = opts.use_liberation,
+  })
   local start_clock = os.clock()
   local deadline = start_clock + (max_duration_ms / 1000)
   local last_check_at = -1
@@ -694,10 +1549,8 @@ function M.run_fight(opts)
   local static_streak = 0
   local no_target_since = nil
   local last_relock_at = start_clock
-  local no_target_grace_sec = (cfg.step_timeout_ms < 5000) and 0.0 or 6.0
+  local no_target_grace_sec = (cfg.step_timeout_ms < 5000) and 0.0 or (tonumber(opts.no_target_grace_sec) or 6.0)
 
-  -- 节流状态检查：检测超时、取消、stop_when、结算画面与脱战状态。
-  -- initial_check=true 时仅检查结算/非战斗弹窗，不因尚未锁敌的 no_target 提前退出。
   local function poll_stop_state(force, initial_check)
     if finished_reason ~= nil then
       return true
@@ -730,7 +1583,6 @@ function M.run_fight(opts)
     local fighting, reason = M.in_combat(frame, lines)
     if not fighting then
       if reason == "no_target" then
-        -- 战斗期间未锁敌时每 2.5 秒自动补按一次中键锁敌，避免开战初期刷怪延迟或换波丢锁导致空挥。
         if auto_lock and not initial_check and (now - last_relock_at) >= 2.5 then
           last_relock_at = now
           om.input.click(0.5, 0.5, { button = "middle" })
@@ -754,7 +1606,6 @@ function M.run_fight(opts)
       no_target_since = nil
     end
 
-    -- 可选的大世界连续多帧无变化脱战保护。
     if idle_frames_limit > 0 then
       local sig = ocr_signature(lines)
       if sig ~= "" and sig == last_sig then
@@ -774,19 +1625,30 @@ function M.run_fight(opts)
 
   local ctx = M.build_context(cfg, function()
     return poll_stop_state(false, false)
-  end)
+  end, st)
 
-  -- 入场先检查一次，若已在结算画面直接结束（入场前不因 no_target 退出，先锁敌再判）。
   if poll_stop_state(true, true) then
-    local elapsed_ms = math.floor((os.clock() - start_clock) * 1000)
     return {
       finished = finished_reason ~= "timeout" and finished_reason ~= "cancelled",
       reason = finished_reason,
-      elapsed_ms = elapsed_ms,
+      elapsed_ms = math.floor((os.clock() - start_clock) * 1000),
     }
   end
 
-  -- 入场锁敌：校验目标窗口并发送鼠标中键锁定敌人。
+  -- 实机自动识别 1/2/3 号位角色头像
+  if st.is_real_mode then
+    local init_frame <close> = om.window.capture()
+    local loaded, any_tpl_hit = M.load_chars(st, init_frame, team)
+    local names = {}
+    for i = 1, #loaded do
+      names[#names + 1] = string.format("%s(%.2f)", loaded[i].name, loaded[i].confidence or 0)
+    end
+    om.task.watch("team_detected", table.concat(names, " / "), "识别队伍")
+    om.task.log("info", (any_tpl_hit and "头像模板识别队伍：" or "回退预设队伍：") .. table.concat(names, ", "))
+  else
+    M.load_chars(st, nil, team)
+  end
+
   if auto_lock then
     om.input.lock_target()
     om.input.click(0.5, 0.5, { button = "middle" })
@@ -796,14 +1658,14 @@ function M.run_fight(opts)
   local switch_keys = { ctx.keys.switch1, ctx.keys.switch2, ctx.keys.switch3 }
   local round = 0
 
-  while not poll_stop_state(true) do
+  while not poll_stop_state(true, false) do
     om.task.check_cancelled()
     round = round + 1
     om.task.watch("combat_round", round, "战斗轮次")
 
     if mode == "custom" and compiled_axis ~= nil then
       for idx = 1, #compiled_axis do
-        if poll_stop_state(true) then
+        if poll_stop_state(true, false) then
           break
         end
         local seg = compiled_axis[idx]
@@ -813,9 +1675,33 @@ function M.run_fight(opts)
           break
         end
       end
+    elseif st.is_real_mode then
+      -- 1:1 OK-WW combat_once：每轮调度当前场上角色执行完整状态机（内部根据协奏/优先级自动切人）
+      local cur_char = st.chars[1]
+      for _, c in ipairs(st.chars) do
+        if c and c.is_current_char then
+          cur_char = c
+          break
+        end
+      end
+      if cur_char == nil then
+        break
+      end
+      local override_actions = char_overrides[normalize_char_key(cur_char.id)]
+        or char_overrides[normalize_char_key(cur_char.name)]
+      om.task.progress(string.format("OK-WW 状态机：%d 号位 %s（第 %d 轮）", cur_char.index, cur_char.name, round))
+      if override_actions ~= nil then
+        if not execute_axis_actions(ctx, override_actions) then
+          break
+        end
+        ctx.switch_next_char(cur_char)
+      else
+        char_logic.perform(cur_char, ctx)
+      end
     else
+      -- 快速模拟测试模式：保持确定性 1→2→3 槽位轮换
       for slot = 1, 3 do
-        if poll_stop_state(true) then
+        if poll_stop_state(true, false) then
           break
         end
         local char_id = team[slot]
@@ -826,25 +1712,21 @@ function M.run_fight(opts)
         om.task.progress(string.format("轮换输出：%d 号位 %s（第 %d 轮）", slot, label, round))
         ctx.press(switch_keys[slot], 240)
         if override_actions ~= nil then
-          om.task.log("debug", string.format("执行角色自定义脚本：%s（%d 步）", label, #override_actions))
           if not execute_axis_actions(ctx, override_actions) then
             break
           end
         elseif not chars.execute_turn(char_id, ctx) then
           break
-        elseif cfg.step_timeout_ms >= 5000 and not ctx.is_con_full() then
-          -- 1:1 参考 OK-WW：本轮打完协奏未满时补打一段快速普攻+技能攒满协奏再切人吃变奏/延奏。
-          if ctx.available("liberation") then
-            ctx.cast_liberation()
-          end
-          if ctx.available("resonance") then
-            ctx.cast_skill()
-          end
-          ctx.click_attack(4, 150)
-          if not ctx.is_con_full() then
-            ctx.hold_attack(600)
-          end
         end
+      end
+    end
+  end
+
+  if st.is_real_mode then
+    for _, c in ipairs(st.chars) do
+      if c and c.is_current_char then
+        char_logic.on_combat_end(c, ctx, st.chars)
+        break
       end
     end
   end
@@ -855,21 +1737,12 @@ function M.run_fight(opts)
   end
 
   if finished_reason == "timeout" then
-    return {
-      finished = false,
-      reason = "timeout",
-      elapsed_ms = elapsed_ms,
-    }
+    return { finished = false, reason = "timeout", elapsed_ms = elapsed_ms }
   end
 
-  return {
-    finished = true,
-    reason = finished_reason or "done",
-    elapsed_ms = elapsed_ms,
-  }
+  return { finished = true, reason = finished_reason or "done", elapsed_ms = elapsed_ms }
 end
 
---- 独立战斗任务入口（用于测试或手动辅助战斗）。
 function M.run_combat_task(step_id, params)
   params = type(params) == "table" and params or {}
   local max_duration_sec = base.clamp_int(params.maxDurationSec, 120, 5, 1800)
@@ -882,14 +1755,13 @@ function M.run_combat_task(step_id, params)
   end
 
   om.task.step_begin(step_id, "准备进入自动战斗")
-
   local ok, result = pcall(function()
     local ready = om.window.ensure_ready()
     om.task.watch("capture_backend", ready.capture_backend, "采集后端")
     om.task.watch("input_backend", ready.input_backend, "输入后端")
     base.require_input_ready(ready)
 
-    local fight_res = M.run_fight({
+    return M.run_fight({
       max_duration_ms = max_duration_sec * 1000,
       team_preset = team_preset,
       team = team,
@@ -898,8 +1770,6 @@ function M.run_combat_task(step_id, params)
       auto_lock = auto_lock,
       idle_frames_limit = params.idleFramesLimit,
     })
-
-    return fight_res
   end)
 
   if not ok then
@@ -916,23 +1786,11 @@ function M.run_combat_task(step_id, params)
   if result.finished then
     local msg = string.format("自动战斗结束（原因：%s，耗时 %.1fs）", tostring(result.reason), elapsed_sec)
     om.task.step_end(step_id, "success", msg)
-    return {
-      success = true,
-      message = msg,
-      reason = result.reason,
-      elapsed_ms = result.elapsed_ms,
-    }
+    return { success = true, message = msg }
   end
-
-  local msg = string.format("自动战斗超时未检测到结束画面（耗时 %.1fs）", elapsed_sec)
+  local msg = string.format("自动战斗超时（原因：%s，耗时 %.1fs）", tostring(result.reason), elapsed_sec)
   om.task.step_end(step_id, "failed", msg)
-  return {
-    success = false,
-    retryable = false,
-    message = msg,
-    reason = result.reason,
-    elapsed_ms = result.elapsed_ms,
-  }
+  return { success = false, retryable = false, message = msg }
 end
 
 return M

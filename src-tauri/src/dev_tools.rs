@@ -525,6 +525,8 @@ pub fn dev_export_feature(
                     template: format!("templates/{name}.png"),
                     r#box: Some(valid_rect),
                     threshold: thr,
+                    ref_width: None,
+                    ref_height: None,
                     description: description.unwrap_or_default(),
                 },
             );

@@ -1167,6 +1167,10 @@ pub struct FeatureSpec {
     pub r#box: Option<NormRect>,
     #[serde(default = "default_feature_threshold")]
     pub threshold: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_height: Option<u32>,
     #[serde(default)]
     pub description: String,
 }
@@ -1232,6 +1236,15 @@ impl FeatureCatalog {
             }
             if let Some(rect) = &spec.r#box {
                 NormRect::new(rect.x, rect.y, rect.w, rect.h)?;
+            }
+            match (spec.ref_width, spec.ref_height) {
+                (Some(rw), Some(rh)) if rw > 0 && rh > 0 => {}
+                (None, None) => {}
+                _ => {
+                    return Err(EngineError::validation(format!(
+                        "特征 '{name}' 的 refWidth 与 refHeight 必须同时设置且大于 0"
+                    )));
+                }
             }
         }
         Ok(())

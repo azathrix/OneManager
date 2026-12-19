@@ -1,4 +1,4 @@
--- 1:1 移植自 OK-WW src/combat/CombatCheck.py（511 行）。
+-- 参考自 OK-WW src/combat/CombatCheck.py（511 行）。
 -- 已修复原版 Bug #2：keep_boss_text_white 中 area / (h * w) 缺少括号导致比例算反。
 
 local Labels = require("labels")

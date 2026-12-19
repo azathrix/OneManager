@@ -386,7 +386,7 @@ function resolve_launch_args(_install_dir, fs)
     local raw_manifest = fs.read_text("launcherDownloadConfig.json")
     local manifest = decode_json(raw_manifest)
     if type(manifest) == "table" and type(manifest.bundles) == "table" then
-      -- 1:1 对齐 OK-WW game_launcher.py:44-51：仅当下载清单中唯一确定一个资源包时才采信。
+      -- 参考 OK-WW game_launcher.py:44-51：仅当下载清单中唯一确定一个资源包时才采信。
       local seen = {}
       local count = 0
       local single = nil

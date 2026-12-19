@@ -10,13 +10,13 @@ local function mono_sec()
   return om.task.monotonic_ms() / 1000.0
 end
 
--- 1:1 对应 OK-WW DailyTask.py 额外任务常量。
+-- 参考 OK-WW DailyTask.py 额外任务常量。
 local CHECK_WEEKLY_GARDEN = "Check Weekly Garden"
 local AUTO_FARM_NIGHTMARE_NEST = "Auto Farm all Nightmare Nest"
 local MERGE_ECHO_IF_DISCARDED_OVER_1000 = "Merge Echo If discarded > 1000"
 local TELEPORT_AND_FARM_4C_ECHO = "Teleport and Farm 4C Echo"
 
--- 1:1 对应 OK-WW EchoBoxMixin.py 常量。
+-- 参考 OK-WW EchoBoxMixin.py 常量。
 local ECHO_BOX_FEATURES = {
   Labels.echo_box_item_1,
   Labels.echo_box_item_2,
@@ -181,7 +181,7 @@ function M.run_auto_login(step_id, _params)
   }
 end
 
---- 1:1 参考 OK-WW DailyTask.leave_realm_after_login：登录后若停留在副本内先安全退回大世界，残留确认弹窗按返回键关闭而非盲点确认。
+--- 参考 OK-WW DailyTask.leave_realm_after_login：登录后若停留在副本内先安全退回大世界，残留确认弹窗按返回键关闭而非盲点确认。
 function M.leave_realm_after_login(cfg, timeout_ms)
   cfg = cfg or base.read_settings()
   local deadline = mono_sec() + ((tonumber(timeout_ms) or 20000) / 1000.0)
@@ -211,7 +211,7 @@ function M.leave_realm_after_login(cfg, timeout_ms)
   return false
 end
 
---- 1:1 移植自 OK-WW EchoBoxMixin.py：严格通过 12 张模板 + 双帧核验 + 数量=1 检查 + 消耗复核开 1 个声骸箱。
+--- 参考自 OK-WW EchoBoxMixin.py：严格通过 12 张模板 + 双帧核验 + 数量=1 检查 + 消耗复核开 1 个声骸箱。
 -- 返回: { status = "used" | "skipped" | "unknown", message = string }
 local function echo_box_text(lang, key)
   local table_lang = ECHO_BOX_GAME_TEXT[lang]
@@ -579,7 +579,7 @@ local function try_open_echo_box_for_daily(cfg)
   return { status = "used", message = "已开启 1 个声骸箱" }
 end
 
---- 1:1 对应 OK-WW DailyTask.battle_pass_open / claim_battle_pass。
+--- 参考 OK-WW DailyTask.battle_pass_open / claim_battle_pass。
 local function battle_pass_open()
   local f <close> = om.window.capture()
   if ui.is_in_team(f) or base.in_world(f) then
@@ -623,7 +623,7 @@ function M.claim_battle_pass(cfg)
   return opened == true
 end
 
---- 1:1 对应 OK-WW DailyTask.run_additional_tasks（按需 lazy require 避免循环依赖）。
+--- 参考 OK-WW DailyTask.run_additional_tasks（按需 lazy require 避免循环依赖）。
 local function run_additional_tasks(step_id, additional_tasks, cfg)
   if type(additional_tasks) ~= "table" or #additional_tasks == 0 then
     return

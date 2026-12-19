@@ -1,4 +1,4 @@
--- 鸣潮插件公共任务底座（1:1 移植自 OK-WW BaseWWTask.py + WWOneTimeTask.py）。
+-- 鸣潮插件公共任务底座（参考自 OK-WW BaseWWTask.py + WWOneTimeTask.py）。
 -- 已修复：
 -- 1. 移除全部 is_fast_mode (step_timeout_ms < 5000) 生产逻辑污染；
 -- 2. 所有单调计时改用 om.task.monotonic_ms()，跨任务会话态改用 om.session；
@@ -86,7 +86,7 @@ function M.require_input_ready(ready)
   end
 end
 
---- 1:1 对齐 WWOneTimeTask.py：重置状态、开启防抢光标守卫、静置 500ms。
+--- 参考 WWOneTimeTask.py：重置状态、开启防抢光标守卫、静置 500ms。
 function M.onetime_preamble(reset_combat_fn)
   if type(reset_combat_fn) == "function" then
     reset_combat_fn("onetime task start")
@@ -97,7 +97,7 @@ function M.onetime_preamble(reset_combat_fn)
   om.task.sleep(500)
 end
 
---- 1:1 对齐 BaseWWTask.game_lang。
+--- 参考 BaseWWTask.game_lang。
 function M.game_lang()
   local ok, title = pcall(om.window.title)
   title = (ok and type(title) == "string") and title or ""
@@ -166,7 +166,7 @@ function M.in_illusive_realm(frame)
   return (ok1 and #h1 > 0) and M.in_realm(frame) and (ok2 and #h2 > 0)
 end
 
---- 1:1 对齐 BaseWWTask.set_check_monthly_card。
+--- 参考 BaseWWTask.set_check_monthly_card。
 function M.set_check_monthly_card(next_day, cfg)
   cfg = cfg or M.read_settings()
   if not cfg.check_monthly_card then
@@ -199,7 +199,7 @@ function M.should_check_monthly_card()
   return diff > 0 and diff < 120
 end
 
---- 1:1 对齐 BaseWWTask.handle_monthly_card。
+--- 参考 BaseWWTask.handle_monthly_card。
 function M.handle_monthly_card(snap, cfg)
   cfg = cfg or M.read_settings()
   if type(snap) ~= "table" or snap.scene ~= "monthly_card" then
@@ -262,7 +262,7 @@ local function find_login_button(lines)
   return nil
 end
 
---- 1:1 对齐 BaseWWTask.wait_login / handle_login_screen：
+--- 参考 BaseWWTask.wait_login / handle_login_screen：
 -- - cloud_disconnect 仅匹配明确断线文本 + "退出游戏"/"确定"；
 -- - "+86" 手机号登录页不抛出致命错误，而是记录并等待人工处理；
 -- - 登录按钮先静置 4.0s 并二次确认仍在场，避免打断自动登录；
@@ -380,7 +380,7 @@ function M.handle_login_screen(snap, cfg, state)
       return true
     end
 
-    -- 1:1 对齐 OK-WW wait_login:859-868：switch_account + CONNECT_TEXT 双重确认
+    -- 参考 OK-WW wait_login:859-868：switch_account + CONNECT_TEXT 双重确认
     local f <close> = om.window.capture()
     local ok_sw, sw_hits = pcall(om.vision.find_template, f, Labels.switch_account, {
       v_variance = 0.1,
@@ -419,7 +419,7 @@ local function matches_allowed_scenes(snap, allow_scenes)
   return M.in_team_and_world(snap)
 end
 
---- 1:1 对齐 BaseWWTask.click_dialog_right_button（无盲点坐标兜底）。
+--- 参考 BaseWWTask.click_dialog_right_button（无盲点坐标兜底）。
 function M.click_dialog_right_button(frame)
   local owns = frame == nil
   local f = owns and om.window.capture() or frame
@@ -433,7 +433,7 @@ function M.click_dialog_right_button(frame)
   return hit
 end
 
---- 1:1 对齐 BaseWWTask.click_dialog_left_button（无盲点坐标兜底）。
+--- 参考 BaseWWTask.click_dialog_left_button（无盲点坐标兜底）。
 function M.click_dialog_left_button(frame)
   local owns = frame == nil
   local f = owns and om.window.capture() or frame
@@ -778,7 +778,7 @@ function M.open_f2_book(target_tab, cfg)
   return snap
 end
 
---- 1:1 对齐 BaseWWTask.open_boss_book（修正 canxiang y=0.83 与 mengyan 两步点击）。
+--- 参考 BaseWWTask.open_boss_book（修正 canxiang y=0.83 与 mengyan 两步点击）。
 function M.open_boss_book(name, after_sleep_ms)
   local x = 0.24
   local y = nil
@@ -808,7 +808,7 @@ function M.open_boss_book(name, after_sleep_ms)
   end
 end
 
---- 1:1 对齐 BaseWWTask._find_book_scroll_top。
+--- 参考 BaseWWTask._find_book_scroll_top。
 local function find_book_scroll_top(frame)
   local roi = { x = 0.969, y = 0.191, w = 0.009, h = 0.080 }
   local min_w = math.max(1, math.floor(frame.width * (5 / 2560) + 0.5))
@@ -903,7 +903,7 @@ local function first_scroll_target(serial_number, scroll_y, item_h)
   return nil
 end
 
---- 1:1 对齐 BaseWWTask.click_on_book_target（精确滚条计算 + 交叉分类标题高度 + 首滚标题匹配）。
+--- 参考 BaseWWTask.click_on_book_target（精确滚条计算 + 交叉分类标题高度 + 首滚标题匹配）。
 function M.click_on_book_target(serial_number, total_number, structure)
   om.task.sleep(500)
   if serial_number < 1 or serial_number > total_number then
@@ -974,7 +974,7 @@ function M.click_on_book_target(serial_number, total_number, structure)
   return hit.name == TEAM_SCREEN_FEATURES[1] or hit.name == TEAM_SCREEN_FEATURES[2]
 end
 
---- 1:1 对齐 BaseWWTask.click_traval_button（含自定义锚点不再提醒与跳过对话确认）。
+--- 参考 BaseWWTask.click_traval_button（含自定义锚点不再提醒与跳过对话确认）。
 function M.click_travel_button()
   local names = { Labels.fast_travel_custom, Labels.gray_teleport, Labels.remove_custom }
   local f0 <close> = om.window.capture()
@@ -1053,7 +1053,7 @@ function M.click_team_challenge()
   end, { timeout_ms = 3000, interval_ms = 200, stable_frames = 1 })
 end
 
---- 1:1 对齐 BaseWWTask.get_stamina。
+--- 参考 BaseWWTask.get_stamina。
 function M.get_stamina(frame)
   local owns = frame == nil
   local f = owns and om.window.capture() or frame
@@ -1087,7 +1087,7 @@ function M.get_stamina(frame)
   return current, back_up, current + back_up
 end
 
---- 1:1 对齐 BaseWWTask.use_stamina（含 gem_add_stamina 备用波片流）。
+--- 参考 BaseWWTask.use_stamina（含 gem_add_stamina 备用波片流）。
 function M.use_stamina(once, must_use)
   once = once or 60
   must_use = must_use or 0
@@ -1142,7 +1142,7 @@ function M.use_stamina(once, must_use)
   return can_continue, used
 end
 
---- 1:1 对齐 BaseWWTask.handle_claim_button / has_claim / has_claim_stamina。
+--- 参考 BaseWWTask.handle_claim_button / has_claim / has_claim_stamina。
 function M.has_claim(frame)
   local in_team = ui.is_in_team(frame)
   if in_team then return false end
@@ -1173,7 +1173,7 @@ function M.handle_claim_button()
   return false
 end
 
---- 1:1 对齐 BaseWWTask.walk_to_box / do_walk_to_box。
+--- 参考 BaseWWTask.walk_to_box / do_walk_to_box。
 -- 修复 OK-WW Bug #1：按住右键进入奔跑态后，退出时正确抬起 mouse_up("right")（而非 Dodge Key）。
 function M.do_walk_to_box(find_fn, opts)
   opts = opts or {}
@@ -1433,7 +1433,7 @@ function M.run_until(cond_fn, direction, time_out, raise_if_not_found, running, 
   return result
 end
 
---- 1:1 对齐 BaseWWTask.find_echos（通过独立依赖 echo-model 加载 echo.onnx）。
+--- 参考 BaseWWTask.find_echos（通过独立依赖 echo-model 加载 echo.onnx）。
 function M.find_echos(frame, threshold)
   local ok, dets = pcall(om.vision.yolo_detect, frame, "echo-model", {
     threshold = threshold or 0.3,
@@ -1578,7 +1578,7 @@ function M.yolo_find_echo(opts)
   return false, max_echo_count > 1
 end
 
---- 1:1 对齐 BaseWWTask.rotate_arrow_and_find / get_mini_map_turn_angle。
+--- 参考 BaseWWTask.rotate_arrow_and_find / get_mini_map_turn_angle。
 function M.get_angle_between(my_angle, target_angle)
   local to_turn = target_angle - my_angle
   if to_turn > 180 then to_turn = to_turn - 360

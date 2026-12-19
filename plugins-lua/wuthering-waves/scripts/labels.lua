@@ -1,4 +1,4 @@
--- 1:1 移植自 OK-WW src/Labels.py（304 行），供全部脚本统一引用特征/区域名。
+-- 参考自 OK-WW src/Labels.py（304 行），供全部脚本统一引用特征/区域名。
 
 return {
   Augusta = "Augusta",

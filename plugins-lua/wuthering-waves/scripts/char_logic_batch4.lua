@@ -1,4 +1,4 @@
--- 鸣潮角色状态机 batch 4（1:1 参考 .local/ww512/*.py）：
+-- 鸣潮角色状态机 batch 4（参考 .local/ww512/*.py）：
 -- aemeath / sigrika / luuk / hiyuki / lucilla / lucy / lumi / rebecca / qingxiao / jingran
 
 local char_db = require("char_db")
@@ -40,7 +40,7 @@ local function parse_cd_value(text)
   return nil
 end
 
--- 1:1 复用 combat.lua 的 get_cd（无 CD 返回 0，解析失败返回 1）。
+-- 复用 combat.lua 的 get_cd（无 CD 返回 0，解析失败返回 1）。
 local function get_lib_cd(ctx, self)
   if not ctx.is_real_mode then
     return 0
@@ -48,13 +48,13 @@ local function get_lib_cd(ctx, self)
   return ctx.get_cd(self, "liberation")
 end
 
--- 1:1 对齐：统一走 ctx.heavy_attack(self, timeout_sec, { check_fn = cond_fn }) 实时松手。
+-- 参考 ：统一走 ctx.heavy_attack(self, timeout_sec, { check_fn = cond_fn }) 实时松手。
 local function hold_basic_while(ctx, self, timeout_sec, cond_fn)
   ctx.heavy_attack(self, timeout_sec, { check_fn = cond_fn })
   return not cond_fn()
 end
 
--- 1:1 对齐 BaseChar.heavy_click_forte(self.is_mouse_forte_full)。
+-- 参考 BaseChar.heavy_click_forte(self.is_mouse_forte_full)。
 local function hold_mouse_forte(ctx, self)
   return ctx.heavy_click_forte(self, function()
     return ctx.is_mouse_forte_full(self)
@@ -320,7 +320,7 @@ local function luuk_detect_elbow_strike(self, ctx, detect_ready)
   return detect_ready and not ctx.available("echo", self, true)
 end
 
--- 1:1 对齐 Luhesi.py:84-91：在 target_box_long2 中匹配 ['has_target', 'no_target']（阈值 0.6）。
+-- 参考 Luhesi.py:84-91：在 target_box_long2 中匹配 ['has_target', 'no_target']（阈值 0.6）。
 local function luuk_check_res(ctx)
   if not ctx.is_in_team() then
     return false
@@ -1015,7 +1015,7 @@ local function qingxiao_handle_heavy(self, ctx)
     return nil
   end
   local start_t = ctx.now()
-  -- 1:1 对齐 Qingxiao.py:75-92：鼠标/键盘统一单次长按并在图标熄灭满 0.25s 时实时松手。
+  -- 参考 Qingxiao.py:75-92：鼠标/键盘统一单次长按并在图标熄灭满 0.25s 时实时松手。
   local dark_since = nil
   local exited_confirm = false
   ctx.heavy_attack(self, QINGXIAO_HEAVY_TIMEOUT, {

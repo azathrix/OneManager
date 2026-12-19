@@ -1,4 +1,4 @@
--- 鸣潮批量修改声骸主属性（1:1 移植自 OK-WW ChangeEchoTask.py，修复 Bug #5 未初始化失败计数）。
+-- 鸣潮批量修改声骸主属性（参考自 OK-WW ChangeEchoTask.py，修复 Bug #5 未初始化失败计数）。
 
 local base = require("base")
 local ui = require("ui")

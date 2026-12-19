@@ -1,4 +1,4 @@
--- 鸣潮角色状态机 batch3（1:1 参考 .local/ww512/*.py）：
+-- 鸣潮角色状态机 batch3（参考 .local/ww512/*.py）：
 -- phrolova / augusta / iuno / galbrena / qiuyuan / chisa / denia / buling / lynae / mornye
 -- 所有按键/鼠标按住操作均走 ctx 安全封装（heavy_attack / heavy_click_forte / hold_resonance / hold_liberation / continues_right_click）。
 
@@ -46,7 +46,7 @@ local function read_char_config_flag(self, ctx, key)
   return type(cfg) == "table" and cfg[key] == true
 end
 
---- 通用带自定义谓词的重击释放回路（1:1 对齐 BaseChar.heavy_click_forte(check_fun)）。
+--- 通用带自定义谓词的重击释放回路（参考 BaseChar.heavy_click_forte(check_fun)）。
 local function heavy_click_forte_with(self, ctx, check_fn, max_sec)
   return ctx.heavy_click_forte(self, check_fn, max_sec or 2.0)
 end
@@ -89,7 +89,7 @@ local function shorekeeper_auto_dodge(ctx, condition_fn)
   return clicked
 end
 
---- 1:1 对齐 Galbrena.py:39-46：仅检查 box_target_enemy_long 中的 ['has_target', 'no_target']（阈值 0.6）。
+--- 参考 Galbrena.py:39-46：仅检查 box_target_enemy_long 中的 ['has_target', 'no_target']（阈值 0.6）。
 local function check_target_res_in_long_box(ctx)
   if not ctx.is_in_team() then
     return false
@@ -97,7 +97,7 @@ local function check_target_res_in_long_box(ctx)
   return ctx.find_one({ "has_target", "no_target" }, { box = "box_target_enemy_long", threshold = 0.6 }) ~= nil
 end
 
---- 1:1 对齐 Linnai.py:96-110：按 target_box_long2 -> box_target_enemy_long -> target_box_short 顺序检测。
+--- 参考 Linnai.py:96-110：按 target_box_long2 -> box_target_enemy_long -> target_box_short 顺序检测。
 local function lynae_check_res(ctx)
   if not ctx.is_in_team() then
     return false
@@ -522,7 +522,7 @@ M.iuno = {
 M.galbrena = {
   do_perform = function(self, ctx)
     if self.has_intro then
-      -- 1:1 对齐 Galbrena.py:11-17：单次连续 1.44s 按住蓄力，满 1.0s 后若 need_fast_perform 则实时松手切人
+      -- 参考 Galbrena.py:11-17：单次连续 1.44s 按住蓄力，满 1.0s 后若 need_fast_perform 则实时松手切人
       local h_start = ctx.now()
       local aborted = false
       ctx.heavy_attack(self, 1.44, {
@@ -796,7 +796,7 @@ local function buling_normal_attack_cycle(self, ctx, duration_sec)
   end
 end
 
---- 1:1 对齐 Douling.py:73-88：channelMinTophat 9×9（已在 features.json 配置）多匹配卦象并按 x 去重排序。
+--- 参考 Douling.py:73-88：channelMinTophat 9×9（已在 features.json 配置）多匹配卦象并按 x 去重排序。
 local function buling_gua(ctx)
   local found = {}
   local specs = {
@@ -1038,7 +1038,7 @@ local function lynae_charge_heavy(self, ctx)
     post_action = function() ctx.click() end,
   })
 
-  -- 1:1 对齐 Linnai.py:33-39：单次持续按住最多 5.0s 直至 mouse_forte 耗尽
+  -- 参考 Linnai.py:33-39：单次持续按住最多 5.0s 直至 mouse_forte 耗尽
   ctx.heavy_attack(self, 5.0, {
     check_fn = function()
       return ctx.is_mouse_forte_full(self)

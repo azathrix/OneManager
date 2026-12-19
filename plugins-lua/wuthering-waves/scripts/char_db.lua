@@ -1,4 +1,4 @@
--- 鸣潮全角色元数据与战斗颜色常量（1:1 参考 OK-WW CharFactory.py / BaseCombatTask.py / BaseChar.py）。
+-- 鸣潮全角色元数据与战斗颜色常量（参考 OK-WW CharFactory.py / BaseCombatTask.py / BaseChar.py）。
 
 local M = {}
 
@@ -34,7 +34,7 @@ M.DEFAULT_BUFF_TIME = {
 M.MAX_SUPPORT_CHAIN_WITHOUT_INTRO = 1
 M.HEALER_FULL_CON_SWITCH_LOCKOUT = 16.0
 
--- 协奏能量环 6 种属性 RGB 区间（用于自动识别 ring_index，1:1 对应 OK-WW con_colors）。
+-- 协奏能量环 6 种属性 RGB 区间（用于自动识别 ring_index，参考 OK-WW con_colors）。
 M.CON_COLORS = {
   { r = { 205, 235 }, g = { 190, 222 }, b = { 90, 130 } },  -- 1: SPECTRO (衍射/金黄)
   { r = { 150, 190 }, g = { 95, 140 },  b = { 210, 249 } }, -- 2: ELECTRIC (导电/紫)
@@ -47,7 +47,7 @@ M.CON_COLORS = {
 -- 对应 OpenCV HSV 色相（0..179），由 CON_COLORS 区间中点计算得出。
 M.CON_HUES = { 26, 134, 6, 102, 77, 161 }
 
--- 协奏圆环角度覆盖率参数（1:1 对应 OK-WW BaseCombatTask.py 常量）。
+-- 协奏圆环角度覆盖率参数（参考 OK-WW BaseCombatTask.py 常量）。
 M.CON_RING_OPTS = {
   inner_ratio = 0.35119,
   outer_ratio = 0.42261,
@@ -69,7 +69,7 @@ M.CD_DIM_MASK = { r = { 115, 195 }, g = { 115, 195 }, b = { 115, 195 } }
 local E = M.ELEMENTS
 local T = M.CHAR_TYPE
 
--- 完整 58 角色元数据表（覆盖 68 张头像模板，1:1 对应 OK-WW CharFactory.py）。
+-- 完整 58 角色元数据表（覆盖 68 张头像模板，参考 OK-WW CharFactory.py）。
 local ENTRIES = {
   { id = "aalto", name = "秋水", char_type = T.SUB_DPS, ring_index = E.WIND, templates = { "char_aalto" } },
   { id = "yangyang", name = "秧秧", char_type = T.SUB_DPS, ring_index = E.WIND, templates = { "char_yangyang" } },

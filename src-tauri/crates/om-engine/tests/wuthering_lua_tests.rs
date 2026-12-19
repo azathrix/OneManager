@@ -340,7 +340,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.28");
+    assert_eq!(pkg.manifest.version, "0.4.29");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 18);
@@ -3809,7 +3809,7 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     let manifest_json: Value =
         serde_json::from_str(&fs::read_to_string(pack_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest_json["version"], "0.4.28");
+    assert_eq!(manifest_json["version"], "0.4.29");
     let fields = manifest_json["settingsSchema"]["fields"]
         .as_array()
         .expect("settingsSchema.fields 应为数组");
@@ -4522,4 +4522,60 @@ fn wuthering_batch5_regressions() {
         .unwrap();
     assert!(!hits.is_empty() && best > 0.95, "match_crop_in 应高精度命中，best={best}");
     assert!((hits[0].rect.x - 70.0 / 160.0).abs() < 0.02, "命中横坐标误差过大：{}", hits[0].rect.x);
+}
+
+#[test]
+fn wuthering_combat_pin_frame_prevents_use_after_close() {
+    let pack_dir = wuthering_pack_dir();
+    let script = r#"
+      local combat = require("combat")
+      local t = 100.0
+      local st = combat.new_state({}, {
+        stateful = true,
+        now_fn = function() return t end,
+      })
+
+      -- 模拟 poll_stop_state 借用缓存帧期间，skip_combat_check/handle_no_target_state 触发刷新或 invalidate_frame
+      local f1, f2
+      do
+        local frame, guard <close> = combat.pin_frame(st, 0.025)
+        f1 = frame
+        assert(not f1:is_closed(), "pin_frame 返回的帧必须可用")
+        -- 推进时间超过 45ms，再调用 get_frame 模拟 skip_combat_check 内部刷新
+        t = 100.1
+        f2 = combat.get_frame(st)
+        assert(f2 ~= f1, "超过缓存期限后应捕获新帧")
+        assert(not f1:is_closed(), "被 pin 的旧帧在退出作用域前不能被 invalidate_frame 关闭")
+        local _ = f1.width + f1.height
+        -- 再显式调用 invalidate_frame 也不应关闭 f1
+        combat.invalidate_frame(st)
+        assert(not f1:is_closed(), "显式 invalidate_frame 期间 f1 仍被借用，不能提前关闭")
+        assert(f2:is_closed(), "未被借用的 f2 应立即关闭")
+      end
+      assert(f1:is_closed(), "退出 <close> 借用作用域后，已淘汰的 f1 应立即释放")
+
+      -- 未淘汰的缓存帧在退出 pin 后仍保留供同拍复用，直到 invalidate_frame 才关闭
+      local f3
+      do
+        local frame, guard <close> = combat.pin_frame(st, 0.025)
+        f3 = frame
+      end
+      assert(not f3:is_closed(), "仍为当前缓存帧的 f3 退出 pin 后不应被误关")
+      combat.invalidate_frame(st)
+      assert(f3:is_closed(), "无借用时 invalidate_frame 应立即关闭 f3")
+      return { success = true, message = "ok" }
+    "#;
+    let mut req = make_request(
+        "lua-flow-v2",
+        json!({}),
+        fast_settings(),
+        Arc::new(VirtualInput::new()),
+        Arc::new(StaticOcr { lines: vec![] }),
+        Arc::new(RecordingSink::default()),
+        false,
+    );
+    req.assets_dir = Some(pack_dir.join("assets"));
+    req.scripts_dir = Some(pack_dir.join("scripts"));
+    let res = om_engine::lua::run_inline_script(script, req).unwrap();
+    assert!(res.success, "pin_frame 回归测试失败：{}", res.message);
 }

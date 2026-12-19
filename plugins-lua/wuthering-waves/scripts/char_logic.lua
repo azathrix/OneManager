@@ -1,4 +1,4 @@
--- 鸣潮全 58 名角色 1:1 OK-WW 状态机统一调度入口。
+-- 鸣潮全 58 名角色 参考 OK-WW 状态机统一调度入口。
 -- 模块拆分：
 --   char_logic_core1  : hsin / suoming / lily / camellya / carlotta / changli / zhezhi / jinhsi (8)
 --   char_logic_core2  : verina / shorekeeper / encore / cantarella / sanhua / yinlin / baizhi / mortefi (8)

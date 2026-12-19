@@ -1,4 +1,4 @@
--- 鸣潮批量强化声骸（1:1 移植自 OK-WW EnhanceEchoTask.py，修复 Bug #6 多词条组失败原因归因）。
+-- 鸣潮批量强化声骸（参考自 OK-WW EnhanceEchoTask.py，修复 Bug #6 多词条组失败原因归因）。
 
 local base = require("base")
 local Labels = require("labels")

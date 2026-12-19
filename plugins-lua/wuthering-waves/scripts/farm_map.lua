@@ -1,4 +1,4 @@
--- 鸣潮大地图星标路线锄地（1:1 移植自 OK-WW FarmMapTask.py / BigMap）。
+-- 鸣潮大地图星标路线锄地（参考自 OK-WW FarmMapTask.py / BigMap）。
 
 local base = require("base")
 local Labels = require("labels")
@@ -43,7 +43,7 @@ local function scale_box(b, factor)
   }
 end
 
---- 1:1 对应 OK-WW sort_stars 最近邻启发式排序（公开供离线测试验证）。
+--- 参考 OK-WW sort_stars 最近邻启发式排序（公开供离线测试验证）。
 function M.sort_stars(points, start_point, max_distance)
   local unvisited = {}
   for _, p in ipairs(points or {}) do

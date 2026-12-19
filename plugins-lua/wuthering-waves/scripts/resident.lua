@@ -79,7 +79,7 @@ local function clamped_box(x, y, w, h)
   return { x = nx, y = ny, w = nw, h = nh }
 end
 
---- 1:1 移植自 OK-WW AutoPickTask.py：连按 3 次 F（间隔 200ms），每次前检查取消。
+--- 参考自 OK-WW AutoPickTask.py：连按 3 次 F（间隔 200ms），每次前检查取消。
 local function send_pick_fs(interact_key)
   for i = 1, 3 do
     if om.task.is_cancelled() then return end
@@ -92,7 +92,7 @@ local function send_pick_fs(interact_key)
   end
 end
 
---- 1:1 移植自 OK-WW AutoPickTask.py：
+--- 参考自 OK-WW AutoPickTask.py：
 -- 1. 检测 pick_up_f_hcenter_vcenter（threshold=0.8），白度 f_white_color >= 0.5（最多等待 1s）；
 -- 2. 若左侧图标命中 pick_up_xinyao_icon（threshold=0.8），跳过；
 -- 3. 若出现 dialog_3_dots（threshold=0.6），仅白名单（默认 吸收/Absorb）按 F；
@@ -155,7 +155,7 @@ local function try_auto_pick(whitelist, blacklist, interact_key)
   return false, nil
 end
 
---- 1:1 移植自 OK-WW SkipDialogTask.skip_message。
+--- 参考自 OK-WW SkipDialogTask.skip_message。
 local function try_skip_message(frame)
   local ok_m, m_hits = pcall(om.vision.find_template, frame, Labels.message, {
     h_variance = 0.15,
@@ -327,7 +327,7 @@ function M.run_resident(step_id, params)
         acted = true
       end
 
-      -- 2. 剧情跳过与跳过确认弹窗（1:1 参考 SkipDialogTask.py：大世界队伍态或阵亡弹窗下绝不误触）
+      -- 2. 剧情跳过与跳过确认弹窗（参考 SkipDialogTask.py：大世界队伍态或阵亡弹窗下绝不误触）
       if not acted and auto_skip_dialog and not base.in_team_and_world(snap) and snap.scene ~= "revive_dialog"
         and ui.detect_danger_prompt(snap.lines) == nil
       then
@@ -377,7 +377,7 @@ function M.run_resident(step_id, params)
         end
       end
 
-      -- 4. 大世界安全拾取 / 吸收交互（1:1 对齐 OK-WW AutoPickTask.py：纯模板 [F] + 白度>=0.5 + xinyao 过滤 + dialog_3_dots 白/黑名单 + 3×F）
+      -- 4. 大世界安全拾取 / 吸收交互（参考 OK-WW AutoPickTask.py：纯模板 [F] + 白度>=0.5 + xinyao 过滤 + dialog_3_dots 白/黑名单 + 3×F）
       if not acted and auto_pickup and base.in_team_and_world(snap)
         and (last_pickup_at < 0 or (now - last_pickup_at) >= 0.5)
         and ui.detect_danger_prompt(snap.lines) == nil
@@ -392,7 +392,7 @@ function M.run_resident(step_id, params)
         end
       end
 
-      -- 5. 自动战斗紧循环（1:1 对齐 OK-WW AutoCombatTask.py:82-98：一旦进战即持续执行直到脱战，不再每拍退回 350~500ms 外层轮询）
+      -- 5. 自动战斗紧循环（参考 OK-WW AutoCombatTask.py:82-98：一旦进战即持续执行直到脱战，不再每拍退回 350~500ms 外层轮询）
       if not acted and auto_combat and detect_in_combat(combat, snap) then
         om.task.watch("resident_state", "combat", "常驻状态")
         while not om.task.is_cancelled() do

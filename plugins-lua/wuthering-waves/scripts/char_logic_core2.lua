@@ -1,4 +1,4 @@
--- 鸣潮其余 8 名核心角色 1:1 OK-WW Lua 5.4 状态机（参考 .local/ww512/*.py）：
+-- 鸣潮其余 8 名核心角色 参考 OK-WW Lua 5.4 状态机（参考 .local/ww512/*.py）：
 -- verina, shorekeeper, encore, cantarella, sanhua, yinlin, baizhi, mortefi。
 -- 约定：char_logic.lua 会先调用 base_reset(self)，再调用本模块可选的 reset_state(self)。
 
@@ -39,7 +39,7 @@ local function char_matches(char_obj, id_set)
   return false
 end
 
--- 消耗重击型回路：1:1 对应 BaseChar.heavy_click_forte(self.is_mouse_forte_full)
+-- 消耗重击型回路：参考 BaseChar.heavy_click_forte(self.is_mouse_forte_full)
 local function heavy_click_mouse_forte(self, ctx)
   if not ctx.is_mouse_forte_full(self) then
     return false
@@ -380,7 +380,7 @@ M.cantarella = {
       end
     end
 
-    -- 蜃境阶段：1:1 对齐 Cantarella.py:35-57，持续按住左键并按 1s 间隔松手复核（pcall 兜底抬起，配合引擎 HeldSet）
+    -- 蜃境阶段：参考 Cantarella.py:35-57，持续按住左键并按 1s 间隔松手复核（pcall 兜底抬起，配合引擎 HeldSet）
     local forte_delay = ctx.now()
     local count = -0.1
     local res_switched = false
@@ -439,7 +439,7 @@ M.sanhua = {
     local sleep_time = 0.85
     ctx.sleep(20)
     local start_t = ctx.now()
-    -- 1:1 对齐 Sanhua.py:12-28：在 wait_down/大招/E 期间持续预蓄力左键（pcall 兜底抬起）
+    -- 参考 Sanhua.py:12-28：在 wait_down/大招/E 期间持续预蓄力左键（pcall 兜底抬起）
     local ok_s, err_s = pcall(function()
       ctx.mouse_down("left")
       ctx.wait_down(self, false)

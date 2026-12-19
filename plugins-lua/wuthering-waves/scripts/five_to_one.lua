@@ -1,4 +1,4 @@
--- 鸣潮数据坞五合一（1:1 移植自 OK-WW FiveToOneTask.py：17 套装 × 13 主属性）。
+-- 鸣潮数据坞五合一（参考自 OK-WW FiveToOneTask.py：17 套装 × 13 主属性）。
 
 local base = require("base")
 local Labels = require("labels")

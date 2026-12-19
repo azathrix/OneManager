@@ -1,4 +1,4 @@
--- 1:1 移植自 OK-WW src/scene/WWScene.py（帧级懒缓存容器）。
+-- 参考自 OK-WW src/scene/WWScene.py（帧级懒缓存容器）。
 
 local M = {}
 

@@ -1,4 +1,4 @@
--- 鸣潮批次 2 角色状态机（1:1 参考 .local/ww512/*.py）：
+-- 鸣潮批次 2 角色状态机（参考 .local/ww512/*.py）：
 -- jiyan, lingyang, xiangliyao, youhu, roccia, phoebe, brant, zani, ciaccona, cartethyia, lupa
 
 local char_db = require("char_db")
@@ -55,7 +55,7 @@ local function click_jump_with_click(ctx, delay_sec, init_click, early_stop_fn)
   end
 end
 
---- 1:1 对齐 OK-WW calculate_forte_num（使用 ctx.dft_peak_count；修复 Phoebe.py:422 错用循环终值 i 的上游 bug）。
+--- 参考 OK-WW calculate_forte_num（使用 ctx.dft_peak_count；修复 Phoebe.py:422 错用循环终值 i 的上游 bug）。
 local function count_forte_segments(ctx, box, color_range, num, from_right, min_freq, max_freq, min_amp)
   local step = box.w / num
   local f_lo = tonumber(min_freq) or 9
@@ -336,7 +336,7 @@ local function roccia_plunge(self, ctx)
     if not ready then
       ctx.sleep(50)
     else
-      -- 1:1 对齐 Roccia.py:53, 83-92：持续按住 W 叠加左键重击（pcall 兜底松开 W）
+      -- 参考 Roccia.py:53, 83-92：持续按住 W 叠加左键重击（pcall 兜底松开 W）
       local ok_rc, err_rc = pcall(function()
         ctx.key_down("w")
         ctx.heavy_attack(self, airborne and 0.4 or 1.6)
@@ -507,7 +507,7 @@ local function phoebe_absolution_or_confession(self, ctx)
         return (cond() or now < min_until) and (now - hold_start) <= 1.0
       end)
     else
-      -- 1:1 对齐 Phoebe.py:299-311：主 C 赦罪形态持续按住并在满足条件且 >=0.4s 后实时松手
+      -- 参考 Phoebe.py:299-311：主 C 赦罪形态持续按住并在满足条件且 >=0.4s 后实时松手
       local hold_start = ctx.now()
       local min_until = hold_start + 0.4
       ctx.heavy_attack(self, 1.0, {
@@ -890,7 +890,7 @@ local function brant_perform_in_outro(self, ctx)
     if (ctx.now() - start_t) > timeout then
       break
     end
-    -- 1:1 对齐 Brant.py:91-106：有悬浮器且不在空中时先 flick_resonance 再跳 A
+    -- 参考 Brant.py:91-106：有悬浮器且不在空中时先 flick_resonance 再跳 A
     if ctx.has_lavitator() and not ctx.flying(self) then
       if ctx.resonance_available(self) then
         ctx.wait_until(function() return ctx.current_resonance() > 0 end, 0.2, {
@@ -1590,7 +1590,7 @@ end
 
 local CARTETHYIA_TOP_HALF_CROP = { x = 0, y = 0, w = 1, h = 0.5 }
 
--- 1:1 对齐 Cartethyia.py:189-194：sword3 模板只取上半 50% 匹配，未命中直接复位为大卡
+-- 参考 Cartethyia.py:189-194：sword3 模板只取上半 50% 匹配，未命中直接复位为大卡
 local function cartethyia_is_small(self, ctx)
   local hit = ctx.find_one("forte_cartethyia_sword3", {
     threshold = 0.5,

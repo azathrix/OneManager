@@ -218,7 +218,7 @@ function M.read_backup_stamina(lines)
   return nil
 end
 
---- 强敌/培养战后顺手吸收附近掉落声骸（1:1 参考 OK-WW CultivationTask.collect_optional_echo）。
+--- 强敌/培养战后顺手吸收附近掉落声骸（参考 OK-WW CultivationTask.collect_optional_echo）。
 local function collect_optional_echo(cfg)
   local ok_e, err_e = pcall(function()
     local frame <close> = om.window.capture()
@@ -379,7 +379,7 @@ function M.handle_travel_and_enter(cfg, opts)
       }
     end
 
-    -- 2. 检测地图传送按钮（1:1 对齐 OK-WW：优先 fast_travel_custom / gray_teleport 模板，未命中回退 OCR）
+    -- 2. 检测地图传送按钮（参考 OK-WW：优先 fast_travel_custom / gray_teleport 模板，未命中回退 OCR）
     local tf <close> = om.window.capture()
     local tpl_travel = ui.find_travel_btn(tf)
     local travel_btn = tpl_travel or ui.find_text(cur.lines, TRAVEL_KEYWORDS, false)
@@ -444,7 +444,7 @@ local function scroll_material_list(detents)
   pcall(om.input.scroll, 0.45, 0.35, detents)
 end
 
---- 1:1 参考 OK-WW BaseWWTask.click_on_book_target：点击索拉指南右侧滚动条轨道定位，后台/虚拟桌面下不依赖物理光标位置。
+--- 参考 OK-WW BaseWWTask.click_on_book_target：点击索拉指南右侧滚动条轨道定位，后台/虚拟桌面下不依赖物理光标位置。
 local function jump_book_scrollbar(ratio, cfg)
   local r = math.max(0.0, math.min(1.0, tonumber(ratio) or 0.0))
   local y = BOOK_SCROLL_TOP + (BOOK_SCROLL_BOTTOM - BOOK_SCROLL_TOP) * r
@@ -522,7 +522,7 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
         om.input.click(0.915, 0.310)
       end
       wait_short(cfg, 850)
-      -- 1:1 参考 OK-WW：点击一次「直接挑战 / 前往」后直接进入等待编队/传送状态，
+      -- 参考 OK-WW：点击一次「直接挑战 / 前往」后直接进入等待编队/传送状态，
       -- 不再在过场帧上盲目补点首项坐标（曾导致已切到编队界面时误点 3 号位把角色换下场）。
       return M.handle_travel_and_enter(cfg)
     end
@@ -559,7 +559,7 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
 
       click_entry(proceed_btn, row_y)
       wait_short(cfg, 850)
-      -- 1:1 参考 OK-WW：点击一次目标入口后直接进入等待编队/传送状态，不再在过场帧上盲目补点（防误点编队 3 号位）。
+      -- 参考 OK-WW：点击一次目标入口后直接进入等待编队/传送状态，不再在过场帧上盲目补点（防误点编队 3 号位）。
       return M.handle_travel_and_enter(cfg)
     end
 
@@ -632,7 +632,7 @@ local function has_left_start_quest(lines)
   return false
 end
 
---- 检查并触发开战交互（F 键）；1:1 参考 OK-WW walk_until_f：
+--- 检查并触发开战交互（F 键）；参考 OK-WW walk_until_f：
 -- 边按住 W 边轮询 pick_up_f 模板，出现即停步并按 F（80ms），再等待确认挑战已真正开启。
 local function try_trigger_challenge_start(cfg)
   local max_attempts = 5
@@ -699,7 +699,7 @@ local function try_trigger_challenge_start(cfg)
   return false
 end
 
---- 查找战后领奖晶体上方的悬浮宝箱图标（1:1 参考 OK-WW find_treasure_icon）。
+--- 查找战后领奖晶体上方的悬浮宝箱图标（参考 OK-WW find_treasure_icon）。
 local function find_treasure_icon(frame)
   if frame == nil then
     return nil
@@ -715,7 +715,7 @@ local function find_treasure_icon(frame)
   return nil
 end
 
---- 1:1 参考 OK-WW walk_to_box / walk_to_treasure：先中键回正视角，按 Y 轴迟滞朝 treasure_icon 移动直到命中 [F]。
+--- 参考 OK-WW walk_to_box / walk_to_treasure：先中键回正视角，按 Y 轴迟滞朝 treasure_icon 移动直到命中 [F]。
 local function walk_to_treasure(_cfg)
   pcall(om.input.click, 0.5, 0.5, { button = "middle" })
   om.task.sleep(160)
@@ -778,7 +778,7 @@ local function walk_to_treasure(_cfg)
   return ui.find_pick_up_f(final_frame) ~= nil
 end
 
---- 1:1 参考 OK-WW CultivationTask.read_claim_cost：读取领奖弹窗要求的波片消耗。
+--- 参考 OK-WW CultivationTask.read_claim_cost：读取领奖弹窗要求的波片消耗。
 local function read_claim_cost(lines)
   for _, line in ipairs(lines or {}) do
     if type(line) == "table" then
@@ -792,7 +792,7 @@ local function read_claim_cost(lines)
   return nil
 end
 
---- 1:1 参考 OK-WW CultivationTask.read_remaining_stamina：读取结算页「剩余XXX」波片。
+--- 参考 OK-WW CultivationTask.read_remaining_stamina：读取结算页「剩余XXX」波片。
 local function read_remaining_stamina(lines)
   for _, line in ipairs(lines or {}) do
     if type(line) == "table" and (tonumber(line.y) or 0) >= 0.80 then
@@ -806,7 +806,7 @@ local function read_remaining_stamina(lines)
   return nil
 end
 
---- 1:1 参考 OK-WW CultivationTask.result_buttons：检测结算页是否同时存在「退出副本」与「重新挑战」。
+--- 参考 OK-WW CultivationTask.result_buttons：检测结算页是否同时存在「退出副本」与「重新挑战」。
 local function find_result_buttons(lines)
   local exit_btn = ui.find_text(lines, EXIT_DOMAIN_KEYWORDS, false)
   local rech_btn = ui.find_text(lines, RECHALLENGE_KEYWORDS, false)
@@ -1040,7 +1040,7 @@ function M.run_domain_loop(opts, cfg)
       end
     end
 
-    -- 2. 开战前准备（1:1 对齐 OK-WW DomainTask vs TacetTask / CultivationTask）：
+    -- 2. 开战前准备（参考 OK-WW DomainTask vs TacetTask / CultivationTask）：
     -- 仅模拟领域与凝素领域（requireStartInteract ~= false）存在 [F] 开启挑战水晶；
     -- 无音区（TacetTask.py:95-97）、讨伐强敌、战歌重奏、残象聚落进场即直接刷怪，无 [F] 开启交互，直接中键锁敌进入 combat_once(target=True)。
     local actually_in_realm = pre_snap.in_realm == true
@@ -1082,7 +1082,7 @@ function M.run_domain_loop(opts, cfg)
               return true, "domain_settled"
             end
           end
-          -- 1:1 对齐 OK-WW TacetTask.py:125 / DomainTask.py:94：
+          -- 参考 OK-WW TacetTask.py:125 / DomainTask.py:94：
           -- 战斗中禁止用 pick_up_f 或 treasure_icon 提前收战（特效/粒子易误命中导致打一半退出），
           -- 仅在结算界面（domain_settled）或 combat.lua 自身脱战（no_target）后结束战斗，再去 walk_to_treasure。
           if type(lines) ~= "table" then
@@ -1094,7 +1094,7 @@ function M.run_domain_loop(opts, cfg)
     end
 
     local fight_res = combat.run_fight(build_fight_opts())
-    -- 1:1 参考 OK-WW TacetTask.clear_tacet_and_reach_reward：无音区多波次切换时若尚未刷出领奖花且 4s 内重新锁到新波次敌人，同一场地继续战斗。
+    -- 参考 OK-WW TacetTask.clear_tacet_and_reach_reward：无音区多波次切换时若尚未刷出领奖花且 4s 内重新锁到新波次敌人，同一场地继续战斗。
     if not require_start_f
       and type(fight_res) == "table" and fight_res.reason ~= "char_dead"
       and fight_res.reason ~= "treasure_spawned" and fight_res.reason ~= "reward_interact_f" and fight_res.reason ~= "domain_settled"
@@ -1142,7 +1142,7 @@ function M.run_domain_loop(opts, cfg)
         wait_short(cfg, 600)
       end
       base.teleport_to_heal(cfg)
-      -- 1:1 参考 OK-WW DomainTask.farm_domain_with_recovery_loop / TacetTask：复活回血后若配置了重进函数且未超重试上限，自动从 F2 重进继续刷取。
+      -- 参考 OK-WW DomainTask.farm_domain_with_recovery_loop / TacetTask：复活回血后若配置了重进函数且未超重试上限，自动从 F2 重进继续刷取。
       if type(opts.reenter_fn) == "function" and recovery_retries < max_recovery_retries then
         recovery_retries = recovery_retries + 1
         om.task.log("warn", string.format("%s 角色复活回血完成，第 %d/%d 次从索拉指南重新进本续刷", label, recovery_retries, max_recovery_retries))
@@ -1217,7 +1217,7 @@ function M.run_domain_loop(opts, cfg)
     end
 
     if can_continue then
-      -- 1:1 参考 OK-WW DomainTask.rechallenge_domain / TacetTask.rechallenge_tacet：
+      -- 参考 OK-WW DomainTask.rechallenge_domain / TacetTask.rechallenge_tacet：
       -- 等待结算页淡入「重新挑战」按钮，处理「今日不再提醒 + 确认」弹窗，并等待下一轮场地加载落地后再进入下一轮。
       local rech_btn = nil
       local after_claim = ui.capture_and_inspect()
@@ -1591,7 +1591,7 @@ local function classify_cultivation_entry(entry)
   return "other"
 end
 
--- 1:1 参考 OK-WW CultivationTask.parse_echo_rows：只有含「聚落」且非「产出」开头的行才是免费残象聚落（绝不误匹配「共鸣回响·梦魇亚当」等图鉴条目）。
+-- 参考 OK-WW CultivationTask.parse_echo_rows：只有含「聚落」且非「产出」开头的行才是免费残象聚落（绝不误匹配「共鸣回响·梦魇亚当」等图鉴条目）。
 local function is_free_nest_entry(entry)
   local title = ui.compact(entry and entry.title or "")
   if title:find("^产出") ~= nil or title:find("^產出") ~= nil then
@@ -1920,10 +1920,10 @@ function M.run_cultivation(step_id, params)
       om.task.log("info", string.format("点击培养目标入口「%s」(%.3f, %.3f)", item.title, box_center_x(target_btn), box_center_y(target_btn)))
       hover_click_box(target_btn, cfg)
       wait_short(cfg, 900)
-      -- 1:1 参考 OK-WW：点击一次培养目标入口后直接进入等待编队/传送状态，不再在过场帧上盲目补点（防误点编队 3 号位）。
+      -- 参考 OK-WW：点击一次培养目标入口后直接进入等待编队/传送状态，不再在过场帧上盲目补点（防误点编队 3 号位）。
       M.handle_travel_and_enter(cfg)
 
-      -- 1:1 对齐 OK-WW CultivationTask：仅凝素领域（武器突破材料/武器与技能素材，skill，40波片）需要 [F] 开启挑战；
+      -- 参考 OK-WW CultivationTask：仅凝素领域（武器突破材料/武器与技能素材，skill，40波片）需要 [F] 开启挑战；
       -- 讨伐强敌(ascension，60)、战歌重奏/技能升级材料(weekly_boss，60)、无音区(echo_set，60)与残象聚落(0)均进场直接刷怪开打。
       local is_open_world_target = is_nest or (item.kind == "echo_set")
       local needs_start_crystal = (item.kind == "skill")

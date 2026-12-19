@@ -1,4 +1,4 @@
--- 鸣潮只读性能与战斗状态诊断（1:1 移植自 OK-WW DiagnosisTask.py）。
+-- 鸣潮只读性能与战斗状态诊断（参考自 OK-WW DiagnosisTask.py）。
 
 local base = require("base")
 local combat = require("combat")

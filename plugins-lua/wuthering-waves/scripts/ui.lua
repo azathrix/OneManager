@@ -46,7 +46,7 @@ local RESTART_DIALOG_KEYWORDS = {
   "重新进入游戏",
 }
 
--- 1:1 对齐 OK-WW BaseWWTask.py:28-29：禁止使用裸数字 "1020"/"4012" 避免误报。
+-- 参考 OK-WW BaseWWTask.py:28-29：禁止使用裸数字 "1020"/"4012" 避免误报。
 local CLOUD_DISCONNECT_KEYWORDS = {
   "云服务错误",
   "服务器断开",
@@ -784,27 +784,27 @@ local function find_feature_first(frame, names, opts)
   return nil
 end
 
---- 1:1 对应 OK-WW BaseWWTask.in_world 的地球图标判定（threshold=0.55）。
+--- 参考 OK-WW BaseWWTask.in_world 的地球图标判定（threshold=0.55）。
 function M.has_world_earth(frame)
   return find_feature_first(frame, { Labels.world_earth_icon }, { threshold = 0.55, preprocess = pre.CONVERT_BW }) ~= nil
 end
 
---- 1:1 对应 OK-WW BaseWWTask.in_realm 的退出门图标判定（threshold=0.70）。
+--- 参考 OK-WW BaseWWTask.in_realm 的退出门图标判定（threshold=0.70）。
 function M.has_realm_exit(frame)
   return find_feature_first(frame, { Labels.illusive_realm_exit }, { threshold = 0.70, preprocess = pre.CONVERT_BW }) ~= nil
 end
 
---- 1:1 对应 OK-WW BaseWWTask.find_monthly_card（threshold=0.75, h_var=0.05, v_var=0.05）。
+--- 参考 OK-WW BaseWWTask.find_monthly_card（threshold=0.75, h_var=0.05, v_var=0.05）。
 function M.has_monthly_card(frame)
   return find_feature_first(frame, { Labels.monthly_card }, { threshold = 0.75, h_variance = 0.05, v_variance = 0.05 }) ~= nil
 end
 
---- 1:1 对应 OK-WW BaseWWTask.in_team（1~2 个非当前角色角标可见）。
+--- 参考 OK-WW BaseWWTask.in_team（1~2 个非当前角色角标可见）。
 local function is_in_team_count(badge_hits)
   return badge_hits >= 1 and badge_hits <= 2
 end
 
---- 1:1 对应 OK-WW BaseWWTask.in_realm / in_world 互斥判定（纯模板，0 OCR）。
+--- 参考 OK-WW BaseWWTask.in_realm / in_world 互斥判定（纯模板，0 OCR）。
 local function eval_world_realm_mutex(frame, badge_hits)
   local has_earth = M.has_world_earth(frame)
   local has_exit = M.has_realm_exit(frame)
@@ -839,7 +839,7 @@ function M.inspect_state(existing_frame)
   }
 end
 
---- 1:1 对应 OK-WW BaseWWTask.click_confirm / cancel / exit 弹窗模板判定。
+--- 参考 OK-WW BaseWWTask.click_confirm / cancel / exit 弹窗模板判定。
 function M.find_confirm_btn(frame)
   return find_feature_first(frame, { "confirm_btn_hcenter_vcenter", "confirm_btn_highlight_hcenter_vcenter" })
 end
@@ -886,7 +886,7 @@ function M.has_claim_stamina_sign(frame)
   return find_feature_first(frame, { "claim_stamina_sign" }) ~= nil
 end
 
---- 1:1 参考 OK-WW BaseWWTask.f_search_box。
+--- 参考 OK-WW BaseWWTask.f_search_box。
 function M.f_search_box(frame)
   local base = M.feature_box(Labels.pick_up_f_hcenter_vcenter, frame)
   if base == nil then
@@ -899,7 +899,7 @@ function M.f_search_box(frame)
   return { x = x, y = y, w = w, h = h }
 end
 
---- 检测画面右侧是否出现 [F] 交互键模板（1:1 参考 OK-WW pick_up_f_hcenter_vcenter）。
+--- 检测画面右侧是否出现 [F] 交互键模板（参考 OK-WW pick_up_f_hcenter_vcenter）。
 function M.find_pick_up_f(frame)
   if frame == nil then
     return nil
@@ -910,7 +910,7 @@ function M.find_pick_up_f(frame)
   })
 end
 
---- 1:1 参考 OK-WW BaseWWTask.is_pick_f：用 dialog_3_dots 排除对话气泡 F。
+--- 参考 OK-WW BaseWWTask.is_pick_f：用 dialog_3_dots 排除对话气泡 F。
 function M.is_pick_f(frame)
   local f = M.find_pick_up_f(frame)
   if f == nil then
@@ -929,7 +929,7 @@ function M.is_pick_f(frame)
   }) ~= nil
 end
 
---- 1:1 参考 OK-WW BaseWWTask.find_f_with_text：
+--- 参考 OK-WW BaseWWTask.find_f_with_text：
 -- 白度 f_white_color (235-255) >= 0.5（允许在 1s 内轮询刷新帧等待高亮），滚轮方向 +1。
 function M.find_f_with_text(frame, target_keywords, opts)
   if frame == nil then
@@ -1007,7 +1007,7 @@ function M.has_challenge_p(frame)
   return ok and type(matched) == "table" and #matched > 0
 end
 
---- 1:1 参考 OK-WW has_long_action：检测锁敌长动作条内芯模板（命中即说明正在锁敌战斗中）。
+--- 参考 OK-WW has_long_action：检测锁敌长动作条内芯模板（命中即说明正在锁敌战斗中）。
 function M.has_target_enemy_long(frame)
   if frame == nil then
     return false
@@ -1060,7 +1060,7 @@ function M.has_revive_popup(frame)
   return ok and type(matched) == "table" and #matched > 0
 end
 
---- 1:1 参考 OK-WW SkipBaseTask.find_skip：
+--- 参考 OK-WW SkipBaseTask.find_skip：
 -- skip_dialog 使用灰度 + h_variance=0.02 + threshold=0.85；skip_dialog_new 使用 convert_dialog_icon + 0.75。
 function M.find_skip_dialog(frame)
   local hit = find_feature_first(frame, { Labels.skip_dialog }, {
@@ -1077,12 +1077,12 @@ function M.find_skip_dialog(frame)
   })
 end
 
---- 1:1 参考 OK-WW SkipBaseTask.skip_confirm（threshold=0.8）。
+--- 参考 OK-WW SkipBaseTask.skip_confirm（threshold=0.8）。
 function M.find_skip_confirm(frame)
   return find_feature_first(frame, { Labels.skip_quest_confirm, Labels.skip_quest_confirm_new }, { threshold = 0.8 })
 end
 
---- 1:1 参考 OK-WW BaseWWTask.click_skip_dialog_confirm（含 skip_dialog_check 与 0.75 宽屏缩放）。
+--- 参考 OK-WW BaseWWTask.click_skip_dialog_confirm（含 skip_dialog_check 与 0.75 宽屏缩放）。
 function M.click_skip_dialog_confirm(frame)
   local owns = frame == nil
   local f = owns and om.window.capture() or frame
@@ -1175,7 +1175,7 @@ function M.is_in_team(frame)
   return false, nil, 0, present
 end
 
---- 1:1 参考 OK-WW BaseChar.is_forte_full：检测共鸣回路指示条白色占比。
+--- 参考 OK-WW BaseChar.is_forte_full：检测共鸣回路指示条白色占比。
 function M.is_forte_full(frame)
   if frame == nil then
     return false
@@ -1200,7 +1200,7 @@ function M.capture_and_inspect(box_name)
   local in_world, in_realm, has_earth, has_exit = eval_world_realm_mutex(frame, badge_hits)
   local pick_up_f_box = (badge_hits >= 1 or in_realm) and M.find_pick_up_f(frame) or nil
 
-  -- 1:1 参考 OK-WW：纯模板互斥已确认处于大世界或副本内时，不再用全屏 OCR 覆盖 scene，避免任务标题/弹窗词误判。
+  -- 参考 OK-WW：纯模板互斥已确认处于大世界或副本内时，不再用全屏 OCR 覆盖 scene，避免任务标题/弹窗词误判。
   local template_confirmed_world = (box_name == nil) and (in_world or in_realm)
   local lines = {}
   local scene = "unknown"

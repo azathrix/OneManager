@@ -235,7 +235,7 @@ local GARDEN_PRIORITY_FEATURES = {
   garden_not_interested_confirm = true,
 }
 
---- 1:1 对应 OK-WW GardenTask.find_best_garden_feature。
+--- 参考 OK-WW GardenTask.find_best_garden_feature。
 local function find_best_garden_feature(frame)
   if frame == nil then
     return nil
@@ -256,7 +256,7 @@ local function find_best_garden_feature(frame)
       if ok and type(hits) == "table" and #hits > 0 then
         local hit = hits[1]
         if name == "garden_not_interested" then
-          -- find_template 按 score 降序返回；1:1 对齐 GardenTask.py:60 选取最下方（y 最大）项。
+          -- find_template 按 score 降序返回；参考 GardenTask.py:60 选取最下方（y 最大）项。
           for i = 2, #hits do
             if (tonumber(hits[i].y) or 0) > (tonumber(hit.y) or 0) then
               hit = hits[i]
@@ -278,7 +278,7 @@ local function find_best_garden_feature(frame)
   return best_priority or best_any
 end
 
---- 1:1 对应 OK-WW GardenTask._choose_first_blessing。
+--- 参考 OK-WW GardenTask._choose_first_blessing。
 local function choose_first_garden_blessing(cfg)
   om.input.click(965 / 1920, 860 / 1080)
   wait_short(cfg, 1200)
@@ -422,7 +422,7 @@ function M.run_weekly_garden(step_id, params)
       end
     end
 
-    -- 3. 关卡循环：1:1 参考 OK-WW GardenTask.py，模板优先处理所有 garden_* 事件，未命中时再走结算 / OCR 兜底。
+    -- 3. 关卡循环：参考 OK-WW GardenTask.py，模板优先处理所有 garden_* 事件，未命中时再走结算 / OCR 兜底。
     local stages_cleared = 0
     om.task.watch("weekly_garden_stages", 0, "周常乐园关卡数")
 

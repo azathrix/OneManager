@@ -1,4 +1,4 @@
--- 鸣潮通用战斗引擎（1:1 参考 OK-WW BaseCombatTask.py / BaseChar.py）：
+-- 鸣潮通用战斗引擎（参考 OK-WW BaseCombatTask.py / BaseChar.py）：
 -- 含 68 头像自动识别、HSV 协奏圆环角度测量、CD OCR 遮罩读数、冻结时长补偿、
 -- SwitchPriority/Buff/治疗锁定的智能切人、技能与大招演出等待、自定义轴与角色覆盖。
 
@@ -209,7 +209,7 @@ local function resolve_team(opt_team, preset)
   return team
 end
 
---- 读取插件设置中的角色专属开关（1:1 对应 OK-WW config.py char_config_option）。
+--- 读取插件设置中的角色专属开关（参考 OK-WW config.py char_config_option）。
 local function read_char_config()
   local settings = om.task.settings()
   if type(settings) ~= "table" then
@@ -223,7 +223,7 @@ local function read_char_config()
   }
 end
 
---- 创建单角色运行时状态对象（1:1 对齐 OK-WW BaseChar 属性）。
+--- 创建单角色运行时状态对象（参考 OK-WW BaseChar 属性）。
 local function make_char_obj(index, id, meta, confidence)
   local char_cfg = read_char_config()
   local char_type = (meta and meta.char_type) or char_db.CHAR_TYPE.MAIN_DPS
@@ -294,6 +294,7 @@ function M.new_state(cfg, opts)
     throw_on_stop = false,
     cached_frame = nil,
     cached_frame_at = -1,
+    pinned_frames = {},
     combat_start = mono_sec(),
     now_fn = type(opts.now_fn) == "function" and opts.now_fn or mono_sec,
     check_state = combat_check.new_state(scene.new()),
@@ -302,7 +303,15 @@ function M.new_state(cfg, opts)
   }
 end
 
---- 释放单帧缓存，在输入动作或休眠推进画面后调用（1:1 对齐 OK-WW next_frame 帧生命周期）。
+local function close_frame_safe(f)
+  pcall(function()
+    if f ~= nil and f.close ~= nil then
+      f:close()
+    end
+  end)
+end
+
+--- 释放单帧缓存，在输入动作或休眠推进画面后调用（若仍被上层作用域借用则延后至借用结束时关闭）。
 function M.invalidate_frame(state)
   if type(state) ~= "table" or state.cached_frame == nil then
     return
@@ -310,11 +319,9 @@ function M.invalidate_frame(state)
   local old = state.cached_frame
   state.cached_frame = nil
   state.cached_frame_at = -1
-  pcall(function()
-    if old ~= nil and old.close ~= nil then
-      old:close()
-    end
-  end)
+  if state.pinned_frames == nil or not state.pinned_frames[old] then
+    close_frame_safe(old)
+  end
 end
 
 --- 获取当前决策周期缓存帧（默认 45ms 内同一拍多次模板/颜色/协奏查询共享同一帧，避免重复 WGC 抓帧）。
@@ -334,7 +341,34 @@ function M.get_frame(state, max_age_sec)
   return f
 end
 
---- 记录冻结/大招演出时长（1:1 对齐 OK-WW BaseCombatTask.add_freeze_duration）。
+--- 借用缓存帧并在 `<close>` 退出作用域时释放；防止回调/子调用触发 invalidate_frame 导致悬空访问。
+function M.pin_frame(state, max_age_sec)
+  local f = M.get_frame(state, max_age_sec)
+  if type(state) == "table" and f ~= nil then
+    state.pinned_frames = state.pinned_frames or {}
+    state.pinned_frames[f] = (state.pinned_frames[f] or 0) + 1
+  end
+  local guard = setmetatable({}, {
+    __close = function()
+      if type(state) ~= "table" or f == nil then
+        return
+      end
+      local pins = state.pinned_frames
+      local cnt = pins and pins[f] or 0
+      if cnt <= 1 then
+        if pins then pins[f] = nil end
+        if state.cached_frame ~= f then
+          close_frame_safe(f)
+        end
+      else
+        pins[f] = cnt - 1
+      end
+    end,
+  })
+  return f, guard
+end
+
+--- 记录冻结/大招演出时长（参考 OK-WW BaseCombatTask.add_freeze_duration）。
 function M.add_freeze_duration(state, start_t, duration, freeze_time)
   if type(start_t) ~= "number" or start_t <= 0 then
     return
@@ -354,7 +388,7 @@ function M.add_freeze_duration(state, start_t, duration, freeze_time)
   end
 end
 
---- 计算扣除冻结/演出时长后的经过秒数（1:1 对齐 OK-WW time_elapsed_accounting_for_freeze）。
+--- 计算扣除冻结/演出时长后的经过秒数（参考 OK-WW time_elapsed_accounting_for_freeze）。
 function M.time_elapsed_accounting_for_freeze(state, start_t, intro_motion_freeze)
   if type(start_t) ~= "number" or start_t < 0 then
     return 10000
@@ -376,7 +410,7 @@ function M.time_elapsed_accounting_for_freeze(state, start_t, intro_motion_freez
   return state.now_fn() - start_t - to_minus
 end
 
---- 自动识别队伍 1/2/3 号位角色头像（1:1 参考 OK-WW load_chars + CharFactory.get_char_by_pos）。
+--- 自动识别队伍 1/2/3 号位角色头像（参考 OK-WW load_chars + CharFactory.get_char_by_pos）。
 -- 优先使用 features.json 注册的 68 张角色头像模板匹配，未命中槽位回退到 fallback_team 配置。
 function M.load_chars(state, frame, fallback_team)
   local loaded = {}
@@ -464,7 +498,7 @@ function M.load_chars(state, frame, fallback_team)
   return loaded, any_tpl_hit, in_team, current_slot
 end
 
---- 确保当前角色协奏属性环索引已识别（1:1 参考 OK-WW _ensure_ring_index）。
+--- 确保当前角色协奏属性环索引已识别（参考 OK-WW _ensure_ring_index）。
 local function ensure_ring_index(state, frame, char_obj)
   if char_obj.ring_index ~= nil and char_obj.ring_index >= 1 and char_obj.ring_index <= #char_db.CON_HUES then
     return char_obj.ring_index
@@ -488,7 +522,7 @@ local function ensure_ring_index(state, frame, char_obj)
   return best_idx
 end
 
---- 1:1 移植 OK-WW BaseCombatTask.measure_con_arc：通过纯 Rust HSV 圆环角度覆盖率读取协奏进度 [0.0..1.0]。
+--- 参考 OK-WW BaseCombatTask.measure_con_arc：通过纯 Rust HSV 圆环角度覆盖率读取协奏进度 [0.0..1.0]。
 function M.measure_con_arc(state, frame, char_obj)
   if frame == nil or char_obj == nil then
     return 0
@@ -521,7 +555,7 @@ function M.measure_con_arc(state, frame, char_obj)
   return 0
 end
 
--- 1:1 对齐 OK-WW BaseCombatTask.convert_cd：解析失败兜底返回 1（而非 nil/0），防止冷却数字识别失败误判 CD=0。
+-- 参考 OK-WW BaseCombatTask.convert_cd：解析失败兜底返回 1（而非 nil/0），防止冷却数字识别失败误判 CD=0。
 local function parse_cd_value(text)
   if type(text) ~= "string" then
     return 1
@@ -537,7 +571,7 @@ local function parse_cd_value(text)
   return 1
 end
 
---- 超宽屏（21:9/32:9）CD 槽位 X 边界换算（1:1 参考 OK-WW _cd_ocr_relative_x）。
+--- 超宽屏（21:9/32:9）CD 槽位 X 边界换算（参考 OK-WW _cd_ocr_relative_x）。
 local function cd_boundary_x(frame, x16_9)
   if frame == nil then
     return x16_9
@@ -551,7 +585,7 @@ local function cd_boundary_x(frame, x16_9)
   return 1.0 - (1.0 - x16_9) * (ref_w / w)
 end
 
---- 1:1 移植 OK-WW BaseCombatTask.refresh_cd + _cd_ocr_text（白字优先，压暗半透明白回退）。
+--- 参考 OK-WW BaseCombatTask.refresh_cd + _cd_ocr_text（白字优先，压暗半透明白回退）。
 function M.refresh_cd(state, frame, char_index)
   if frame == nil then
     return {}
@@ -710,7 +744,7 @@ local function oldest_switch_target(candidates)
   return best
 end
 
---- 1:1 移植 OK-WW BaseCombatTask._choose_switch_target。
+--- 参考 OK-WW BaseCombatTask._choose_switch_target。
 function M.choose_switch_target(state, ctx, current_char, has_intro, target_low_con)
   local candidates = {}
   for _, c in ipairs(state.chars) do
@@ -892,7 +926,7 @@ local function has_top_combat_timer(lines)
   return false
 end
 
---- 检测当前帧是否处于交战中（1:1 对齐 OK-WW：优先非战斗场景/结算 -> 锁敌红标 -> 挑战进行中 -> 顶部倒计时 -> no_target）。
+--- 检测当前帧是否处于交战中（参考 OK-WW：优先非战斗场景/结算 -> 锁敌红标 -> 挑战进行中 -> 顶部倒计时 -> no_target）。
 function M.in_combat(frame, lines)
   if lines == nil and frame ~= nil then
     lines = ui.ocr_lines(frame)
@@ -1440,7 +1474,7 @@ function M.build_context(cfg, stop_fn, state)
     if not clicked then
       return false
     end
-    -- 1:1 对齐 OK-WW BaseChar.click_liberation：未进入演出时继续重发 R 直到 timeout，绝不谎报 true。
+    -- 参考 OK-WW BaseChar.click_liberation：未进入演出时继续重发 R 直到 timeout，绝不谎报 true。
     local retry_deadline = 0.8
     while (st.now_fn() - wait_start) < 6.5 do
       if is_done() then
@@ -2153,7 +2187,7 @@ function M.build_context(cfg, stop_fn, state)
     end,
     sleep = sleep,
     is_done = is_done,
-    -- 1:1 OK-WW BaseChar 原语
+    -- 参考 OK-WW BaseChar 原语
     box_highlighted = box_highlighted,
     color_percent = color_percent,
     ring_coverage = ring_coverage,
@@ -2539,7 +2573,7 @@ local function ocr_signature(lines)
   return table.concat(buf, "|")
 end
 
---- 通用战斗主循环（实机自动启用 OK-WW 1:1 状态机 + 头像识别 + 协奏环 + CD OCR + 优先度切人）。
+--- 通用战斗主循环（实机自动启用 OK-WW 状态机 + 头像识别 + 协奏环 + CD OCR + 优先度切人）。
 function M.run_fight(opts)
   opts = type(opts) == "table" and opts or {}
   local cfg = base.read_settings()
@@ -2646,9 +2680,9 @@ function M.run_fight(opts)
     end
     last_check_at = now
 
-    -- 实机零全屏 OCR 极速通道（1:1 参考 OK-WW：右侧队标在场时只走纯模板判定，不跑 ~250ms 全屏 OCR 阻塞连招）。
+    -- 实机零全屏 OCR 极速通道（右侧队标在场时只走纯模板判定，不跑全屏 OCR 阻塞连招）。
     if st.is_real_mode and idle_frames_limit == 0 then
-      local frame = M.get_frame(st, 0.025)
+      local frame, _frame_guard <close> = M.pin_frame(st, 0.025)
       if stop_when ~= nil then
         local hit, custom_reason = stop_when(frame, empty_lines)
         if hit then
@@ -2821,7 +2855,7 @@ function M.run_fight(opts)
         end
       end
     elseif st.is_real_mode then
-      -- 1:1 OK-WW combat_once：每轮调度当前场上角色执行完整状态机（内部根据协奏/优先级自动切人）
+      -- 参考 OK-WW combat_once：每轮调度当前场上角色执行完整状态机（内部根据协奏/优先级自动切人）
       local cur_char = st.chars[1]
       for _, c in ipairs(st.chars) do
         if c and c.is_current_char then
@@ -2834,7 +2868,7 @@ function M.run_fight(opts)
       end
       local override_actions = char_overrides[normalize_char_key(cur_char.id)]
         or char_overrides[normalize_char_key(cur_char.name)]
-      om.task.progress(string.format("OK-WW 状态机：%d 号位 %s（第 %d 轮）", cur_char.index, cur_char.name, round))
+      om.task.progress(string.format("角色状态机：%d 号位 %s（第 %d 轮）", cur_char.index, cur_char.name, round))
       if override_actions ~= nil then
         if not execute_axis_actions(ctx, override_actions) then
           break
@@ -2909,7 +2943,7 @@ function M.run_fight(opts)
   return { finished = true, reason = finished_reason or "done", elapsed_ms = elapsed_ms }
 end
 
---- 切至队内可用的治疗位（1:1 参考 OK-WW BaseCombatTask.switch_healer）。
+--- 切至队内可用的治疗位（参考 OK-WW BaseCombatTask.switch_healer）。
 function M.switch_healer(state, ctx)
   if type(state) ~= "table" or type(state.chars) ~= "table" or #state.chars < 2 then
     return false

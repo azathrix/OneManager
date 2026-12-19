@@ -1,4 +1,4 @@
--- 鸣潮核心角色 1:1 OK-WW Lua 5.4 状态机（首批 8 名：hsin, suoming, lily, camellya, carlotta, changli, zhezhi, jinhsi）。
+-- 鸣潮核心角色 参考 OK-WW Lua 5.4 状态机（首批 8 名：hsin, suoming, lily, camellya, carlotta, changli, zhezhi, jinhsi）。
 -- 逐函数、逐分支忠实移植自 .local/ww512/{Hsin,Suoming,Lily,Camellya,Carlotta,Changli,Zhezhi,Jinhsi}.py。
 -- 约定：char_logic.lua 会先调用 base_reset(self)，再调用本模块可选的 reset_state(self)。
 
@@ -18,7 +18,7 @@ local function make_box(ref_w, ref_h, x1, y1, x2, y2)
   }
 end
 
---- 1:1 对齐 OK-WW calculate_forte_num（使用 om.vision.color_projection + DFT 频谱峰值/振幅判据）。
+--- 参考 OK-WW calculate_forte_num（使用 om.vision.color_projection + DFT 频谱峰值/振幅判据）。
 local function measure_segmented_forte(ctx, color_range, box, num, min_freq, max_freq, min_amp)
   if not ctx.is_real_mode then
     return 0
@@ -56,7 +56,7 @@ local function heavy_click_mouse_forte(self, ctx)
 end
 
 -- ==================== 1. 心 Hsin.py (252 行) ====================
--- 1:1 严格对齐 Hsin.py：模板 hsin_lib1 / hsin_lib2 / hsin_h1 / hsin_h2 已全部收录，移除多余回退与盲按。
+-- 参考 Hsin.py：模板 hsin_lib1 / hsin_lib2 / hsin_h1 / hsin_h2 已全部收录，移除多余回退与盲按。
 
 local function hsin_enhanced_e_ready(self, ctx)
   return ctx.is_e_forte_full(self) == true
@@ -123,7 +123,7 @@ local function hsin_heavy_wait_highlight_down(self, ctx, time_out, protect_anima
   if ctx.is_real_mode then
     local gone_since = nil
     local cleared = false
-    -- 1:1 对齐 Hsin.py:211-225：先 mouse_down 再置位 h2_guard_until，检测到消失满 0.25s 立刻松手
+    -- 参考 Hsin.py:211-225：先 mouse_down 再置位 h2_guard_until，检测到消失满 0.25s 立刻松手
     local ok_h, err_h = pcall(function()
       ctx.mouse_down("left")
       if protect_animation then
@@ -296,7 +296,7 @@ M.hsin = {
 }
 
 -- ==================== 2. 锁明 Suoming.py (71 行) ====================
--- 1:1 对齐 Suoming.py：suoming_forte_e 模板已收录，移除多余回退。
+-- 参考 Suoming.py：suoming_forte_e 模板已收录，移除多余回退。
 
 local SUOMING_FORTE_TIMEOUT = 15.0
 local SUOMING_RESONANCE_HOLD_TIMEOUT = 6.0
@@ -315,7 +315,7 @@ local function suoming_hold_forte_resonance(self, ctx)
   local res_key = (ctx.keys and ctx.keys.skill) or "E"
   local start_t = ctx.now()
   local down = false
-  -- 1:1 对齐 Suoming.py:51-71：持续按住 E（每 2s 松抬重按防丢），回路消失后继续按住 3s 再等待就绪
+  -- 参考 Suoming.py:51-71：持续按住 E（每 2s 松抬重按防丢），回路消失后继续按住 3s 再等待就绪
   local ok_sm, err_sm = pcall(function()
     while not ctx.is_done()
       and ctx.elapsed_freeze(start_t) < SUOMING_RESONANCE_HOLD_TIMEOUT
@@ -382,7 +382,7 @@ M.suoming = {
 }
 
 -- ==================== 3. 莉莉 Lily.py (249 行) ====================
--- 1:1 对齐 Lily.py：lily_heavy / lily_slumberland / lily_liberation 模板已全部收录。
+-- 参考 Lily.py：lily_heavy / lily_slumberland / lily_liberation 模板已全部收录。
 
 local LILY_FORTE_TIMEOUT = 10.0
 local LILY_HEAVY_START_TIMEOUT = 2.0
@@ -507,7 +507,7 @@ local function lily_perform_heavy(self, ctx)
     return detected, gone_since
   end
 
-  -- 1:1 对齐 Lily.py:175-249：全程持续按住左键，吞按时松抬 50ms 重试一次
+  -- 参考 Lily.py:175-249：全程持续按住左键，吞按时松抬 50ms 重试一次
   local ok_l, err_l = pcall(function()
     ctx.mouse_down("left")
     held = true
@@ -633,7 +633,7 @@ M.lily = {
 }
 
 -- ==================== 4. 椿 Camellya.py (360 行) ====================
--- 1:1 对齐 Camellya.py：camellya_budding 模板已收录。
+-- 参考 Camellya.py：camellya_budding 模板已收录。
 
 local CAMELLYA_RED_COLOR = { r = { 234, 245 }, g = { 71, 82 }, b = { 168, 179 } }
 local CAMELLYA_FORTE_COLOR = { r = { 193, 255 }, g = { 46, 93 }, b = { 127, 163 } }
@@ -722,7 +722,7 @@ local function camellya_heavy_attack(self, ctx, duration, until_con_full)
   local freeze_forte_check = false
   local freeze_forte_time = 0
   local start_t = ctx.now()
-  -- 1:1 对齐 Camellya.py:283-304：持续按住左键，回路停滞时主动松抬 100ms 再重按
+  -- 参考 Camellya.py:283-304：持续按住左键，回路停滞时主动松抬 100ms 再重按
   local ok_ch, err_ch = pcall(function()
     ctx.mouse_down("left")
     while not ctx.is_done() and (ctx.now() - start_t) < duration do
@@ -1197,7 +1197,7 @@ local function changli_liberation_and_heavy(self, ctx, con_less_than, send_click
   else
     return false
   end
-  -- 1:1 对齐 Changli.py:137-161：演出 >1.5s 提前按住左键蓄力满离火，结束后立刻衔接重击并松手
+  -- 参考 Changli.py:137-161：演出 >1.5s 提前按住左键蓄力满离火，结束后立刻衔接重击并松手
   local anim_t = ctx.now()
   local hold = false
   local ok_cl, err_cl = pcall(function()
@@ -1377,7 +1377,7 @@ local function zhezhi_resonance_until_not_blue(self, ctx)
     ctx.sleep(50)
   end
   local jump_interval = ctx.now() + 0.4
-  -- 1:1 对齐 Zhezhi.py:51-65：全程持续按住左键并穿插 E 与 0.4s 跳跃
+  -- 参考 Zhezhi.py:51-65：全程持续按住左键并穿插 E 与 0.4s 跳跃
   local ok_zz, err_zz = pcall(function()
     ctx.mouse_down("left")
     while not ctx.is_done()

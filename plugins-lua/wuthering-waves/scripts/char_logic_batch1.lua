@@ -1,4 +1,4 @@
--- 鸣潮角色状态机移植批次 1（1:1 参考 .local/ww512/*.py）：
+-- 鸣潮角色状态机移植批次 1（参考 .local/ww512/*.py）：
 -- aalto, yangyang, yangyang_sp, suisui, taoqi, rover, jianxin, yuanwu, chixia, danjin, calcharo。
 -- 约定：char_logic.lua 会先调用 base_reset(self)，再调用本模块可选的 reset_state(self)。
 
@@ -12,7 +12,7 @@ local M = {}
 -- 通用 BaseChar.click_liberation 的默认 wait_if_cd_ready（combat.lua 默认为 0）
 local BASE_LIB_WAIT_CD = 0.1
 
--- 消耗重击型回路：1:1 对齐 BaseChar.heavy_click_forte(self.is_mouse_forte_full)
+-- 消耗重击型回路：参考 BaseChar.heavy_click_forte(self.is_mouse_forte_full)
 local function heavy_click_mouse_forte(self, ctx)
   return ctx.heavy_click_forte(self, function()
     return ctx.is_mouse_forte_full(self)
@@ -105,7 +105,7 @@ M.yangyang_sp = {
     local res_ready_at = 0
     local echo_used = false
 
-    -- 1:1 对齐 YangYangSp.py:27-55：持续按住左键，R/E/Q 触发时才按需松开处理
+    -- 参考 YangYangSp.py:27-55：持续按住左键，R/E/Q 触发时才按需松开处理
     local ok_yy, err_yy = pcall(function()
       ctx.mouse_down("left")
       while not ctx.is_done() and ctx.elapsed_freeze(start_t) < duration do
@@ -426,7 +426,7 @@ local function rover_perform_havoc(self, ctx)
 end
 
 local function rover_wind_flying(self, ctx)
-  -- 1:1 对齐 Rover.py:214-226：有悬浮器时只信 ctx.flying()，不再用共鸣图标亮度误判滞空
+  -- 参考 Rover.py:214-226：有悬浮器时只信 ctx.flying()，不再用共鸣图标亮度误判滞空
   if ctx.has_lavitator() then
     return ctx.flying(self)
   end

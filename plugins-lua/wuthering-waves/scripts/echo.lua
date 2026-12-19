@@ -1,9 +1,9 @@
--- 鸣潮声骸任务模块（1:1 移植自 OK-WW NightmareNestTask.py / FarmEchoTask.py / MergeEchoTask.py）。
+-- 鸣潮声骸任务模块（参考自 OK-WW NightmareNestTask.py / FarmEchoTask.py / MergeEchoTask.py）。
 -- 已修复：
 -- 1. 移除全部 is_fast_mode 分支与 os.clock()（统一使用 om.task.monotonic_ms()）；
 -- 2. 修复 combat.is_in_combat 不存在调用（统一使用 combat.in_combat）；
 -- 3. 修复 OK-WW Bug #7（移除 FarmEchoTask 中死代码 'Lady of the Sea' 分支）；
--- 4. MergeEchoTask 1:1 对齐 OK-WW 1000 弃置弹窗 + 100/100 批量融合流程（移除旧 OCR 违禁词流程）。
+-- 4. MergeEchoTask 参考 OK-WW 1000 弃置弹窗 + 100/100 批量融合流程（移除旧 OCR 违禁词流程）。
 
 local base = require("base")
 local Labels = require("labels")
@@ -126,7 +126,7 @@ local function dismiss_forbidden_stamina_claim(snap, cfg)
   return false
 end
 
---- 1:1 对应 OK-WW NightmareNestTask.has_echo_notification（反相阈值 80 匹配 char_1_text / char_3_text）。
+--- 参考 OK-WW NightmareNestTask.has_echo_notification（反相阈值 80 匹配 char_1_text / char_3_text）。
 local function has_echo_notification(frame)
   local roi = { x = 0.078, y = 0.488, w = 0.016, h = 0.026 }
   local neg_pre = {
@@ -313,7 +313,7 @@ local function find_pending_nightmare_row(lines, want_name, unreachable_keys, vi
   return nil
 end
 
---- 导出任务：梦魇/残象聚落刷取（1:1 对齐 OK-WW NightmareNestTask.py）。
+--- 导出任务：梦魇/残象聚落刷取（参考 OK-WW NightmareNestTask.py）。
 function M.run_farm_nightmare(step_id, params)
   params = type(params) == "table" and params or {}
   local cfg = base.read_settings()
@@ -507,7 +507,7 @@ function M.run_farm_nightmare(step_id, params)
   end)
 end
 
---- 1:1 对应 OK-WW FarmEchoTask.manage_boss_parameters（已修复 Bug #7：不含 'Lady of the Sea'）。
+--- 参考 OK-WW FarmEchoTask.manage_boss_parameters（已修复 Bug #7：不含 'Lady of the Sea'）。
 local function resolve_boss_profile(boss_name, override_wait)
   local wait_sec = tonumber(override_wait) or 0
   if wait_sec == 0 then
@@ -529,7 +529,7 @@ local function resolve_boss_profile(boss_name, override_wait)
 end
 M.resolve_boss_profile = resolve_boss_profile
 
---- 1:1 对应 OK-WW FarmEchoTask.realm_restart_state（避开重连弹窗）。
+--- 参考 OK-WW FarmEchoTask.realm_restart_state（避开重连弹窗）。
 local function find_realm_restart_btn(frame)
   local lines_mid = om.vision.ocr(frame, { box = { x = 0.25, y = 0.48, w = 0.50, h = 0.15 } })
   if ui.has_any_text(lines_mid, RECONNECT_KEYWORDS, false) then
@@ -546,7 +546,7 @@ local function find_realm_restart_btn(frame)
   return nil
 end
 
---- 1:1 对应 OK-WW FarmEchoTask.find_boss_check_mark（支持 0/90/180° 旋转 boss_no_check_mark）。
+--- 参考 OK-WW FarmEchoTask.find_boss_check_mark（支持 0/90/180° 旋转 boss_no_check_mark）。
 local function find_boss_check_mark(frame)
   local roi = { x = 0.30, y = 0.30, w = 0.40, h = 0.40 }
   local ok, hits = pcall(om.vision.find_template, frame, Labels.boss_check_mark, {
@@ -568,7 +568,7 @@ local function find_boss_check_mark(frame)
   return nil
 end
 
---- 1:1 对应 OK-WW FarmEchoTask.check_boss_name。
+--- 参考 OK-WW FarmEchoTask.check_boss_name。
 local function detect_aim_boss()
   if base.game_lang() ~= "zh_CN" then
     return nil
@@ -583,7 +583,7 @@ local function detect_aim_boss()
   return nil
 end
 
---- 导出任务：4C 首领声骸刷取（1:1 对齐 OK-WW FarmEchoTask.py，修复 Bug #7，严禁消耗波片）。
+--- 导出任务：4C 首领声骸刷取（参考 OK-WW FarmEchoTask.py，修复 Bug #7，严禁消耗波片）。
 function M.run_farm_4c(step_id, params)
   params = type(params) == "table" and params or {}
   local cfg = base.read_settings()
@@ -738,7 +738,7 @@ function M.run_farm_4c(step_id, params)
   end)
 end
 
---- 1:1 移植自 OK-WW MergeEchoTask.py（必须存在 1000 弃置弹窗，且仅在检测到 100/100 满批时执行融合）。
+--- 参考自 OK-WW MergeEchoTask.py（必须存在 1000 弃置弹窗，且仅在检测到 100/100 满批时执行融合）。
 local function has_discard_merge_dialog(frame)
   local ok, hits = pcall(om.vision.find_template, frame, {
     Labels.cancel_button_hcenter_vcenter,

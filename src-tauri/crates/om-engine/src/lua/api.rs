@@ -2168,6 +2168,79 @@ fn build_vision_table(lua: &Lua, state: Arc<RuntimeState>) -> EngineResult<Table
         )?;
     }
 
+    // match_crop_in(haystack_frame, src_frame, src_box, search_box?, opts?) -> { { x, y, w, h, score }, ... }, best_score
+    // 通用跨帧裁切匹配（支持 opts.circle_hole_ratio 对动态模板施加圆环+中心挖空 Alpha 掩码）。
+    {
+        let st = Arc::clone(&state);
+        set_fn(
+            lua,
+            &tbl,
+            "match_crop_in",
+            move |lua,
+                  (hay_ud, src_ud, src_tbl, search_tbl, opts): (
+                AnyUserData,
+                AnyUserData,
+                Table,
+                Option<Table>,
+                Option<Table>,
+            )| {
+                st.control.check().map_err(to_lua_err)?;
+                let src_box = parse_rect(&src_tbl).map_err(to_lua_err)?;
+                let search_box = match search_tbl.as_ref() {
+                    Some(b) => Some(parse_rect(b).map_err(to_lua_err)?),
+                    None => None,
+                };
+                let pre = parse_preprocess_opt(lua, opts.as_ref(), "preprocess").map_err(to_lua_err)?;
+                let circle_hole_ratio = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<f32>>("circle_hole_ratio").ok().flatten());
+                let mopts = TemplateMatchOptions {
+                    region: search_box,
+                    threshold: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<f32>>("threshold").ok().flatten())
+                        .unwrap_or(0.8),
+                    max_results: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<usize>>("max_results").ok().flatten())
+                        .unwrap_or(5),
+                    use_gray_scale: opts
+                        .as_ref()
+                        .and_then(|t| t.get::<Option<bool>>("use_gray_scale").ok().flatten())
+                        .unwrap_or(false),
+                    frame_preprocess: pre.clone(),
+                    template_preprocess: pre,
+                    angles: parse_angles_opt(opts.as_ref()).map_err(to_lua_err)?,
+                    ..Default::default()
+                };
+                let hay = hay_ud.borrow::<LuaFrame>()?;
+                let src = src_ud.borrow::<LuaFrame>()?;
+                let (hits, best) = hay
+                    .with_frame(|hf| {
+                        src.with_frame(|sf| {
+                            st.matcher
+                                .match_crop_in(hf, sf, src_box, search_box, &mopts, circle_hole_ratio)
+                        })
+                    })
+                    .map_err(to_lua_err)?;
+                let out = lua.create_table()?;
+                for (idx, hit) in hits.into_iter().enumerate() {
+                    let row = lua.create_table()?;
+                    row.set("x", hit.rect.x)?;
+                    row.set("y", hit.rect.y)?;
+                    row.set("w", hit.rect.w)?;
+                    row.set("h", hit.rect.h)?;
+                    row.set("score", hit.score)?;
+                    if let Some(a) = hit.angle {
+                        row.set("angle", a)?;
+                    }
+                    out.set(idx + 1, row)?;
+                }
+                Ok((out, best))
+            },
+        )?;
+    }
+
     // match_rotated(frame, name, angles, opts?) -> { { name, x, y, w, h, score, angle }, ... }, best_score
     {
         let st = Arc::clone(&state);

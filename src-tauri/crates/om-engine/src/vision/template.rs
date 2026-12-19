@@ -382,30 +382,75 @@ impl PureRustTemplateMatcher {
         search_box: Option<NormRect>,
         opts: &TemplateMatchOptions,
     ) -> EngineResult<(Vec<MatchHit>, f32)> {
-        let px = src_box.to_pixel(frame.width, frame.height);
+        self.match_crop_in(frame, frame, src_box, search_box, opts, None)
+    }
+
+    /// 从 `src_frame` 裁切 `src_box` 作为动态模板，在 `haystack_frame` 的 `search_box` 内匹配。
+    /// `circle_hole_ratio` 为 `Some(r)`（`r > 1.0`）时，仅保留内接圆且挖除中心 `(w/r, h/r)` 矩形的 Alpha 掩码区域。
+    pub fn match_crop_in(
+        &self,
+        haystack_frame: &Frame,
+        src_frame: &Frame,
+        src_box: NormRect,
+        search_box: Option<NormRect>,
+        opts: &TemplateMatchOptions,
+        circle_hole_ratio: Option<f32>,
+    ) -> EngineResult<(Vec<MatchHit>, f32)> {
+        let px = src_box.to_pixel(src_frame.width, src_frame.height);
         if px.w == 0 || px.h == 0 {
             return Ok((Vec::new(), 0.0));
         }
         let mut rgba = Vec::with_capacity(px.w as usize * px.h as usize * 4);
-        for y in px.y..(px.y + px.h) {
-            let row = y as usize * frame.width as usize * 4;
-            for x in px.x..(px.x + px.w) {
+        let use_ring_mask = circle_hole_ratio.filter(|r| r.is_finite() && *r > 1.0);
+        let cx = (px.w / 2) as f32;
+        let cy = (px.h / 2) as f32;
+        let radius = (px.w.min(px.h) / 2) as f32;
+        let r2 = radius * radius;
+        let (hx1, hx2, hy1, hy2) = if let Some(ratio) = use_ring_mask {
+            let rw = ((px.w as f32) / ratio).round().max(0.0) as i32;
+            let rh = ((px.h as f32) / ratio).round().max(0.0) as i32;
+            let x1 = (px.w / 2) as i32 - rw / 2;
+            let y1 = (px.h / 2) as i32 - rh / 2;
+            (x1, x1 + rw, y1, y1 + rh)
+        } else {
+            (0, 0, 0, 0)
+        };
+        for dy in 0..px.h {
+            let y = px.y + dy;
+            let row = y as usize * src_frame.width as usize * 4;
+            for dx in 0..px.w {
+                let x = px.x + dx;
                 let idx = row + x as usize * 4;
+                let alpha = if use_ring_mask.is_some() {
+                    let fx = dx as f32 - cx;
+                    let fy = dy as f32 - cy;
+                    let in_circle = (fx * fx + fy * fy) <= r2;
+                    let ix = dx as i32;
+                    let iy = dy as i32;
+                    let in_hole = ix >= hx1 && ix <= hx2 && iy >= hy1 && iy <= hy2;
+                    if in_circle && !in_hole {
+                        255
+                    } else {
+                        0
+                    }
+                } else {
+                    255
+                };
                 rgba.extend_from_slice(&[
-                    frame.bgra[idx + 2],
-                    frame.bgra[idx + 1],
-                    frame.bgra[idx],
-                    255,
+                    src_frame.bgra[idx + 2],
+                    src_frame.bgra[idx + 1],
+                    src_frame.bgra[idx],
+                    alpha,
                 ]);
             }
         }
-        let tpl = TemplateImage::from_rgba(px.w, px.h, rgba, frame.width, frame.height)?;
+        let tpl = TemplateImage::from_rgba(px.w, px.h, rgba, src_frame.width, src_frame.height)?;
         let mut effective = opts.clone();
         if effective.region.is_none() {
             effective.region = search_box;
         }
         // 动态裁切模板不写入缓存，避免无限增长。
-        self.match_with_options_best(frame, &tpl, &effective, false)
+        self.match_with_options_best(haystack_frame, &tpl, &effective, false)
     }
 
     fn get_or_prepare_template(

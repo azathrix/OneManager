@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.26",
+  "version": "0.4.27",
   "minEngineVersion": "0.4.4",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.25：移除裸 [F] 误收战触发、放宽退本加载黑屏等待至 8s，经 1600x900 实机验证完整 33.3s 无音区打完刷花退本）。",
-  "releaseNotes": "0.4.25 修复无音区战斗 8.9s 因掉落物/特效误命中 pick_up_f 触发 reward_interact_f 早退的问题，严格对齐 OK-WW 仅认 treasure_icon / domain_settled 与脱战超时；将未知界面自动按 ESC 等待放宽至 8s 避免退本黑屏读条误按；1600x900 实机完整跑通退残留本 → 进无音区 → 33.3s 变奏轮换清场刷花（treasure_spawned） → 模板命中 gray_confirm_exit_button 退回大世界。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.27：完整 1:1 对齐 OK-WW d555ad0，补齐强化/改主属性/五合一/大世界星标锄地/只读诊断，修复全部 12 项上游 Bug 并清理 fast mode 暗道）。",
+  "releaseNotes": "0.4.27 完成 Batch 1~5 对 OK-WW d555ad0 的 1:1 移植：导入 313 张模板与 echo.onnx；全 58 角色状态机与战斗核心对齐并移除 chars.lua；清理全仓 is_fast_mode 与 os.clock()；修复上游 12 项已知 Bug；新增 enhance-echo / change-echo / five-to-one / farm-map / diagnosis 任务，merge-echo 对齐 1000 弃置弹窗与 100/100 满批规则，周常预设纳入冥歌海墟。",
   "capabilities": {
     "capture": [
       "wgc",
@@ -3500,15 +3500,15 @@
     },
     {
       "id": "merge-echo",
-      "name": "声骸弃置融合（强保护）",
+      "name": "声骸弃置融合（1000 弃置 / 100 满批）",
       "category": "声骸",
-      "description": "进入声骸数据融合界面，强制校验「已弃置」筛选生效且无锁定/已装备冲突后再批量融合。",
+      "description": "1:1 对齐 OK-WW MergeEchoTask：需背包弹出 1000 弃置提示且单批满足 100/100 才提交融合。",
       "retryable": false,
       "needsGame": true,
       "resident": false,
       "page": "大世界 / 背包 / 声骸数据融合",
-      "effects": "仅在确认「已弃置」筛选生效且无保护冲突时批量放入并融合，核对弹窗回执",
-      "limits": "检测到「已锁定」「已装备」「未弃置」或无法确认弃置筛选时零提交直接报错停止",
+      "effects": "仅在出现 1000 弃置提示弹窗后进入融合页，按 100/100 满批执行已弃置声骸融合。",
+      "limits": "无 1000 弃置弹窗或不满 100/100 时零提交跳过。",
       "paramsSchema": [
         {
           "key": "maxBatches",
@@ -3707,6 +3707,13 @@
           "help": "仅命中安全拾取/采集/吸收/宝箱词且无黑名单词时按交互键。"
         },
         {
+          "key": "pickupWhitelist",
+          "label": "对话气泡白名单",
+          "type": "string",
+          "default": "吸收,Absorb",
+          "help": "命中 dialog_3_dots 时仅白名单内词条按交互键。"
+        },
+        {
           "key": "pickupBlacklist",
           "label": "拾取交互黑名单",
           "type": "string",
@@ -3753,7 +3760,231 @@
         "autoSkipDialog": true,
         "autoMonthlyCard": true,
         "autoConfirmTravel": false,
-        "pollIntervalMs": 350
+        "pollIntervalMs": 350,
+        "pickupWhitelist": "吸收,Absorb"
+      }
+    },
+    {
+      "id": "enhance-echo",
+      "name": "批量强化声骸",
+      "category": "声骸管理",
+      "description": "1:1 对齐 OK-WW EnhanceEchoTask：支持主组与备选词条组、阶段放入与同步调谐（已修复多组失败原因归因 Bug #6）。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "背包 / 声骸列表（已筛选并按 0 级排序）",
+      "effects": "逐个进入 0 级声骸强化并调谐，合格锁定（可选自动暂停），不合格弃置。",
+      "limits": "需预先在游戏强化设置中开启「阶段放入」和「同步调谐」。",
+      "paramsSchema": [
+        {
+          "key": "mustHaveDoubleCrit",
+          "label": "必须有双爆",
+          "type": "boolean",
+          "default": true,
+          "help": "剩余孔位无法凑齐暴击+爆伤则丢弃。"
+        },
+        {
+          "key": "allValidBeforeCrit",
+          "label": "双爆出现前必须全有效",
+          "type": "boolean",
+          "default": true,
+          "help": "暴击/爆伤出现前不允许出现无效词条。"
+        },
+        {
+          "key": "doubleCritMin",
+          "label": "双爆总分下限",
+          "type": "number",
+          "default": 13.8,
+          "min": 0,
+          "max": 40,
+          "step": 0.1,
+          "help": "暴击 + 爆伤/2 >= 此值。"
+        },
+        {
+          "key": "firstCritMin",
+          "label": "首条双爆下限",
+          "type": "number",
+          "default": 6.9,
+          "min": 0,
+          "max": 20,
+          "step": 0.1,
+          "help": "第一条暴击或爆伤/2 >= 此值。"
+        },
+        {
+          "key": "minValidCount",
+          "label": "有效词条数量下限",
+          "type": "integer",
+          "default": 3,
+          "min": 1,
+          "max": 5,
+          "step": 1,
+          "help": "满级至少需达成的有效词条数。"
+        },
+        {
+          "key": "firstMustBeValid",
+          "label": "首条必须为有效词条",
+          "type": "boolean",
+          "default": true,
+          "help": "开启后第一条副词条无效直接丢弃。"
+        },
+        {
+          "key": "pauseAfterSuccess",
+          "label": "合格后暂停任务",
+          "type": "boolean",
+          "default": true,
+          "help": "强化出合格声骸并锁定后发送通知并暂停。"
+        }
+      ],
+      "defaults": {
+        "mustHaveDoubleCrit": true,
+        "allValidBeforeCrit": true,
+        "doubleCritMin": 13.8,
+        "firstCritMin": 6.9,
+        "minValidCount": 3,
+        "firstMustBeValid": true,
+        "pauseAfterSuccess": true
+      }
+    },
+    {
+      "id": "change-echo",
+      "name": "批量修改声骸主属性",
+      "category": "声骸管理",
+      "description": "1:1 对齐 OK-WW ChangeEchoTask：批量数据重构 0 级声骸主属性（已修复未初始化失败计数 Bug #5）。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "背包 / 声骸列表（已筛选待重构 0 级声骸）",
+      "effects": "逐个进入声骸重构界面切换为目标主属性并核对「获得声骸」回执。",
+      "limits": "消耗游戏内数据重构道具，缺回执时立即中止不重放。",
+      "paramsSchema": [
+        {
+          "key": "targetMainStat",
+          "label": "目标主属性",
+          "type": "select",
+          "default": "攻击",
+          "options": [
+            {
+              "value": "攻击",
+              "label": "攻击"
+            },
+            {
+              "value": "暴击伤害",
+              "label": "暴击伤害"
+            },
+            {
+              "value": "暴击",
+              "label": "暴击"
+            },
+            {
+              "value": "生命",
+              "label": "生命"
+            },
+            {
+              "value": "防御",
+              "label": "防御"
+            },
+            {
+              "value": "共鸣效率",
+              "label": "共鸣效率"
+            },
+            {
+              "value": "冷凝伤害加成",
+              "label": "冷凝伤害加成"
+            },
+            {
+              "value": "热熔伤害加成",
+              "label": "热熔伤害加成"
+            },
+            {
+              "value": "导电伤害加成",
+              "label": "导电伤害加成"
+            },
+            {
+              "value": "气动伤害加成",
+              "label": "气动伤害加成"
+            },
+            {
+              "value": "衍射伤害加成",
+              "label": "衍射伤害加成"
+            },
+            {
+              "value": "湮灭伤害加成",
+              "label": "湮灭伤害加成"
+            }
+          ],
+          "help": "需重构为的目标主属性名称。"
+        }
+      ],
+      "defaults": {
+        "targetMainStat": "攻击"
+      }
+    },
+    {
+      "id": "five-to-one",
+      "name": "数据坞五合一",
+      "category": "声骸管理",
+      "description": "1:1 对齐 OK-WW FiveToOneTask：17 套装 × 13 主属性规则批量合成未勾选主属性的 1C/3C/4C 声骸。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "大世界",
+      "effects": "打开数据坞批量融合界面，按套装与主属性保留规则逐批执行五合一。",
+      "limits": "仅简/繁中 16:9；主属性列表识别数量不为 16 时立即中止。",
+      "paramsSchema": [],
+      "defaults": {}
+    },
+    {
+      "id": "farm-map",
+      "name": "星标路线大世界锄地",
+      "category": "声骸刷取",
+      "description": "1:1 对齐 OK-WW FarmMapTask / BigMap：从大地图钻石起点按星标最近邻路线自动巡航打怪与拾取声骸。",
+      "retryable": false,
+      "needsGame": true,
+      "resident": false,
+      "page": "大地图（已标记 1 个钻石起点 + 至少 2 个星标）",
+      "effects": "记录大地图星标并按最近邻巡航，遇敌自动战斗，战后 YOLO 搜索吸收声骸。",
+      "limits": "需提前在大地图放置钻石与星标标记；使用通用跨帧圆环掩码定位。",
+      "paramsSchema": [
+        {
+          "key": "maxStars",
+          "label": "最大星标点数",
+          "type": "integer",
+          "default": 200,
+          "min": 1,
+          "max": 500,
+          "step": 1,
+          "help": "单次最多访问的星标数量。"
+        }
+      ],
+      "defaults": {
+        "maxStars": 200
+      }
+    },
+    {
+      "id": "diagnosis",
+      "name": "只读性能与状态诊断",
+      "category": "诊断",
+      "description": "1:1 对齐 OK-WW DiagnosisTask：只读采样帧率、OCR 耗时、分辨率、当前角色、CD 与协奏值。",
+      "retryable": true,
+      "needsGame": true,
+      "resident": false,
+      "page": "大世界编队界面",
+      "effects": "仅采集并输出诊断监视变量，不发送任何输入。",
+      "limits": "纯只读，不会修改游戏状态。",
+      "paramsSchema": [
+        {
+          "key": "maxFrames",
+          "label": "采样帧数",
+          "type": "integer",
+          "default": 10,
+          "min": 1,
+          "max": 10000,
+          "step": 1,
+          "help": "诊断采样的帧数上限。"
+        }
+      ],
+      "defaults": {
+        "maxFrames": 10
       }
     }
   ],
@@ -3910,17 +4141,23 @@
       "id": "weekly-full",
       "name": "周常预设",
       "tasks": [
-        "weekly-garden"
+        "weekly-garden",
+        "weekly-wastes"
       ],
       "options": {
         "weekly-garden": {
           "claimWeeklyReward": false,
           "maxStages": 15,
           "returnToWorld": true
+        },
+        "weekly-wastes": {
+          "upperTeamPreset": "team1",
+          "lowerTeamPreset": "team3",
+          "maxDurationMs": 180000
         }
       },
       "page": "大世界 / 索拉指南 / 周期挑战",
-      "effects": "检查并执行周常乐园（千道门扉的异想），积分已满时自动跳过。",
+      "effects": "检查并执行周常乐园（千道门扉的异想）与冥歌海墟上下半场挑战。",
       "limits": "默认不自动领取周常积分奖励。"
     }
   ],

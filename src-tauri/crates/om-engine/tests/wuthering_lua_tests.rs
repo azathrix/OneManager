@@ -340,10 +340,10 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.26");
+    assert_eq!(pkg.manifest.version, "0.4.27");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
-    assert_eq!(pkg.manifest.tasks.len(), 13);
+    assert_eq!(pkg.manifest.tasks.len(), 18);
     let task_ids: Vec<&str> = pkg.manifest.tasks.iter().map(|t| t.id.as_str()).collect();
     for removed in ["check-window", "auto-login", "return-world", "skip-dialog", "combat"] {
         assert!(
@@ -1776,20 +1776,41 @@ fn wuthering_farm_simulation_and_cultivation_preview() {
 }
 
 #[test]
-fn wuthering_echo_merge_zero_submit_on_protected_items() {
+fn wuthering_echo_merge_skips_without_1000_discard_dialog() {
     let pkg = LoadedPackage::from_dir(&wuthering_pack_dir()).unwrap();
     let vinput = Arc::new(VirtualInput::new());
     let input_log = vinput.log();
     let sink = Arc::new(RecordingSink::default());
-    let ocr = Arc::new(StaticOcr {
-        lines: vec![
-            ocr_line("数据融合", 0.08, 0.06, 0.12, 0.04),
-            ocr_line("已弃置", 0.22, 0.14, 0.08, 0.04),
-            ocr_line("已锁定", 0.36, 0.34, 0.08, 0.04),
-            ocr_line("已装备", 0.50, 0.34, 0.08, 0.04),
-            ocr_line("批量放入", 0.72, 0.86, 0.10, 0.05),
-            ocr_line("确认融合", 0.84, 0.86, 0.10, 0.05),
-        ],
+    // 模拟按下 B 打开背包后无 1000 弃置提示弹窗（仅有普通背包页面），必须零提交融合并跳过。
+    struct BagWithoutDialogOcr {
+        input_log: Arc<Mutex<Vec<InputEvent>>>,
+    }
+    impl OcrRecognizer for BagWithoutDialogOcr {
+        fn recognize(&self, _frame: &Frame, _region: Option<NormRect>) -> EngineResult<Vec<OcrLine>> {
+            let events = self.input_log.lock().unwrap();
+            let b_pos = events
+                .iter()
+                .position(|e| matches!(e, InputEvent::Key { vk: 0x42, down: false }));
+            let esc_after_b = b_pos.is_some_and(|bp| {
+                events[bp + 1..]
+                    .iter()
+                    .any(|e| matches!(e, InputEvent::Key { vk: 0x1B, down: false }))
+            });
+            if b_pos.is_some() && !esc_after_b {
+                Ok(vec![
+                    ocr_line("背包", 0.08, 0.06, 0.08, 0.04),
+                    ocr_line("声骸", 0.08, 0.24, 0.08, 0.04),
+                ])
+            } else {
+                Ok(vec![
+                    ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
+                    ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ])
+            }
+        }
+    }
+    let ocr = Arc::new(BagWithoutDialogOcr {
+        input_log: Arc::clone(&input_log),
     });
 
     let req = make_request(
@@ -1799,7 +1820,7 @@ fn wuthering_echo_merge_zero_submit_on_protected_items() {
                 "id": "row-echo-merge",
                 "taskId": "merge-echo",
                 "enabled": true,
-                "params": { "maxBatches": 3 }
+                "params": { "maxBatches": 3, "notifyIfNotEnough": false }
             }]
         }),
         fast_settings(),
@@ -1808,25 +1829,23 @@ fn wuthering_echo_merge_zero_submit_on_protected_items() {
         Arc::clone(&sink),
         false,
     );
-    let outcome = run_package_task(&pkg, req);
-    match outcome {
-        Err(err) => {
-            let msg = err.to_string();
-            assert!(
-                msg.contains("声骸融合强保护触发"),
-                "应报强保护错误，实际：{msg}"
-            );
-        }
-        Ok(res) => {
-            assert!(!res.success, "检测到已锁定/已装备声骸必须失败中止");
-        }
-    }
-
+    let res = run_package_task(&pkg, req).unwrap();
+    assert!(res.success, "无 1000 弃置弹窗时应安全跳过，实际：{}", res.message);
     assert!(
-        input_log.lock().unwrap().is_empty(),
-        "强保护触发时必须零提交零点击，实际录得：{:?}",
-        input_log.lock().unwrap()
+        sink.progress.lock().unwrap().iter().any(|p| matches!(
+            p,
+            Progress::Step { id, status: StepStatus::Skipped, .. } if id == "row-echo-merge"
+        )),
+        "无 1000 弃置弹窗时步骤状态应为 Skipped"
     );
+    let clicked_merge = input_log.lock().unwrap().iter().any(|e| {
+        matches!(
+            e,
+            InputEvent::MouseButton { button: MouseButton::Left, x, y, .. }
+                if (0.72..=0.84).contains(x) && (0.86..=0.95).contains(y)
+        )
+    });
+    assert!(!clicked_merge, "无 1000 弃置弹窗时严禁点击融合提交按钮");
 }
 
 /// 周常乐园满分跳过回放：大世界 -> F2 -> 点击「周期挑战」-> 读到 6000/6000 -> ESC 返回大世界。
@@ -3790,7 +3809,7 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     let manifest_json: Value =
         serde_json::from_str(&fs::read_to_string(pack_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest_json["version"], "0.4.26");
+    assert_eq!(manifest_json["version"], "0.4.27");
     let fields = manifest_json["settingsSchema"]["fields"]
         .as_array()
         .expect("settingsSchema.fields 应为数组");
@@ -4348,4 +4367,159 @@ fn wuthering_batch4_regressions() {
         req.scripts_dir = Some(pack_dir.join("scripts"));
         assert!(om_engine::lua::run_inline_script(script, req).unwrap().success);
     }
+}
+
+#[test]
+fn wuthering_batch5_regressions() {
+    let pack_dir = wuthering_pack_dir();
+    let pkg = LoadedPackage::from_dir(&pack_dir).unwrap();
+
+    // 1. Bug #5 / #6 / #7 + FiveToOne (17×13) + FarmMap sort_stars
+    let script = r#"
+      local echo = require("echo")
+      local enhance = require("enhance_echo")
+      local change = require("change_echo")
+      local fto = require("five_to_one")
+      local fmap = require("farm_map")
+
+      -- Bug #7：不含死代码 'Lady of the Sea'
+      for _, name in ipairs(echo.BOSS_LIST) do
+        assert(name ~= "Lady of the Sea", "Bug #7: 不应包含死代码 Lady of the Sea")
+      end
+      assert(echo.resolve_boss_profile("Hyvatia").combat_wait_time == 7)
+      assert(echo.resolve_boss_profile("Lorelei").set_night == true)
+      assert(echo.resolve_boss_profile("Nightmare: Hecate").treat_as_not_in_realm == true)
+
+      -- Bug #6：EnhanceEcho 多组词条失败原因同时记录，不遗漏主组
+      local ok1, code1 = enhance.check_echo_stats(
+        { { text = "防御", y = 0.30 } },
+        { { text = "40", y = 0.30 } },
+        {
+          validSubstats = { "暴击", "暴击伤害", "攻击百分比" },
+          alternateSubstats = { "暴击", "暴击伤害", "生命百分比" },
+          firstMustBeValid = true,
+        }
+      )
+      assert(ok1 == false and code1:find("备选:", 1, true) ~= nil and code1:find("双爆前含无效_防御", 1, true) ~= nil, "Bug #6: 失败原因应覆盖主备两组，实际 " .. tostring(code1))
+      local ok1b, code1b = enhance.check_echo_stats(
+        { { text = "防御", y = 0.30 } },
+        { { text = "40", y = 0.30 } },
+        {
+          validSubstats = { "暴击", "暴击伤害", "攻击百分比" },
+          alternateSubstats = { "暴击", "暴击伤害", "生命百分比" },
+          allValidBeforeCrit = false,
+          firstMustBeValid = true,
+        }
+      )
+      assert(ok1b == false and code1b:find("首条无效", 1, true) ~= nil and code1b:find("备选:首条无效", 1, true) ~= nil, "Bug #6 (首条无效): 实际 " .. tostring(code1b))
+      local ok2 = enhance.check_echo_stats(
+        { { text = "生命百分比", y = 0.30 } },
+        { { text = "8.6%", y = 0.30 } },
+        {
+          validSubstats = { "暴击", "暴击伤害", "攻击百分比" },
+          alternateSubstats = { "暴击", "暴击伤害", "生命百分比" },
+          firstMustBeValid = true,
+          mustHaveDoubleCrit = true,
+          minValidCount = 3,
+        }
+      )
+      assert(ok2 == true, "备选组命中应通过")
+
+      -- Bug #5 & ChangeEcho 主属性数量
+      assert(#change.MAIN_STAT_OPTIONS == 12)
+
+      -- FiveToOne: 17 套装 × 13 主属性 + 黑名单保护 + step2 ATK%
+      assert(#fto.SETS == 17, "五合一应包含 17 套装")
+      assert(#fto.MAIN_STATS == 13, "五合一应包含 13 主属性")
+      local sel1 = fto.plan_set_selection(
+        { "主属性攻击力", "主属性攻击力百分比", "主属性生命值", "主属性防御力", "主属性暴击率" },
+        { "暴击率" },
+        1
+      )
+      assert(#sel1 == 1 and sel1[1] == "主属性攻击力百分比", "step1 应仅选中未保留且非黑名单的攻击力百分比")
+      local sel2_skip, why2 = fto.plan_set_selection({ "主属性攻击力百分比" }, { "暴击率" }, 2)
+      assert(#sel2_skip == 0 and why2 == "skip_step2_no_atk")
+      local sel2_ok = fto.plan_set_selection({ "主属性攻击力百分比" }, { "攻击力百分比" }, 2)
+      assert(#sel2_ok == 1 and sel2_ok[1] == "主属性攻击力百分比")
+
+      -- FarmMap sort_stars 最近邻
+      local sorted = fmap.sort_stars(
+        { { x = 0.6, y = 0.5, w = 0.01, h = 0.01 }, { x = 0.52, y = 0.5, w = 0.01, h = 0.01 } },
+        { x = 0.5, y = 0.5, w = 0.01, h = 0.01 },
+        0.2
+      )
+      assert(#sorted == 2 and sorted[1].x == 0.52)
+
+      return { success = true, message = "batch5-unit-ok" }
+    "#;
+    let mut req = make_request(
+        "batch5-unit",
+        json!({}),
+        json!({}),
+        Arc::new(VirtualInput::new()),
+        Arc::new(StaticOcr { lines: vec![] }),
+        Arc::new(RecordingSink::default()),
+        false,
+    );
+    req.assets_dir = Some(pack_dir.join("assets"));
+    req.scripts_dir = Some(pack_dir.join("scripts"));
+    let res = om_engine::lua::run_inline_script(script, req).unwrap();
+    assert!(res.success, "Batch 5 单元测试失败：{}", res.message);
+
+    // 2. diagnosis 任务严格只读且上报监视变量
+    let vinput = Arc::new(VirtualInput::new());
+    let input_log = vinput.log();
+    let sink = Arc::new(RecordingSink::default());
+    let dreq = make_request(
+        "lua-flow-v2",
+        json!({
+            "taskRows": [{
+                "id": "row-diag",
+                "taskId": "diagnosis",
+                "enabled": true,
+                "params": { "maxFrames": 2 }
+            }]
+        }),
+        fast_settings(),
+        vinput,
+        Arc::new(StaticOcr { lines: vec![] }),
+        Arc::clone(&sink),
+        true,
+    );
+    let dres = run_package_task(&pkg, dreq).unwrap();
+    assert!(dres.success, "diagnosis 应成功：{}", dres.message);
+    assert!(input_log.lock().unwrap().is_empty(), "diagnosis 必须零输入");
+    let vars = collect_watch_vars(&sink);
+    assert_eq!(vars.get("diag_frames"), Some(&json!(2)));
+    assert_eq!(vars.get("diag_resolution"), Some(&json!("1920x1080")));
+
+    // 3. om.vision.match_crop_in 圆环掩码跨帧匹配校验
+    let mut hay = Frame::solid(160, 120, [20, 20, 20], 1);
+    let mut src = Frame::solid(160, 120, [20, 20, 20], 2);
+    for dy in 0..40u32 {
+        for dx in 0..40u32 {
+            let color = if ((dx / 5) + (dy / 5)) % 2 == 0 { [220u8, 120, 40] } else { [40u8, 200, 180] };
+            let hi = (((30 + dy) * 160 + (70 + dx)) * 4) as usize;
+            let si = (((10 + dy) * 160 + (10 + dx)) * 4) as usize;
+            hay.bgra[hi..hi + 4].copy_from_slice(&[color[0], color[1], color[2], 255]);
+            src.bgra[si..si + 4].copy_from_slice(&[color[0], color[1], color[2], 255]);
+        }
+    }
+    let matcher = om_engine::vision::PureRustTemplateMatcher::new();
+    let (hits, best) = matcher
+        .match_crop_in(
+            &hay,
+            &src,
+            NormRect::new(10.0 / 160.0, 10.0 / 120.0, 40.0 / 160.0, 40.0 / 120.0).unwrap(),
+            Some(NormRect::new(0.0, 0.0, 1.0, 1.0).unwrap()),
+            &om_engine::vision::TemplateMatchOptions {
+                threshold: 0.9,
+                max_results: 1,
+                ..Default::default()
+            },
+            Some(4.4),
+        )
+        .unwrap();
+    assert!(!hits.is_empty() && best > 0.95, "match_crop_in 应高精度命中，best={best}");
+    assert!((hits[0].rect.x - 70.0 / 160.0).abs() < 0.02, "命中横坐标误差过大：{}", hits[0].rect.x);
 }

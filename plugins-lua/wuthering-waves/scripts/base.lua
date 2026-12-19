@@ -314,9 +314,14 @@ function M.ensure_main(opts, cfg)
           om.task.log("info", "检测到副本退出门图标，按 " .. cfg.back_key .. " 离开副本")
           om.input.key_press(cfg.back_key)
           om.task.sleep(is_fast_mode(cfg) and cfg.sample_interval_ms or 900)
+          local df <close> = om.window.capture()
+          local tpl_confirm = ui.find_exit_confirm_btn(df)
           local dlg = ui.capture_and_inspect()
           local confirm = ui.find_text(dlg.lines, { "确认", "确定", "確認" }, true)
-          if confirm ~= nil and (tonumber(confirm.y) or 0) >= 0.55 then
+          if tpl_confirm ~= nil then
+            om.task.log("info", "模板命中离开副本确认按钮：" .. tostring(tpl_confirm.name))
+            om.input.click_box(tpl_confirm)
+          elseif confirm ~= nil and (tonumber(confirm.y) or 0) >= 0.55 then
             om.task.log("info", "点击离开副本确认按钮：「" .. tostring(confirm.text) .. "」")
             om.input.click_box(confirm)
           else
@@ -361,8 +366,13 @@ function M.ensure_main(opts, cfg)
     if cur.scene == "realm_exit_dialog" then
       if last_action_at < 0 or (now - last_action_at) >= action_cooldown then
         om.task.progress("确认离开副本")
+        local df <close> = om.window.capture()
+        local tpl_confirm = ui.find_exit_confirm_btn(df)
         local confirm = ui.find_text(cur.lines, { "确认", "确定", "確認" }, true)
-        if confirm ~= nil and (tonumber(confirm.y) or 0) >= 0.55 then
+        if tpl_confirm ~= nil then
+          om.task.log("info", "模板命中离开副本确认按钮：" .. tostring(tpl_confirm.name))
+          om.input.click_box(tpl_confirm)
+        elseif confirm ~= nil and (tonumber(confirm.y) or 0) >= 0.55 then
           om.task.log("info", "点击离开副本确认按钮：「" .. tostring(confirm.text) .. "」")
           om.input.click_box(confirm)
         else
@@ -538,11 +548,16 @@ function M.open_f2_book(target_tab, cfg)
   end
 
   if normalized_tab == "activity" then
+    local bf <close> = om.window.capture()
+    local tpl_tab = ui.find_book_tab(bf, "activity")
     local tab = ui.find_text(snap.lines, { "活跃度", "日常活跃度", "活跃任务" }, false)
     om.task.progress("切换至活跃度页")
     if tab then
       om.task.log("info", "点击索拉指南中的「活跃度」文字入口")
       om.input.click_box(tab)
+    elseif tpl_tab ~= nil then
+      om.task.log("info", "模板命中索拉指南「活跃度」图标：" .. tostring(tpl_tab.name))
+      om.input.click_box(tpl_tab)
     else
       om.task.log("info", "索拉指南为图标侧栏，点击首个「活跃度」图标页签")
       om.input.click_box(om.asset.box("guide_tab_activity"))
@@ -560,11 +575,16 @@ function M.open_f2_book(target_tab, cfg)
       error("点击活跃度入口后超时未进入活跃度页。")
     end
   elseif normalized_tab == "material" then
+    local bf <close> = om.window.capture()
+    local tpl_tab = ui.find_book_tab(bf, "material")
     local tab = ui.find_text(snap.lines, { "素材获取", "素材獲取" }, false)
     om.task.progress("切换至素材获取页")
     if tab then
       om.task.log("info", "点击索拉指南中的「素材获取」文字入口")
       om.input.click_box(tab)
+    elseif tpl_tab ~= nil then
+      om.task.log("info", "模板命中索拉指南「素材获取」图标：" .. tostring(tpl_tab.name))
+      om.input.click_box(tpl_tab)
     else
       om.task.log("info", "索拉指南为图标侧栏，点击「素材获取」图标页签")
       om.input.click_box(om.asset.box("guide_tab_material"))

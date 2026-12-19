@@ -675,20 +675,27 @@ function M.run_skip_dialog(step_id, params)
           om.task.progress("关闭奖励弹窗")
           om.input.click_box(om.asset.box("blank_dismiss"))
         else
-          -- 1. 优先处理确认跳过弹窗。
+          -- 1. 优先处理确认跳过弹窗（先匹配 OK-WW skip_quest_confirm 模板，未命中回退 OCR）。
+          local scf <close> = om.window.capture()
+          local skip_confirm_tpl = type(ui.find_skip_confirm) == "function" and ui.find_skip_confirm(scf) or nil
           local has_skip_prompt = ui.has_any_text(snap.lines, SKIP_CONFIRM_KEYWORDS, false)
-          local confirm_btn = ui.find_text(snap.lines, CONFIRM_BUTTON_LABELS, true)
-          if confirm_btn ~= nil and (has_skip_prompt or ui.has_any_text(snap.lines, { "跳过" }, false)) then
+          local confirm_btn = skip_confirm_tpl or ui.find_text(snap.lines, CONFIRM_BUTTON_LABELS, true)
+          if confirm_btn ~= nil and (skip_confirm_tpl ~= nil or has_skip_prompt or ui.has_any_text(snap.lines, { "跳过" }, false)) then
             om.task.progress("确认跳过对话")
-            om.task.log("info", "检测到跳过确认弹窗，点击「" .. tostring(confirm_btn.text) .. "」")
+            om.task.log("info", "检测到跳过确认弹窗，点击「" .. tostring(confirm_btn.text or confirm_btn.name) .. "」")
             om.input.click_box(confirm_btn)
             skip_clicks = skip_clicks + 1
           else
-            -- 2. 识别左上角「跳过」按钮。
-            local skip_btn = find_top_left_skip(snap.lines)
+            -- 2. 识别左上角「跳过」按钮（优先 skip_dialog 模板匹配，回退左上角 OCR）。
+            local skip_tpl = nil
+            if type(ui.find_skip_dialog) == "function" then
+              local f <close> = om.window.capture()
+              skip_tpl = ui.find_skip_dialog(f)
+            end
+            local skip_btn = skip_tpl or find_top_left_skip(snap.lines)
             if skip_btn ~= nil then
               om.task.progress("点击左上角跳过")
-              om.task.log("info", "点击左上角「" .. tostring(skip_btn.text) .. "」")
+              om.task.log("info", "点击左上角跳过按钮")
               om.input.click_box(skip_btn)
               skip_clicks = skip_clicks + 1
             else

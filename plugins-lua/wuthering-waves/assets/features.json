@@ -2022,6 +2022,500 @@
       "refWidth": 3840,
       "refHeight": 2160,
       "description": "OK-WW 战斗与状态模板：treasure_icon"
+    },
+    "a_garden_back": {
+      "template": "templates/okww/a_garden_back_1920x1080_1067_860.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：a_garden_back"
+    },
+    "a_garden_restart": {
+      "template": "templates/okww/a_garden_restart_1920x1080_772_863.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：a_garden_restart"
+    },
+    "boss_proceed": {
+      "template": "templates/okww/boss_proceed_1920x1080_1781_404.png",
+      "box": {
+        "x": 0.8,
+        "y": 0.18,
+        "w": 0.17,
+        "h": 0.72
+      },
+      "threshold": 0.78,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：boss_proceed"
+    },
+    "cancel_button_hcenter_vcenter": {
+      "template": "templates/okww/cancel_button_hcenter_vcenter_1920x1080_455_644.png",
+      "box": {
+        "x": 0.18,
+        "y": 0.48,
+        "w": 0.64,
+        "h": 0.3
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：cancel_button_hcenter_vcenter"
+    },
+    "cancel_button_highlight_hcenter_vcenter": {
+      "template": "templates/okww/cancel_button_highlight_hcenter_vcenter_3840x2160_914_1255.png",
+      "box": {
+        "x": 0.18,
+        "y": 0.48,
+        "w": 0.64,
+        "h": 0.3
+      },
+      "threshold": 0.72,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 核心流程模板：cancel_button_highlight_hcenter_vcenter"
+    },
+    "claim_cancel_button_hcenter_vcenter": {
+      "template": "templates/okww/claim_cancel_button_hcenter_vcenter_1920x1080_454_623.png",
+      "box": {
+        "x": 0.18,
+        "y": 0.48,
+        "w": 0.64,
+        "h": 0.3
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：claim_cancel_button_hcenter_vcenter"
+    },
+    "claim_stamina_sign": {
+      "template": "templates/okww/claim_stamina_sign_1920x1080_1284_324.png",
+      "box": {
+        "x": 0.22,
+        "y": 0.22,
+        "w": 0.56,
+        "h": 0.32
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：claim_stamina_sign"
+    },
+    "confirm_btn_hcenter_vcenter": {
+      "template": "templates/okww/confirm_btn_hcenter_vcenter_1920x1080_1390_639.png",
+      "box": {
+        "x": 0.18,
+        "y": 0.48,
+        "w": 0.64,
+        "h": 0.3
+      },
+      "threshold": 0.65,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：confirm_btn_hcenter_vcenter"
+    },
+    "confirm_btn_highlight_hcenter_vcenter": {
+      "template": "templates/okww/confirm_btn_highlight_hcenter_vcenter_3840x2160_2807_1236.png",
+      "box": {
+        "x": 0.18,
+        "y": 0.48,
+        "w": 0.64,
+        "h": 0.3
+      },
+      "threshold": 0.65,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 核心流程模板：confirm_btn_highlight_hcenter_vcenter"
+    },
+    "echo_select_all": {
+      "template": "templates/okww/echo_select_all_3840x2160_1060_1948.png",
+      "box": {
+        "x": 0.15,
+        "y": 0.82,
+        "w": 0.35,
+        "h": 0.16
+      },
+      "threshold": 0.72,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 核心流程模板：echo_select_all"
+    },
+    "fast_travel_custom": {
+      "template": "templates/okww/fast_travel_custom_3840x2160_3220_1930.png",
+      "box": {
+        "x": 0.6,
+        "y": 0.75,
+        "w": 0.4,
+        "h": 0.25
+      },
+      "threshold": 0.7,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 核心流程模板：fast_travel_custom"
+    },
+    "garden_confirm": {
+      "template": "templates/okww/garden_confirm_1920x1080_1079_658.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_confirm"
+    },
+    "garden_continue_game": {
+      "template": "templates/okww/garden_continue_game_1920x1080_1345_622.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_continue_game"
+    },
+    "garden_get_confirm_gray": {
+      "template": "templates/okww/garden_get_confirm_gray_1920x1080_1319_837.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_get_confirm_gray"
+    },
+    "garden_get_gold": {
+      "template": "templates/okww/garden_get_gold_1920x1080_619_179.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_get_gold"
+    },
+    "garden_get_purple": {
+      "template": "templates/okww/garden_get_purple_1920x1080_1506_173.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_get_purple"
+    },
+    "garden_get_skip": {
+      "template": "templates/okww/garden_get_skip_1920x1080_997_835.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_get_skip"
+    },
+    "garden_new_stage": {
+      "template": "templates/okww/garden_new_stage_1920x1080_1311_653.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_new_stage"
+    },
+    "garden_next_day": {
+      "template": "templates/okww/garden_next_day_1920x1080_1614_963.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_next_day"
+    },
+    "garden_not_interested": {
+      "template": "templates/okww/garden_not_interested_1920x1080_775_293.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_not_interested"
+    },
+    "garden_not_interested_confirm": {
+      "template": "templates/okww/garden_not_interested_confirm_1920x1080_1555_628.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_not_interested_confirm"
+    },
+    "garden_shop_buy": {
+      "template": "templates/okww/garden_shop_buy_1920x1080_1400_694.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_shop_buy"
+    },
+    "garden_shop_close": {
+      "template": "templates/okww/garden_shop_close_1920x1080_1595_54.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_shop_close"
+    },
+    "garden_start_game": {
+      "template": "templates/okww/garden_start_game_1920x1080_1570_969.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_start_game"
+    },
+    "garden_tip_close": {
+      "template": "templates/okww/garden_tip_close_1920x1080_1541_176.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_tip_close"
+    },
+    "garden_unpause": {
+      "template": "templates/okww/garden_unpause_1920x1080_1360_455.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：garden_unpause"
+    },
+    "gray_book_boss": {
+      "template": "templates/okww/gray_book_boss_1920x1080_43_283.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.222,
+        "w": 0.0963,
+        "h": 0.1494
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：gray_book_boss"
+    },
+    "gray_book_boss_highlight": {
+      "template": "templates/okww/gray_book_boss_highlight_1920x1080_42_289.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.2276,
+        "w": 0.0973,
+        "h": 0.1448
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：gray_book_boss_highlight"
+    },
+    "gray_book_quest": {
+      "template": "templates/okww/gray_book_quest_1920x1080_48_156.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.1044,
+        "w": 0.0947,
+        "h": 0.142
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：gray_book_quest"
+    },
+    "gray_confirm_exit_button": {
+      "template": "templates/okww/gray_confirm_exit_button_1920x1080_1392_643.png",
+      "box": {
+        "x": 0.18,
+        "y": 0.48,
+        "w": 0.64,
+        "h": 0.3
+      },
+      "threshold": 0.7,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：gray_confirm_exit_button"
+    },
+    "gray_teleport": {
+      "template": "templates/okww/gray_teleport_3840x2160_2619_1939.png",
+      "box": {
+        "x": 0.6,
+        "y": 0.75,
+        "w": 0.4,
+        "h": 0.25
+      },
+      "threshold": 0.7,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 核心流程模板：gray_teleport"
+    },
+    "illusive_realm_exit": {
+      "template": "templates/okww/illusive_realm_exit_3840x2160_29_63.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 0.0679,
+        "h": 0.109
+      },
+      "threshold": 0.7,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 核心流程模板：illusive_realm_exit"
+    },
+    "skip_dialog_check": {
+      "template": "templates/okww/skip_dialog_check_1920x1080_830_570.png",
+      "box": {
+        "x": 0.3,
+        "y": 0.42,
+        "w": 0.45,
+        "h": 0.35
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：skip_dialog_check"
+    },
+    "skip_dialog_new": {
+      "template": "templates/okww/skip_dialog_new_3840x2160_136_350.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 0.22,
+        "h": 0.28
+      },
+      "threshold": 0.72,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 核心流程模板：skip_dialog_new"
+    },
+    "skip_quest_confirm": {
+      "template": "templates/okww/skip_quest_confirm_1920x1080_1157_734.png",
+      "box": {
+        "x": 0.3,
+        "y": 0.42,
+        "w": 0.45,
+        "h": 0.35
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：skip_quest_confirm"
+    },
+    "skip_quest_confirm_new": {
+      "template": "templates/okww/skip_quest_confirm_new_1920x1080_1106_683.png",
+      "box": {
+        "x": 0.3,
+        "y": 0.42,
+        "w": 0.45,
+        "h": 0.35
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：skip_quest_confirm_new"
+    },
+    "the_garden_max": {
+      "template": "templates/okww/the_garden_max_1920x1080_1227_43.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1.0,
+        "h": 1.0
+      },
+      "threshold": 0.72,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "OK-WW 核心流程模板：the_garden_max"
+    },
+    "world_earth_icon": {
+      "template": "templates/okww/world_earth_icon_3840x2160_26_97.png",
+      "box": {
+        "x": 0.0,
+        "y": 0.0049,
+        "w": 0.0658,
+        "h": 0.099
+      },
+      "threshold": 0.65,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "OK-WW 核心流程模板：world_earth_icon"
     }
   }
 }

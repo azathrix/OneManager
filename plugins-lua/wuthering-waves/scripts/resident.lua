@@ -252,14 +252,29 @@ function M.run_resident(step_id, params)
         acted = true
       end
 
-      -- 2. 剧情跳过与跳过确认弹窗
-      if not acted and auto_skip_dialog and ui.detect_danger_prompt(snap.lines) == nil then
-        local skip_confirm = ui.has_any_text(snap.lines, SKIP_CONFIRM_HINTS, false)
-          and ui.find_text(snap.lines, { "确认", "确定" }, true)
-        local skip_btn = skip_confirm or ui.find_text(snap.lines, SKIP_DIALOG_KEYWORDS, false)
+      -- 2. 剧情跳过与跳过确认弹窗（1:1 参考 SkipDialogTask.py：大世界队伍态或阵亡弹窗下绝不误触）
+      if not acted and auto_skip_dialog and not base.in_team_and_world(snap) and snap.scene ~= "revive_dialog"
+        and ui.detect_danger_prompt(snap.lines) == nil
+      then
+        local skip_confirm = nil
+        local skip_tpl = nil
+        local sf <close> = om.window.capture()
+        if not ui.has_revive_popup(sf) then
+          if type(ui.find_skip_confirm) == "function" then
+            skip_confirm = ui.find_skip_confirm(sf)
+          end
+          if skip_confirm == nil then
+            skip_confirm = ui.has_any_text(snap.lines, SKIP_CONFIRM_HINTS, false)
+              and ui.find_text(snap.lines, { "确认", "确定" }, true)
+          end
+          if skip_confirm == nil and type(ui.find_skip_dialog) == "function" then
+            skip_tpl = ui.find_skip_dialog(sf)
+          end
+        end
+        local skip_btn = skip_confirm or skip_tpl or ui.find_text(snap.lines, SKIP_DIALOG_KEYWORDS, false)
         if skip_btn ~= nil and (last_skip_at < 0 or (now - last_skip_at) >= 0.8) then
           om.task.watch("resident_state", "skip_dialog", "常驻状态")
-          om.task.log("info", "常驻辅助：点击「" .. tostring(skip_btn.text) .. "」跳过剧情")
+          om.task.log("info", "常驻辅助：点击「" .. tostring(skip_btn.text or "skip_dialog") .. "」跳过剧情")
           om.input.click_box(skip_btn)
           last_skip_at = os.clock()
           counts.skip_dialog = counts.skip_dialog + 1
@@ -268,12 +283,14 @@ function M.run_resident(step_id, params)
         end
       end
 
-      -- 3. 自动确认快速旅行 / 传送
+      -- 3. 自动确认快速旅行 / 传送（优先 OK-WW fast_travel_custom / gray_teleport 模板）
       if not acted and auto_confirm_travel and ui.detect_danger_prompt(snap.lines) == nil then
-        local travel_btn = ui.find_text(snap.lines, TRAVEL_KEYWORDS, false)
+        local tf <close> = om.window.capture()
+        local travel_btn = (type(ui.find_travel_btn) == "function" and ui.find_travel_btn(tf))
+          or ui.find_text(snap.lines, TRAVEL_KEYWORDS, false)
         if travel_btn ~= nil and (last_travel_at < 0 or (now - last_travel_at) >= 1.2) then
           om.task.watch("resident_state", "confirm_travel", "常驻状态")
-          om.task.log("info", "常驻辅助：点击「" .. tostring(travel_btn.text) .. "」")
+          om.task.log("info", "常驻辅助：点击「" .. tostring(travel_btn.text or travel_btn.name) .. "」")
           om.input.click_box(travel_btn)
           last_travel_at = os.clock()
           counts.travel = counts.travel + 1
@@ -282,12 +299,47 @@ function M.run_resident(step_id, params)
         end
       end
 
-      -- 4. 大世界安全拾取 / 吸收交互
+      -- 4. 大世界安全拾取 / 吸收交互（1:1 参考 AutoPickTask.py：命中 [F] 模板时局部校验黑名单直接拾取植物/矿石/声骸，兼容无模板 OCR 回退）
       if not acted and auto_pickup and base.in_team_and_world(snap) then
-        local pickup_line = find_safe_pickup_prompt(snap.lines, blacklist)
-        if pickup_line ~= nil and (last_pickup_at < 0 or (now - last_pickup_at) >= 0.5) then
+        local pickup_label = nil
+        if snap.has_pick_up_f and snap.pick_up_f_box ~= nil and ui.detect_danger_prompt(snap.lines) == nil then
+          local hit = snap.pick_up_f_box
+          local rx = math.min(0.95, (hit.x or 0.5) + (hit.w or 0.02))
+          local ry = math.max(0.0, (hit.y or 0.5) - 0.02)
+          local pf <close> = om.window.capture()
+          local ok_ocr, near_lines = pcall(om.vision.ocr, pf, {
+            box = { x = rx, y = ry, w = math.min(1.0 - rx, 0.24), h = math.min(1.0 - ry, 0.14) },
+          })
+          if ok_ocr and type(near_lines) == "table" and #near_lines > 0 then
+            local blocked = false
+            local texts = {}
+            for _, nl in ipairs(near_lines) do
+              local c = ui.compact(nl.text)
+              if c ~= "" then
+                texts[#texts + 1] = c
+                for _, bad in ipairs(blacklist) do
+                  if c:find(bad, 1, true) ~= nil then
+                    blocked = true
+                    break
+                  end
+                end
+              end
+              if blocked then break end
+            end
+            if not blocked and #texts > 0 then
+              pickup_label = table.concat(texts, "/")
+            end
+          end
+        end
+        if pickup_label == nil then
+          local pickup_line = find_safe_pickup_prompt(snap.lines, blacklist)
+          if pickup_line ~= nil then
+            pickup_label = tostring(pickup_line.text)
+          end
+        end
+        if pickup_label ~= nil and (last_pickup_at < 0 or (now - last_pickup_at) >= 0.5) then
           om.task.watch("resident_state", "pickup", "常驻状态")
-          om.task.log("debug", "常驻辅助：安全交互「" .. tostring(pickup_line.text) .. "」，按 " .. (cfg.interact_key or "F"))
+          om.task.log("debug", "常驻辅助：安全交互「" .. pickup_label .. "」，按 " .. (cfg.interact_key or "F"))
           om.input.key_press(cfg.interact_key or "F")
           last_pickup_at = os.clock()
           counts.pickup = counts.pickup + 1

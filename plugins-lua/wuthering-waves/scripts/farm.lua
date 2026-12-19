@@ -372,12 +372,14 @@ function M.handle_travel_and_enter(cfg, opts)
       }
     end
 
-    -- 2. 检测地图传送按钮（「快速旅行」/「传送」）
-    local travel_btn = ui.find_text(cur.lines, TRAVEL_KEYWORDS, false)
+    -- 2. 检测地图传送按钮（1:1 对齐 OK-WW：优先 fast_travel_custom / gray_teleport 模板，未命中回退 OCR）
+    local tf <close> = om.window.capture()
+    local tpl_travel = ui.find_travel_btn(tf)
+    local travel_btn = tpl_travel or ui.find_text(cur.lines, TRAVEL_KEYWORDS, false)
     if travel_btn ~= nil then
       if last_click_at < 0 or (now - last_click_at) >= cooldown then
         om.task.progress("点击快速旅行传送")
-        om.task.log("info", "检测到传送按钮「" .. tostring(travel_btn.text) .. "」，点击传送")
+        om.task.log("info", "检测到传送按钮「" .. tostring(travel_btn.text or travel_btn.name) .. "」，点击传送")
         om.input.click_box(travel_btn)
         clicked_travel = true
         last_click_at = os.clock()
@@ -851,19 +853,41 @@ local function claim_domain_reward(opts, cfg)
   local snap = ui.capture_and_inspect()
   check_danger(snap.lines)
 
-  -- 若当前还在场地中未打开领奖框，先按 OK-WW walk_to_treasure 寻路靠近领奖晶体并按 F。
-  if not ui.has_any_text(snap.lines, { "单倍领取", "双倍领取", "领取奖励", "消耗结晶波片", "领取" }, false)
-    and snap.scene ~= "reward_popup"
-  then
+  -- 若当前还在场地中未打开领奖框，参照 OK-WW CultivationTask.claim_reward / TacetTask：
+  -- 最多尝试 2 次 walk_to_treasure + 按 F（若脚下有掉落声骸，第 1 次按 F 会先吸收声骸，第 2 次即打开波片领奖框）。
+  local function is_claim_dialog_open(s)
+    if type(s) ~= "table" then return false end
+    if s.scene == "reward_popup" then return true end
+    if read_claim_cost(s.lines) ~= nil then return true end
+    local cf <close> = om.window.capture()
+    if ui.has_claim_stamina_sign(cf) then return true end
+    return ui.has_any_text(s.lines, { "单倍领取", "双倍领取", "單倍領取", "雙倍領取", "领取奖励", "消耗结晶波片", "点结晶波片" }, false)
+  end
+
+  if not is_claim_dialog_open(snap) then
     if not is_fast_mode(cfg) then
-      om.task.progress("寻路靠近领奖晶体")
-      local reached = snap.has_pick_up_f or walk_to_treasure(cfg)
-      if reached then
-        om.task.log("info", "已到达领奖晶体旁，按 " .. interact_key .. " 打开领奖弹窗")
-        om.input.key_press(interact_key, 80)
-        wait_short(cfg, 1100)
-        snap = ui.capture_and_inspect()
-        check_danger(snap.lines)
+      for try_idx = 1, 2 do
+        om.task.check_cancelled()
+        if is_claim_dialog_open(snap) then
+          break
+        end
+        om.task.progress("寻路靠近领奖晶体")
+        local reached = snap.has_pick_up_f or walk_to_treasure(cfg)
+        if reached then
+          om.task.log("info", string.format("已到达领奖晶体旁，第 %d 次按 %s 打开领奖弹窗", try_idx, interact_key))
+          om.input.key_press(interact_key, 80)
+          om.task.wait_until(function()
+            snap = ui.capture_and_inspect()
+            check_danger(snap.lines)
+            return is_claim_dialog_open(snap)
+          end, {
+            timeout_ms = 2500,
+            interval_ms = 350,
+            stable_frames = 1,
+          })
+          snap = ui.capture_and_inspect()
+          check_danger(snap.lines)
+        end
       end
     else
       for attempt = 1, 3 do
@@ -1015,12 +1039,15 @@ function M.run_domain_loop(opts, cfg)
 
   local runs_done = 0
   local stamina_used = 0
+  local recovery_retries = 0
+  local max_recovery_retries = base.clamp_int(opts.maxRecoveryRetries, 2, 0, 5)
   local stop_reason = "完成预设轮次"
 
   om.task.watch("farm_runs", 0, "已完成轮次")
   om.task.watch("stamina_used", 0, "已用波片")
 
-  for round = 1, max_runs do
+  local round = 1
+  while round <= max_runs do
     om.task.check_cancelled()
 
     -- 1. 核对波片预算（上限与保留量）
@@ -1162,6 +1189,13 @@ function M.run_domain_loop(opts, cfg)
         wait_short(cfg, 600)
       end
       base.teleport_to_heal(cfg)
+      -- 1:1 参考 OK-WW DomainTask.farm_domain_with_recovery_loop / TacetTask：复活回血后若配置了重进函数且未超重试上限，自动从 F2 重进继续刷取。
+      if type(opts.reenter_fn) == "function" and recovery_retries < max_recovery_retries then
+        recovery_retries = recovery_retries + 1
+        om.task.log("warn", string.format("%s 角色复活回血完成，第 %d/%d 次从索拉指南重新进本续刷", label, recovery_retries, max_recovery_retries))
+        opts.reenter_fn()
+        goto continue_round
+      end
       error(string.format("%s 第 %d 轮角色倒下，已自动退本并传送至信标复活回血，本次刷取中止。", label, round))
     end
     if ui.has_any_text(post_fight.lines, { "挑战失败", "挑戰失敗" }, false) then
@@ -1230,25 +1264,54 @@ function M.run_domain_loop(opts, cfg)
     end
 
     if can_continue then
+      -- 1:1 参考 OK-WW DomainTask.rechallenge_domain / TacetTask.rechallenge_tacet：
+      -- 等待结算页淡入「重新挑战」按钮，处理「今日不再提醒 + 确认」弹窗，并等待下一轮场地加载落地后再进入下一轮。
+      local rech_btn = nil
       local after_claim = ui.capture_and_inspect()
       check_danger(after_claim.lines)
-      local rech_btn = ui.find_text(after_claim.lines, RECHALLENGE_KEYWORDS, false)
+      rech_btn = ui.find_text(after_claim.lines, RECHALLENGE_KEYWORDS, false)
+      if rech_btn == nil and not is_fast_mode(cfg) then
+        om.task.wait_until(function()
+          after_claim = ui.capture_and_inspect()
+          check_danger(after_claim.lines)
+          rech_btn = ui.find_text(after_claim.lines, RECHALLENGE_KEYWORDS, false)
+          return rech_btn ~= nil
+        end, {
+          timeout_ms = 6000,
+          interval_ms = 400,
+          stable_frames = 1,
+        })
+      end
       if rech_btn ~= nil then
         om.task.progress(string.format("%s 点击重新挑战", label))
         om.task.log("info", "点击「" .. tostring(rech_btn.text) .. "」继续下一轮")
-        om.input.click_box(rech_btn)
+        hover_click_box(rech_btn, cfg)
         wait_short(cfg, 1200)
-        -- 处理「重新挑战」可能弹出的非危险二次确认弹窗（如不再提醒/确认重新挑战）
+        -- 处理「重新挑战」可能弹出的非危险二次确认弹窗（勾选今日不再提醒 + 确认）
         if not is_fast_mode(cfg) then
           local c_snap = ui.capture_and_inspect()
           if ui.detect_danger_prompt(c_snap.lines) == nil then
             local c_btn = ui.find_text(c_snap.lines, { "确认", "确定", "確認" }, true)
             if c_btn ~= nil then
-              om.input.click_box(c_btn)
+              om.input.click(0.49, 0.55)
+              om.task.sleep(300)
+              hover_click_box(c_btn, cfg)
               wait_short(cfg, 1000)
             end
           end
+          -- 等待场地黑屏重载完成并重新回到队伍 HUD，防止黑屏期间提前按 W 或误判状态。
+          om.task.wait_until(function()
+            local r_snap = ui.capture_and_inspect()
+            return base.in_team_and_world(r_snap)
+              and not ui.has_any_text(r_snap.lines, RECHALLENGE_KEYWORDS, false)
+          end, {
+            timeout_ms = 60000,
+            interval_ms = 450,
+            stable_frames = 2,
+          })
+          wait_short(cfg, 800)
         end
+        round = round + 1
       else
         stop_reason = "未识别到重新挑战按钮，结束循环"
         om.task.log("warn", stop_reason)
@@ -1257,6 +1320,7 @@ function M.run_domain_loop(opts, cfg)
     else
       break
     end
+    ::continue_round::
   end
 
   -- 6. 退出副本并返回大世界（若在副本场地内则按 ESC 并确认退出副本）
@@ -1354,8 +1418,11 @@ function M.run_farm_simulation(step_id, params)
     local raw_target = type(params.target) == "string" and params.target or "贝币"
     local mapped = SIMULATION_TARGET_MAP[raw_target] or SIMULATION_TARGET_MAP[string.lower(raw_target)] or raw_target
 
-    M.open_material_category({ "模拟领域", "模擬領域", "模拟领", "产出经验材料" }, CATEGORY_FALLBACK_Y.moni, cfg)
-    M.find_and_enter_target(mapped, 4, cfg)
+    local function enter_sim()
+      M.open_material_category({ "模拟领域", "模擬領域", "模拟领", "产出经验材料" }, CATEGORY_FALLBACK_Y.moni, cfg)
+      M.find_and_enter_target(mapped, 4, cfg)
+    end
+    enter_sim()
 
     return M.run_domain_loop({
       maxRuns = params.maxRuns,
@@ -1366,6 +1433,7 @@ function M.run_farm_simulation(step_id, params)
       returnToWorld = params.returnToWorld ~= false,
       skipClaim = params.skipClaim == true,
       teamPreset = params.teamPreset,
+      reenter_fn = enter_sim,
       domainLabel = "模拟领域(" .. mapped .. ")",
     }, cfg)
   end)
@@ -1381,8 +1449,11 @@ function M.run_farm_forgery(step_id, params)
     base.require_input_ready(ready)
 
     local target_name = type(params.targetName) == "string" and params.targetName or ""
-    M.open_material_category({ "凝素领域", "凝素領域", "凝素领", "产出武器及技能材料" }, CATEGORY_FALLBACK_Y.ningsu, cfg)
-    M.find_and_enter_target(target_name, 8, cfg)
+    local function enter_forgery()
+      M.open_material_category({ "凝素领域", "凝素領域", "凝素领", "产出武器及技能材料" }, CATEGORY_FALLBACK_Y.ningsu, cfg)
+      M.find_and_enter_target(target_name, 8, cfg)
+    end
+    enter_forgery()
 
     return M.run_domain_loop({
       maxRuns = params.maxRuns,
@@ -1393,6 +1464,7 @@ function M.run_farm_forgery(step_id, params)
       returnToWorld = params.returnToWorld ~= false,
       skipClaim = params.skipClaim == true,
       teamPreset = params.teamPreset,
+      reenter_fn = enter_forgery,
       domainLabel = target_name ~= "" and ("凝素领域(" .. target_name .. ")") or "凝素领域",
     }, cfg)
   end)
@@ -1408,8 +1480,11 @@ function M.run_farm_tacet(step_id, params)
     base.require_input_ready(ready)
 
     local target_name = type(params.targetName) == "string" and params.targetName or ""
-    M.open_material_category({ "无音清剿", "無音清剿" }, CATEGORY_FALLBACK_Y.wuyin, cfg)
-    M.find_and_enter_target(target_name, 10, cfg)
+    local function enter_tacet()
+      M.open_material_category({ "无音清剿", "無音清剿" }, CATEGORY_FALLBACK_Y.wuyin, cfg)
+      M.find_and_enter_target(target_name, 10, cfg)
+    end
+    enter_tacet()
 
     return M.run_domain_loop({
       maxRuns = params.maxRuns,
@@ -1422,6 +1497,7 @@ function M.run_farm_tacet(step_id, params)
       teamPreset = params.teamPreset,
       requireStartInteract = false,
       isOpenWorld = true,
+      reenter_fn = enter_tacet,
       domainLabel = target_name ~= "" and ("无音区(" .. target_name .. ")") or "无音区",
     }, cfg)
   end)

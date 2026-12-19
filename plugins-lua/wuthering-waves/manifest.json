@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.23",
+  "version": "0.4.24",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.23：严格对齐 OK-WW TacetTask/CultivationTask 无音区与强敌进场直接中键锁敌开战、多波次续战与索拉指南滚动条定位）。",
-  "releaseNotes": "0.4.23 修复 0.4.22 误将 in_realm 作为 [F] 开启水晶判定导致无音区进场寻找 [F] 报错的问题：严格对照 OK-WW TacetTask.py 与 CultivationTask.py，仅模拟领域与凝素领域触发 [F] 开启挑战，无音区、讨伐强敌、战歌重奏、残象聚落进场直接中键锁敌开打，并补齐无音区多波次刷新续战检测。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.24：补齐 OK-WW 全部 38 张核心 UI/流程模板共 177 项特征，加固战斗动画与切人防卡死、波片弹窗判定与残象/梦魇聚落流程）。",
+  "releaseNotes": "0.4.24 导入并注册 OK-WW 38 张核心 UI/流程模板（world_earth_icon / illusive_realm_exit / gray_book_quest / gray_book_boss / boss_proceed / fast_travel_custom / gray_teleport / confirm_btn / cancel_button / gray_confirm_exit_button / claim_stamina_sign / skip_dialog* / echo_select_all / garden_*，总计 177 项特征）；ui.lua / base.lua / farm.lua / benefits.lua / resident.lua 优先走局部 ROI 模板匹配并保留 OCR 兜底；修复正常波片消耗弹窗误触发危险词拦截、combat.lua 技能/大招演出与切人阵亡中断超时上限，对齐 NightmareNestTask X/Y 进度解析与不可达跳过。",
   "capabilities": {
     "capture": [
       "wgc",

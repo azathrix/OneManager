@@ -1242,11 +1242,16 @@ function M.build_context(cfg, stop_fn, state)
       end
       if has_anim then
         if not is_in_team() then
+          local af = M.get_frame(st)
+          if af ~= nil and ui.has_revive_popup(af) then
+            st.in_liberation = false
+            return false, 0, false
+          end
           st.in_liberation = true
           if anim_start == 0 then
             anim_start = now
           end
-          the_timeout = 15.0
+          the_timeout = math.min(6.5, math.max(the_timeout, anim_min + 2.0))
           if click_f and (now - anim_start) >= anim_min and (now - last_f) >= 0.1 then
             press(keys.interact, 0)
             last_f = now
@@ -1396,6 +1401,11 @@ function M.build_context(cfg, stop_fn, state)
       local now = st.now_fn()
       local in_team = is_in_team()
       if not in_team then
+        local lf = M.get_frame(st)
+        if lf ~= nil and ui.has_revive_popup(lf) then
+          st.in_liberation = false
+          return false
+        end
         if not anim_started then
           anim_started = true
           st.in_liberation = true
@@ -1588,10 +1598,16 @@ function M.build_context(cfg, stop_fn, state)
         switched = true
         break
       end
-      -- 变奏演出动画期间队标短暂隐藏：暂停狂按切人+普攻，短睡等待恢复
       if not in_team then
+        local sf = M.get_frame(st)
+        if sf ~= nil and ui.has_revive_popup(sf) then
+          break
+        end
         sleep(90)
       else
+        if (st.now_fn() - start_t) > 2.2 then
+          break
+        end
         press(target_key, 100)
         press(keys.basic, 60)
       end

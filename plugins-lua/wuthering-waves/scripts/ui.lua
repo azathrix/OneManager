@@ -118,6 +118,8 @@ local GUIDE_MENU_KEYWORDS = {
   "战歌重奏",
   "无音清剿",
   "残象聚落",
+  "梦魇祓除",
+  "夢魘祓除",
   "所需材料",
   "声骸培养",
   "周期挑战",
@@ -246,11 +248,28 @@ function M.has_any_text(lines, patterns, exact)
   return M.find_text(lines, patterns, exact) ~= nil
 end
 
---- 防误触保护：检测消费/商城/邮件附件等危险提示词，命中时返回文本。
+--- 防误触保护：检测消费/商城/补充体力等危险提示词，命中时返回文本。
+-- 注意：副本正常领奖弹窗「领取奖励需消耗 40/60 点结晶波片」属于预期波片结算，不能当作星声/商城危险词误杀。
 function M.detect_danger_prompt(lines)
-  local hit = M.find_text(lines, DANGER_KEYWORDS, false)
-  if hit then
-    return hit.text
+  if type(lines) ~= "table" then
+    return nil
+  end
+  for _, line in ipairs(lines) do
+    if type(line) == "table" and matches_any(line.text, DANGER_KEYWORDS, false) then
+      local c = M.compact(line.text)
+      local is_normal_waveplate_claim = (c:find("结晶波片", 1, true) ~= nil or c:find("結晶波片", 1, true) ~= nil)
+        and c:find("补充", 1, true) == nil
+        and c:find("補充", 1, true) == nil
+        and c:find("星声", 1, true) == nil
+        and c:find("星聲", 1, true) == nil
+        and c:find("购买", 1, true) == nil
+        and c:find("充值", 1, true) == nil
+        and c:find("溶剂", 1, true) == nil
+        and c:find("单质", 1, true) == nil
+      if not is_normal_waveplate_claim then
+        return line.text
+      end
+    end
   end
   return nil
 end
@@ -502,7 +521,24 @@ local HUD_BOX_ANCHORS = {
   char_2_badge = { "top", "right" },
   char_3_badge = { "top", "right" },
   in_realm_exit = { "top", "left" },
+  illusive_realm_exit = { "top", "left" },
+  world_earth_icon = { "top", "left" },
   in_challenge_p = { "top", "left" },
+  gray_book_quest = { "top", "left" },
+  gray_book_boss = { "top", "left" },
+  gray_book_boss_highlight = { "top", "left" },
+  skip_dialog = { "top", "left" },
+  skip_dialog_new = { "top", "left" },
+  fast_travel_custom = { "bottom", "right" },
+  gray_teleport = { "bottom", "right" },
+  confirm_btn_hcenter_vcenter = { "center", "center" },
+  confirm_btn_highlight_hcenter_vcenter = { "center", "center" },
+  cancel_button_hcenter_vcenter = { "center", "center" },
+  cancel_button_highlight_hcenter_vcenter = { "center", "center" },
+  gray_confirm_exit_button = { "center", "center" },
+  claim_cancel_button_hcenter_vcenter = { "center", "center" },
+  claim_stamina_sign = { "center", "center" },
+  echo_select_all = { "bottom", "left" },
   box_concerto = { "bottom", "center" },
   box_forte_full = { "bottom", "center" },
   box_resonance = { "bottom", "right" },
@@ -716,16 +752,85 @@ function M.detect_dead_team_slots(frame, badge_scores)
   return dead
 end
 
-local function is_in_realm(frame)
-  local ok_feat = pcall(om.asset.feature, "in_realm_exit")
-  if not ok_feat then
-    return false
+local function find_feature_first(frame, names, opts)
+  if frame == nil or type(names) ~= "table" then
+    return nil
   end
-  local q = { max_results = 1 }
-  local abox = M.feature_box("in_realm_exit", frame)
+  opts = type(opts) == "table" and opts or {}
+  for _, name in ipairs(names) do
+    if pcall(om.asset.feature, name) then
+      local q = { max_results = opts.max_results or 1 }
+      if opts.threshold ~= nil then q.threshold = opts.threshold end
+      local abox = opts.box or M.feature_box(name, frame)
+      if abox ~= nil then q.box = abox end
+      local ok, matched = pcall(om.vision.find_template, frame, name, q)
+      if ok and type(matched) == "table" and #matched > 0 then
+        local hit = matched[1]
+        hit.name = name
+        return hit
+      end
+    end
+  end
+  return nil
+end
+
+local function is_in_realm(frame)
+  if find_feature_first(frame, { "in_realm_exit", "illusive_realm_exit" }) ~= nil then
+    return true
+  end
+  return false
+end
+
+--- 1:1 对应 OK-WW BaseWWTask.in_world 的地球图标判定。
+function M.has_world_earth(frame)
+  return find_feature_first(frame, { "world_earth_icon" }) ~= nil
+end
+
+--- 1:1 对应 OK-WW BaseWWTask.click_confirm / cancel / exit 弹窗模板判定。
+function M.find_confirm_btn(frame)
+  return find_feature_first(frame, { "confirm_btn_hcenter_vcenter", "confirm_btn_highlight_hcenter_vcenter" })
+end
+
+function M.find_cancel_btn(frame)
+  return find_feature_first(frame, { "cancel_button_hcenter_vcenter", "cancel_button_highlight_hcenter_vcenter" })
+end
+
+function M.find_exit_confirm_btn(frame)
+  return find_feature_first(frame, { "gray_confirm_exit_button", "confirm_btn_hcenter_vcenter", "confirm_btn_highlight_hcenter_vcenter" })
+end
+
+function M.find_travel_btn(frame)
+  return find_feature_first(frame, { "fast_travel_custom", "gray_teleport" })
+end
+
+function M.find_book_tab(frame, kind)
+  if kind == "activity" then
+    return find_feature_first(frame, { "gray_book_quest" })
+  elseif kind == "material" then
+    return find_feature_first(frame, { "gray_book_boss", "gray_book_boss_highlight" })
+  end
+  return nil
+end
+
+function M.find_boss_proceed_buttons(frame)
+  if frame == nil or not pcall(om.asset.feature, "boss_proceed") then
+    return {}
+  end
+  local q = { max_results = 8, threshold = 0.78 }
+  local abox = M.feature_box("boss_proceed", frame)
   if abox ~= nil then q.box = abox end
-  local ok, matched = pcall(om.vision.find_template, frame, "in_realm_exit", q)
-  return ok and type(matched) == "table" and #matched > 0
+  local ok, matched = pcall(om.vision.find_template, frame, "boss_proceed", q)
+  if not ok or type(matched) ~= "table" then
+    return {}
+  end
+  table.sort(matched, function(a, b)
+    return (tonumber(a.y) or 0) < (tonumber(b.y) or 0)
+  end)
+  return matched
+end
+
+function M.has_claim_stamina_sign(frame)
+  return find_feature_first(frame, { "claim_stamina_sign" }) ~= nil
 end
 
 --- 检测画面中央偏右是否出现白色 [F] 交互键模板（1:1 参考 OK-WW find_f_with_text）。
@@ -848,6 +953,16 @@ function M.has_revive_popup(frame)
   if abox ~= nil then q.box = abox end
   local ok, matched = pcall(om.vision.find_template, frame, "revive_confirm_hcenter_vcenter", q)
   return ok and type(matched) == "table" and #matched > 0
+end
+
+--- 1:1 参考 OK-WW SkipBaseTask.find_skip：通过左上角跳过图标模板快速定位剧情跳过按钮。
+function M.find_skip_dialog(frame)
+  return find_feature_first(frame, { "skip_dialog", "skip_dialog_new" }, { threshold = 0.76 })
+end
+
+--- 1:1 参考 OK-WW SkipBaseTask.skip_confirm：定位跳过确认按钮模板。
+function M.find_skip_confirm(frame)
+  return find_feature_first(frame, { "skip_quest_confirm", "skip_quest_confirm_new" }, { threshold = 0.76 })
 end
 
 --- 检测右侧未锁敌白骷髅图标（兼容 1080p / 4K / 1600x900 / 云游戏变体）。

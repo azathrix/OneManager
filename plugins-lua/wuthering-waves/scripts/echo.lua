@@ -115,52 +115,96 @@ local function dismiss_forbidden_stamina_claim(snap, cfg)
   return false
 end
 
---- 在大世界场地中寻找「吸收」提示并按 F 吸收声骸（绝不点击波片领奖）。
+--- 在大世界场地中寻找「吸收」提示并按 F 吸收声骸（1:1 参考 OK-WW walk_find_echo + run_in_circle_to_find_echo，绝不点击波片领奖）。
 local function search_and_absorb_echo(cfg, max_steps)
   local steps = base.clamp_int(max_steps, 4, 1, 8)
   local absorbed = 0
+  local fast = is_fast_mode(cfg)
+  local interact_key = cfg.interact_key or "F"
 
-  for i = 1, steps do
-    om.task.check_cancelled()
+  local function try_absorb_current()
     local snap = ui.capture_and_inspect()
     check_danger(snap.lines)
     if dismiss_forbidden_stamina_claim(snap, cfg) then
       snap = ui.capture_and_inspect()
     end
-
-    if ui.has_any_text(snap.lines, ABSORB_KEYWORDS, false) then
-      om.task.progress("检测到声骸吸收提示，按 " .. (cfg.interact_key or "F") .. " 吸收")
-      om.task.log("info", "检测到「吸收」交互提示，按 " .. (cfg.interact_key or "F") .. " 吸收声骸")
-      om.input.key_press(cfg.interact_key or "F")
+    local has_absorb = ui.has_any_text(snap.lines, ABSORB_KEYWORDS, false)
+    if not has_absorb and not fast then
+      local frame <close> = om.window.capture()
+      if ui.find_f_with_text(frame, ABSORB_KEYWORDS, { scroll_if_below = true }) ~= nil then
+        has_absorb = true
+      end
+    end
+    if has_absorb then
+      om.task.progress("检测到声骸吸收提示，按 " .. interact_key .. " 吸收")
+      om.task.log("info", "检测到「吸收」交互提示，按 " .. interact_key .. " 吸收声骸")
+      om.input.key_press(interact_key, 80)
       wait_short(cfg, 800)
-
-      -- 再次确认未误触打开消耗波片领奖弹窗
       local after = ui.capture_and_inspect()
       if dismiss_forbidden_stamina_claim(after, cfg) then
         om.task.log("warn", "按 F 后弹出波片领奖界面，已取消关闭且不计作吸收")
-      else
-        absorbed = absorbed + 1
+        return false
       end
-    elseif i < steps then
-      -- 小步前移并微调视角寻找声骸掉落
-      om.input.hold_key("W", is_fast_mode(cfg) and 150 or 550)
-      wait_short(cfg, 350)
+      absorbed = absorbed + 1
+      return true
+    end
+    return false
+  end
+
+  if fast then
+    for i = 1, steps do
+      om.task.check_cancelled()
+      if not try_absorb_current() and i < steps then
+        om.input.hold_key("W", 150)
+        wait_short(cfg, 350)
+      end
+    end
+    return absorbed
+  end
+
+  -- 1. 原地直接检查
+  if try_absorb_current() then
+    return absorbed
+  end
+
+  -- 2. 1:1 参考 OK-WW BaseWWTask.walk_find_echo + BaseCombatTask.run_in_circle_to_find_echo：
+  -- 边按方向键边轮询 pick_up_f 模板，一旦出现 [F] 立即抬键停步，防止冲过声骸。
+  local search_plan = {
+    { "W", 2200 },
+    { "S", 1300 },
+    { "A", 900 },
+    { "W", 1200 },
+    { "D", 1500 },
+    { "S", 1500 },
+  }
+  for idx = 1, math.min(#search_plan, steps + 2) do
+    om.task.check_cancelled()
+    local dir, ms = search_plan[idx][1], search_plan[idx][2]
+    om.input.hold_key(dir, ms, function()
+      local f <close> = om.window.capture()
+      return ui.find_pick_up_f(f) == nil
+    end)
+    om.task.sleep(220)
+    if try_absorb_current() then
+      break
     end
   end
 
   return absorbed
 end
 
---- 解析残象聚落当前页中的未完成目标行。
-local function find_pending_nightmare_row(lines, want_name)
+--- 解析残象聚落 / 梦魇祓除当前页中的未完成目标行（1:1 参考 OK-WW NightmareNestTask.find_nest：识别 0/36、0/24、0/48、0/41 及已完成文本，跳过不可达缓存）。
+local function find_pending_nightmare_row(lines, want_name, unreachable_keys, tab_tag)
   if type(lines) ~= "table" then
     return nil
   end
   local want = type(want_name) == "string" and ui.compact(want_name) or ""
+  unreachable_keys = type(unreachable_keys) == "table" and unreachable_keys or {}
 
   local buttons = {}
   for _, line in ipairs(lines) do
     if type(line) == "table" and box_center_x(line) >= 0.70 and box_center_y(line) >= 0.18
+      and box_center_y(line) <= 0.88
       and ui.has_any_text({ line }, PROCEED_KEYWORDS, false)
     then
       buttons[#buttons + 1] = line
@@ -182,6 +226,14 @@ local function find_pending_nightmare_row(lines, want_name)
         if ui.has_any_text({ line }, NIGHTMARE_DONE_KEYWORDS, false) then
           done = true
         end
+        -- 识别「已击败残象：X/Y」或「X/36」进度：X >= Y 视为今日已清理完毕（1:1 对齐 NightmareNestTask.py:239 & CultivationTask.py:71）
+        local cur_n, tot_n = c:match("(%d+)/(%d+)")
+        if cur_n ~= nil and tot_n ~= nil then
+          local cn, tn = tonumber(cur_n), tonumber(tot_n)
+          if cn ~= nil and tn ~= nil and tn >= 10 and cn >= tn then
+            done = true
+          end
+        end
         if want ~= "" and c:find(want, 1, true) ~= nil then
           name_matched = true
         end
@@ -191,10 +243,13 @@ local function find_pending_nightmare_row(lines, want_name)
       end
     end
 
-    if not done and name_matched then
+    local title = #row_texts > 0 and table.concat(row_texts, " ") or "残象聚落"
+    local cache_key = tostring(tab_tag or "nest") .. ":" .. ui.compact(title):gsub("[%d/／:：]+", "")
+    if not done and name_matched and not unreachable_keys[cache_key] then
       return {
-        title = #row_texts > 0 and table.concat(row_texts, " ") or "残象聚落",
+        title = title,
         button = btn,
+        cache_key = cache_key,
       }
     end
   end
@@ -202,12 +257,13 @@ local function find_pending_nightmare_row(lines, want_name)
   return nil
 end
 
---- 导出任务：梦魇/残象聚落刷取（扫描最多两页未完成聚落 -> 传送 -> 战斗 -> 吸收 -> 回大世界）。
+--- 导出任务：梦魇/残象聚落刷取（1:1 参考 OK-WW NightmareNestTask：覆盖残象聚落 + 梦魇祓除两页滚动条扫描、不可达跳过、进场接敌、吸收与副本退出）。
 function M.run_farm_nightmare(step_id, params)
   params = type(params) == "table" and params or {}
   local cfg = base.read_settings()
   local target_name = type(params.targetName) == "string" and params.targetName or ""
   local max_runs = base.clamp_int(params.maxRuns, 5, 1, 20)
+  local fast = is_fast_mode(cfg)
 
   return run_step_wrapper(step_id, "扫描并清理残象聚落", function()
     local ready = om.window.ensure_ready()
@@ -220,26 +276,47 @@ function M.run_farm_nightmare(step_id, params)
 
     local cleared = 0
     local total_absorbed = 0
+    local unreachable_keys = {}
     om.task.watch("nightmare_cleared", 0, "已清理聚落数")
     om.task.watch("echo_absorbed", 0, "已吸收声骸数")
 
+    local categories = fast
+      and { { keywords = { "残象聚落", "殘象聚落" }, y = 0.74, scroll_y = 0.8806, tag = "canxiang" } }
+      or {
+        { keywords = { "残象聚落", "殘象聚落" }, y = 0.74, scroll_y = 0.8806, tag = "canxiang" },
+        { keywords = { "梦魇祓除", "夢魘祓除", "梦魔祓除" }, y = 0.84, scroll_y = 0.54, tag = "mengyan" },
+      }
+
     for round = 1, max_runs do
       om.task.check_cancelled()
-      local snap = farm.open_material_category({ "残象聚落", "殘象聚落" }, 0.83, cfg)
-
-      -- 最多扫描两页查找未完成聚落
       local picked = nil
-      for page = 1, 2 do
-        picked = find_pending_nightmare_row(snap.lines, target_name)
+
+      for _, cat in ipairs(categories) do
+        local ok_cat, snap = pcall(farm.open_material_category, cat.keywords, cat.y, cfg)
+        if ok_cat and type(snap) == "table" then
+          for page = 1, 2 do
+            picked = find_pending_nightmare_row(snap.lines, target_name, unreachable_keys, cat.tag .. "_p" .. page)
+            if picked ~= nil then
+              break
+            end
+            if page == 1 then
+              om.task.progress("聚落列表翻页扫描第 2 页")
+              if fast then
+                om.input.scroll(0.66, 0.55, -6)
+                wait_short(cfg, 700)
+              else
+                pcall(om.input.move, 0.973, cat.scroll_y)
+                om.task.sleep(35)
+                om.input.click(0.973, cat.scroll_y)
+                wait_short(cfg, 850)
+              end
+              snap = ui.capture_and_inspect()
+              check_danger(snap.lines)
+            end
+          end
+        end
         if picked ~= nil then
           break
-        end
-        if page == 1 then
-          om.task.progress("残象聚落翻页扫描第 2 页")
-          om.input.scroll(0.66, 0.55, -6)
-          wait_short(cfg, 700)
-          snap = ui.capture_and_inspect()
-          check_danger(snap.lines)
         end
       end
 
@@ -248,39 +325,83 @@ function M.run_farm_nightmare(step_id, params)
           base.ensure_main({ esc = true, max_esc_attempts = 5 }, cfg)
           return {
             status = "skipped",
-            message = "未检测到未完成的残象聚落（均已完成或未匹配目标），已跳过",
+            message = "未检测到未完成的残象/梦魇聚落（均已完成或不可达），已跳过",
           }
         end
         break
       end
 
       om.task.progress(string.format("前往残象聚落（%d/%d）：%s", round, max_runs, picked.title))
-      om.task.log("info", "点击残象聚落「" .. picked.title .. "」的「" .. tostring(picked.button.text) .. "」")
+      om.task.log("info", "点击聚落「" .. picked.title .. "」的「" .. tostring(picked.button.text) .. "」")
+      pcall(om.input.move, box_center_x(picked.button), box_center_y(picked.button))
+      if not fast then om.task.sleep(50) end
       om.input.click_box(picked.button)
-      wait_short(cfg, 800)
-      farm.handle_travel_and_enter(cfg)
+      wait_short(cfg, 850)
+
+      local ok_enter, enter_err = pcall(farm.handle_travel_and_enter, cfg)
+      if not ok_enter then
+        if om.error_kind(enter_err) == "cancelled" then
+          error(enter_err)
+        end
+        -- 1:1 参考 NightmareNestTask._travel_to_nest_or_skip：未解锁或传送灰色不可达时记入黑名单跳过，绝不卡死整轮任务。
+        om.task.log("warn", "聚落「" .. picked.title .. "」未解锁或传送未落地，标记跳过该点：" .. tostring(enter_err))
+        unreachable_keys[picked.cache_key] = true
+        pcall(base.ensure_main, { esc = true, max_esc_attempts = 5 }, cfg)
+        goto next_nightmare_round
+      end
+
+      local arena_snap = ui.capture_and_inspect()
+      local entered_realm = arena_snap.in_realm == true
+      if not fast and not entered_realm then
+        -- 1:1 参考 NightmareNestTask.py:102-106：大世界传送落地后若有 [F] 启动交互先按 F，再向 W 走近怪群并中键锁敌。
+        if arena_snap.has_pick_up_f then
+          om.input.key_press(cfg.interact_key or "F", 80)
+          om.task.sleep(1000)
+        end
+        om.input.hold_key("W", 2200, function()
+          om.input.click(0.5, 0.5, { button = "middle" })
+          local wf <close> = om.window.capture()
+          return not (type(combat.is_in_combat) == "function" and combat.is_in_combat(wf))
+        end)
+      elseif not fast then
+        om.input.click(0.5, 0.5, { button = "middle" })
+      end
 
       om.task.progress("清理残象聚落战斗中：" .. picked.title)
       combat.run_fight({
         max_duration_ms = 120000,
         team_preset = params.teamPreset,
+        is_open_world = not entered_realm,
         stop_when = function(_frame, lines)
-          local cur_lines = type(lines) == "table" and lines or ui.capture_and_inspect().lines
-          return ui.has_any_text(cur_lines, ABSORB_KEYWORDS, false)
-            or ui.has_any_text(cur_lines, NIGHTMARE_DONE_KEYWORDS, false)
+          if fast then
+            local cur_lines = type(lines) == "table" and lines or ui.capture_and_inspect().lines
+            return ui.has_any_text(cur_lines, ABSORB_KEYWORDS, false)
+              or ui.has_any_text(cur_lines, NIGHTMARE_DONE_KEYWORDS, false)
+          end
+          if type(lines) == "table" then
+            return ui.has_any_text(lines, NIGHTMARE_DONE_KEYWORDS, false)
+          end
+          return false
         end,
       })
 
       local absorbed = search_and_absorb_echo(cfg, 4)
       cleared = cleared + 1
       total_absorbed = total_absorbed + absorbed
+      unreachable_keys[picked.cache_key] = true
       om.task.watch("nightmare_cleared", cleared, "已清理聚落数")
       om.task.watch("echo_absorbed", total_absorbed, "已吸收声骸数")
+
+      -- 1:1 参考 NightmareNestTask.py:160：通过编队进本的聚落实例需按 ESC 确认退本后再开下一轮 F2。
+      if entered_realm and not fast then
+        base.ensure_main({ esc = true, allow_in_realm = false, max_esc_attempts = 6 }, cfg)
+      end
 
       -- 指定单一目标时完成一次即可退出
       if target_name ~= "" then
         break
       end
+      ::next_nightmare_round::
     end
 
     base.ensure_main({ esc = true, max_esc_attempts = 5 }, cfg)
@@ -319,16 +440,27 @@ function M.run_farm_4c(step_id, params)
     for round = 1, max_runs do
       om.task.check_cancelled()
 
-      -- 每轮通过索拉指南定位首领并传送进入（或战歌重奏直接点击重新挑战）
+      -- 每轮通过索拉指南定位首领并传送进入；副本内（如战歌重奏 0 波片刷 4C，参考 FarmEchoTask.py:170-177）直接按 ESC -> 点击左侧「重新挑战」原地重开。
       local need_travel = true
       if round > 1 and use_weekly_boss then
         local cur = ui.capture_and_inspect()
         dismiss_forbidden_stamina_claim(cur, cfg)
         local rech = ui.find_text(cur.lines, { "重新挑战", "再次挑战" }, false)
+        if rech == nil and not is_fast_mode(cfg) and cur.in_realm then
+          om.input.key_press(cfg.back_key)
+          wait_short(cfg, 900)
+          cur = ui.capture_and_inspect()
+          rech = ui.find_text(cur.lines, { "重新挑战", "再次挑战" }, false)
+        end
         if rech ~= nil then
-          om.task.log("info", "战歌重奏点击「" .. tostring(rech.text) .. "」继续下一轮")
+          om.task.log("info", "战歌重奏点击「" .. tostring(rech.text) .. "」零波片原地重开下一轮")
           om.input.click_box(rech)
-          wait_short(cfg, 1800)
+          wait_short(cfg, 2000)
+          if not is_fast_mode(cfg) then
+            om.task.wait_until(function()
+              return base.in_team_and_world(ui.capture_and_inspect())
+            end, { timeout_ms = 60000, interval_ms = 450, stable_frames = 2 })
+          end
           need_travel = false
         end
       end

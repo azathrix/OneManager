@@ -175,7 +175,10 @@ local function try_open_echo_box_for_daily(cfg)
   if use_btn ~= nil then
     om.input.click_box(use_btn)
     om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 900)
-    dismiss_reward_popup(cfg)
+    ui.dismiss_reward_popup(cfg.back_key, {
+      timeout_ms = cfg.step_timeout_ms,
+      interval_ms = cfg.sample_interval_ms,
+    })
     base.ensure_main({ esc = true }, cfg)
     om.task.log("info", "已开启 1 个声骸箱补活跃度")
     return true
@@ -234,7 +237,10 @@ function M.run_claim_daily(step_id, params)
       om.task.sleep(math.min(cfg.sample_interval_ms or 500, 700))
       local m_snap = ui.capture_and_inspect()
       if m_snap.scene == "reward_popup" then
-        dismiss_reward_popup(cfg)
+        ui.dismiss_reward_popup(cfg.back_key, {
+          timeout_ms = cfg.step_timeout_ms,
+          interval_ms = cfg.sample_interval_ms,
+        })
         om.task.sleep(cfg.sample_interval_ms or 500)
         verify_snap = ui.capture_and_inspect()
         act = verify_snap.activity or ui.parse_activity(verify_snap.lines)

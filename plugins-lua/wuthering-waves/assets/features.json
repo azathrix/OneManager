@@ -1768,10 +1768,10 @@
     "has_target_cloud": {
       "template": "templates/okww/has_target_cloud.png",
       "box": {
-        "x": 0.74875,
-        "y": 0.887778,
-        "w": 0.013125,
-        "h": 0.024444
+        "x": 0.74375,
+        "y": 0.883333,
+        "w": 0.025,
+        "h": 0.038889
       },
       "threshold": 0.8,
       "refWidth": 1600,
@@ -4491,10 +4491,10 @@
     "has_target_169": {
       "template": "templates/okww/has_target_169.png",
       "box": {
-        "x": 0,
-        "y": 0,
-        "w": 1,
-        "h": 1
+        "x": 0.746875,
+        "y": 0.885556,
+        "w": 0.016875,
+        "h": 0.03
       },
       "threshold": 0.8,
       "refWidth": 1600,
@@ -4838,10 +4838,10 @@
     "no_target_169": {
       "template": "templates/okww/no_target_169.png",
       "box": {
-        "x": 0.74875,
-        "y": 0.887778,
-        "w": 0.013125,
-        "h": 0.024444
+        "x": 0.746875,
+        "y": 0.885556,
+        "w": 0.016875,
+        "h": 0.03
       },
       "threshold": 0.8,
       "refWidth": 1600,

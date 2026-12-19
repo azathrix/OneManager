@@ -340,7 +340,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.31");
+    assert_eq!(pkg.manifest.version, "0.4.32");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 18);
@@ -3809,7 +3809,7 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     let manifest_json: Value =
         serde_json::from_str(&fs::read_to_string(pack_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest_json["version"], "0.4.31");
+    assert_eq!(manifest_json["version"], "0.4.32");
     let fields = manifest_json["settingsSchema"]["fields"]
         .as_array()
         .expect("settingsSchema.fields 应为数组");
@@ -4578,4 +4578,251 @@ fn wuthering_combat_pin_frame_prevents_use_after_close() {
     req.scripts_dir = Some(pack_dir.join("scripts"));
     let res = om_engine::lua::run_inline_script(script, req).unwrap();
     assert!(res.success, "pin_frame 回归测试失败：{}", res.message);
+}
+
+#[test]
+fn wuthering_combat_no_combat_signal_grace_period() {
+    let pack_dir = wuthering_pack_dir();
+    let script = r#"
+      local combat = require("combat")
+      local ui = require("ui")
+      local char_logic = require("char_logic")
+
+      -- 模拟实机时钟与无信号闪断
+      local t = 100.0
+      local orig_mono = om.task.monotonic_ms
+      local orig_clock = os.clock
+      local orig_sleep = om.task.sleep
+      local orig_is_in_team = ui.is_in_team
+      local orig_revive = ui.has_revive_popup
+      local orig_locked = ui.has_locked_target
+      local orig_long = ui.has_target_enemy_long
+      local orig_no_target = ui.has_no_target
+      local orig_ocr = ui.ocr_lines
+      local orig_classify = ui.classify_scene
+      local orig_find_text = ui.find_text
+      local orig_perform = char_logic.perform
+      local orig_wait_switch = char_logic.wait_switch
+
+      om.task.monotonic_ms = function() return math.floor(t * 1000.0 + 0.5) end
+      os.clock = function() return t end
+      om.task.sleep = function(ms) t = t + (tonumber(ms) or 0) / 1000.0 end
+      ui.has_revive_popup = function() return false end
+      ui.has_locked_target = function() return false end
+      ui.has_target_enemy_long = function() return false end
+      ui.has_no_target = function() return false end
+      ui.ocr_lines = function() return {} end
+      ui.classify_scene = function() return "unknown" end
+      ui.find_text = function() return nil end
+      char_logic.wait_switch = function() end
+
+      local function run_case(in_team_fn, settle_fn, extra_opts)
+        t = 100.0
+        ui.is_in_team = in_team_fn
+        ui.find_text = settle_fn or function() return nil end
+        char_logic.perform = function()
+          t = t + 0.4
+          return true
+        end
+        local opts = {
+          max_sec = 8.0,
+          check_interval_sec = 0.2,
+          idle_frames = 0,
+          auto_lock = false,
+          no_combat_signal_grace_sec = 3.5,
+          is_real_mode = true,
+          team = { { id = "generic", name = "测试", index = 1, is_current_char = true } },
+        }
+        if extra_opts then
+          for k, v in pairs(extra_opts) do opts[k] = v end
+        end
+        return combat.run_fight(opts)
+      end
+
+      -- 场景 1：前 1.6s 连续无队标/无信号（模拟切人或特效闪烁），随后队标恢复并在 t=105.0s 触发 stop_when，不能误判 no_combat_signal
+      local res1 = run_case(
+        function()
+          if t < 101.6 then return false, nil, 0, {} end
+          return true, 1, 3, { false, true, true }
+        end,
+        nil,
+        {
+          stop_when = function()
+            if t >= 105.0 then return true, "custom_done" end
+            return false
+          end,
+        }
+      )
+      assert(res1.finished and res1.reason == "custom_done",
+        "单帧/短暂无信号不应提前结束，实际：" .. tostring(res1.reason) .. " t=" .. tostring(t))
+
+      -- 场景 2：持续无队标/无信号达到 3.5s 后必须干净退出为 no_combat_signal
+      local res2 = run_case(function() return false, nil, 0, {} end)
+      assert(res2.finished and res2.reason == "no_combat_signal",
+        "持续无信号超过宽限期应以 no_combat_signal 结束，实际：" .. tostring(res2.reason))
+      assert((t - 100.0) >= 3.5 and (t - 100.0) < 6.0, "宽限期退出时间异常：" .. tostring(t - 100.0))
+
+      -- 场景 3：明确的结算关键字必须立即结束，不等待 3.5s
+      local res3 = run_case(
+        function() return false, nil, 0, {} end,
+        function() return { text = "挑战成功" } end
+      )
+      assert(res3.finished and tostring(res3.reason):find("settled:"),
+        "结算关键字应立即触发结束，实际：" .. tostring(res3.reason))
+      assert((t - 100.0) < 1.5, "结算判定不应等待宽限期：" .. tostring(t - 100.0))
+
+      om.task.monotonic_ms = orig_mono
+      os.clock = orig_clock
+      om.task.sleep = orig_sleep
+      ui.is_in_team = orig_is_in_team
+      ui.has_revive_popup = orig_revive
+      ui.has_locked_target = orig_locked
+      ui.has_target_enemy_long = orig_long
+      ui.has_no_target = orig_no_target
+      ui.ocr_lines = orig_ocr
+      ui.classify_scene = orig_classify
+      ui.find_text = orig_find_text
+      char_logic.perform = orig_perform
+      char_logic.wait_switch = orig_wait_switch
+      return { success = true, message = "ok" }
+    "#;
+    let mut req = make_request(
+        "lua-flow-v2",
+        json!({}),
+        fast_settings(),
+        Arc::new(VirtualInput::new()),
+        Arc::new(StaticOcr { lines: vec![] }),
+        Arc::new(RecordingSink::default()),
+        false,
+    );
+    req.assets_dir = Some(pack_dir.join("assets"));
+    req.scripts_dir = Some(pack_dir.join("scripts"));
+    let res = om_engine::lua::run_inline_script(script, req).unwrap();
+    assert!(res.success, "no_combat_signal 宽限期回归测试失败：{}", res.message);
+}
+
+#[test]
+#[ignore = "需设置 OM_TEST_ORT_DIR 与 OM_TEST_OCR_DIR（验证真实 onnxruntime + PP-OCRv4 + echo.onnx + 模板耗时）"]
+fn real_onnx_ocr_echo_and_template_timing() {
+    use om_engine::vision::{
+        decode_png_to_frame, CompositeOcrRecognizer, DetectOptions, ModelRuntime, OcrOptions,
+        OcrRecognizer, OrtModelRuntime, PureRustTemplateMatcher, TemplateImage,
+        TemplateMatchOptions, WindowsOcrRecognizer,
+    };
+    use std::collections::HashMap;
+    use std::time::Instant;
+
+    let ort_dir = std::env::var("OM_TEST_ORT_DIR").expect("missing OM_TEST_ORT_DIR");
+    let ocr_dir = std::env::var("OM_TEST_OCR_DIR").expect("missing OM_TEST_OCR_DIR");
+    let pack_dir = wuthering_pack_dir();
+    let echo_onnx = pack_dir.join("assets").join("echo_model").join("echo.onnx");
+
+    let mut rpaths = HashMap::new();
+    rpaths.insert("onnxruntime".into(), ort_dir.clone());
+    rpaths.insert("ocr-pack".into(), ocr_dir);
+    rpaths.insert("echo-model".into(), echo_onnx.to_string_lossy().into_owned());
+
+    // 1. 真实 PP-OCRv4 识别 + 与 Windows OCR 对比耗时
+    let daily_bytes = fs::read(fixture_png_path("ww_daily_activity_1080p.png")).unwrap();
+    let daily_frame = decode_png_to_frame(&daily_bytes).unwrap();
+    let combat_bytes = fs::read(fixture_png_path("ww_combat_4mobs_1080p.png")).unwrap();
+    let combat_frame = decode_png_to_frame(&combat_bytes).unwrap();
+    let real_bytes = fs::read(fixture_png_path("real_world_1920x1200.png")).unwrap();
+    let real_frame = decode_png_to_frame(&real_bytes).unwrap();
+
+    let comp = CompositeOcrRecognizer::from_runtime_paths(&rpaths);
+    assert_eq!(comp.backend_name(), "onnx-ppocr", "必须命中 onnx-ppocr 后端");
+    // 预热一次加载模型
+    let t_load = Instant::now();
+    let daily_lines = comp.recognize_with_options(&daily_frame, None, &OcrOptions::default()).unwrap();
+    let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+    println!("[PP-OCRv4] load+daily={load_ms:.1}ms, lines={}, sample={:?}",
+        daily_lines.len(),
+        daily_lines.iter().take(8).map(|l| format!("{}({:.2})", l.text, l.confidence)).collect::<Vec<_>>());
+    assert!(!daily_lines.is_empty(), "PP-OCRv4 应在活跃度截图识别出文字");
+    assert_eq!(comp.backend_name(), "onnx-ppocr", "PP-OCRv4 不应降级回 windows-ocr");
+
+    let t_daily_warm = Instant::now();
+    let _daily_lines2 = comp.recognize_with_options(&daily_frame, None, &OcrOptions::default()).unwrap();
+    println!("[PP-OCRv4] warm daily={:.1}ms", t_daily_warm.elapsed().as_secs_f64() * 1000.0);
+
+    let cd_box = NormRect::new(0.82, 0.86, 0.15, 0.07).unwrap();
+    let t_cd = Instant::now();
+    let cd_lines = comp.recognize_with_options(&combat_frame, Some(cd_box), &OcrOptions::default()).unwrap();
+    println!("[PP-OCRv4] cd_box(raw)={:.2}ms, lines={:?}", t_cd.elapsed().as_secs_f64() * 1000.0, cd_lines);
+    let cd_white_opts = OcrOptions {
+        preprocess: Some(om_engine::vision::ImagePreprocess::ChannelRangeBw {
+            range: [(0, 240), (0, 240), (0, 240)],
+            invert: false,
+        }),
+        ..Default::default()
+    };
+    let t_cdw = Instant::now();
+    let cdw_lines = comp.recognize_with_options(&combat_frame, Some(cd_box), &cd_white_opts).unwrap();
+    println!("[PP-OCRv4] cd_box(white2blk)={:.2}ms, lines={:?}", t_cdw.elapsed().as_secs_f64() * 1000.0, cdw_lines);
+    let cd_dim_opts = OcrOptions {
+        preprocess: Some(om_engine::vision::ImagePreprocess::ChannelRangeBw {
+            range: [(0, 120), (0, 120), (0, 120)],
+            invert: false,
+        }),
+        ..Default::default()
+    };
+    let t_cdd = Instant::now();
+    let cdd_lines = comp.recognize_with_options(&combat_frame, Some(cd_box), &cd_dim_opts).unwrap();
+    println!("[PP-OCRv4] cd_box(dim2blk)={:.2}ms, lines={:?}", t_cdd.elapsed().as_secs_f64() * 1000.0, cdd_lines);
+    assert_eq!(comp.backend_name(), "onnx-ppocr", "CD ROI 不应降级回 windows-ocr");
+
+    let t_win = Instant::now();
+    let win_cd = WindowsOcrRecognizer::new().recognize_with_options(&combat_frame, Some(cd_box), &OcrOptions::default());
+    println!("[WinOCR]   cd_box(raw)={:.2}ms, lines={:?}", t_win.elapsed().as_secs_f64() * 1000.0, win_cd.ok());
+    let t_winw = Instant::now();
+    let win_cdw = WindowsOcrRecognizer::new().recognize_with_options(&combat_frame, Some(cd_box), &cd_white_opts);
+    println!("[WinOCR]   cd_box(white2blk)={:.2}ms, lines={:?}", t_winw.elapsed().as_secs_f64() * 1000.0, win_cdw.ok());
+
+    // 2. 真实 echo.onnx 加载与推理
+    let model_rt = OrtModelRuntime::from_paths(&rpaths, Some(&pack_dir.join("assets")));
+    let det_opts = DetectOptions {
+        threshold: 0.3,
+        class_id: Some(0),
+        max_results: 20,
+        ..Default::default()
+    };
+    let t_echo = Instant::now();
+    let dets = model_rt.detect_with_options(&real_frame, "echo-model", None, &det_opts).unwrap();
+    println!("[echo.onnx] load+detect={:.1}ms, dets={}", t_echo.elapsed().as_secs_f64() * 1000.0, dets.len());
+    let t_echo_warm = Instant::now();
+    let dets2 = model_rt.detect_with_options(&real_frame, "echo-model", None, &det_opts).unwrap();
+    println!("[echo.onnx] warm detect={:.1}ms, dets={}", t_echo_warm.elapsed().as_secs_f64() * 1000.0, dets2.len());
+
+    // 3. 真实 template.rs 热点耗时（1920x1200 下 f_break / treasure_icon / has_target_169）
+    let catalog = om_engine::package::FeatureCatalog::parse_json(
+        &fs::read(pack_dir.join("assets/features.json")).unwrap(),
+    ).unwrap();
+    let matcher = PureRustTemplateMatcher::new();
+    for (name, roi, th) in [
+        ("f_break", NormRect::new(0.2, 0.2, 0.55, 0.6).unwrap(), Some(720)),
+        ("treasure_icon", NormRect::new(0.03, 0.10, 0.94, 0.71).unwrap(), Some(720)),
+        ("has_target_169", catalog.features["has_target_169"].r#box.unwrap(), None),
+        ("char_1_badge", catalog.features["char_1_badge"].r#box.unwrap(), None),
+    ] {
+        let spec = &catalog.features[name];
+        let tpl = TemplateImage::from_file_with_ref(
+            &pack_dir.join("assets").join(&spec.template),
+            spec.ref_width.unwrap_or(catalog.reference_width),
+            spec.ref_height.unwrap_or(catalog.reference_height),
+        ).unwrap();
+        let opts = TemplateMatchOptions {
+            region: Some(roi),
+            threshold: 0.8,
+            max_results: 1,
+            target_height: th,
+            ..Default::default()
+        };
+        // 预热缓存
+        let _ = matcher.match_with_options_best(&real_frame, &tpl, &opts, true).unwrap();
+        let t0 = Instant::now();
+        let (hits, best) = matcher.match_with_options_best(&real_frame, &tpl, &opts, true).unwrap();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        println!("[template] {name:16} {ms:.2}ms best={best:.3} hits={}", hits.len());
+    }
 }

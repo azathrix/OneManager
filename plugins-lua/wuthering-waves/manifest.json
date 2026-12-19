@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.31",
+  "version": "0.4.32",
   "minEngineVersion": "0.4.5",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
   "description": "鸣潮单账号 Lua 自动化插件。",
-  "releaseNotes": "0.4.31 修复战斗极度卡顿（需配合管理器 0.4.13 / om-engine 0.4.5）：修复 target_height=720 将 36x43 小模板误放大至 603x720 导致的秒级卡顿；复用缓存帧消除 combat_check.f_break 每拍多余抓帧；CD OCR 缓存放宽至 0.35s 并在释放技能/切人时按节流刷新。",
+  "releaseNotes": "0.4.32 战斗误判与识别依赖完善：为 no_combat_signal 增加 3.5s 宽限期，避免切人/受击/大招起手单帧无队标误判脱战；修正 has_target_169 / no_target_169 / has_target_cloud 检索框范围；新增可选 onnxruntime (1.20.1) 与 PP-OCRv4 中文 ocr-pack 依赖（可在插件依赖面板下载启用 ONNX OCR 与声骸识别，未下载时自动回退系统 OCR）。",
   "capabilities": {
     "capture": [
       "wgc",
@@ -75,6 +75,24 @@
     }
   },
   "dependencies": [
+    {
+      "id": "onnxruntime",
+      "kind": "onnxruntime",
+      "version": "1.20.1",
+      "sha256": "10b3035f4639e063b9904c9898c1f1c65862bd48fcbb434abd24c0455ce81055",
+      "sizeBytes": 4525017,
+      "url": "https://github.com/azathrix/OneManager/releases/download/runtimes-v1/onnxruntime-win-x64-1.20.1.zip",
+      "required": false
+    },
+    {
+      "id": "ocr-pack",
+      "kind": "ocr-pack",
+      "version": "4.0.0",
+      "sha256": "7839337a6896c8bd6f860f11c44730eaacd30c23edcd99abf4f41d3cff4c3022",
+      "sizeBytes": 14379514,
+      "url": "https://github.com/azathrix/OneManager/releases/download/runtimes-v1/ppocr-v4-zh.zip",
+      "required": false
+    },
     {
       "id": "echo-model",
       "kind": "onnx-model",

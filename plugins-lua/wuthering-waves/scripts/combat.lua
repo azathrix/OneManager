@@ -2644,10 +2644,12 @@ function M.run_fight(opts)
   local last_sig = nil
   local static_streak = 0
   local no_target_since = nil
+  local no_combat_signal_since = nil
   local last_relock_at = start_clock
   local last_settle_ocr_at = -1
   local empty_lines = {}
   local no_target_grace_sec = (opts.no_target_grace_sec ~= nil) and tonumber(opts.no_target_grace_sec) or 6.0
+  local no_combat_signal_grace_sec = (opts.no_combat_signal_grace_sec ~= nil) and tonumber(opts.no_combat_signal_grace_sec) or 3.5
 
   local function handle_no_target_state(frame, lines, now, initial_check)
     if auto_lock and not initial_check and (now - last_relock_at) >= 1.2 then
@@ -2711,6 +2713,7 @@ function M.run_fight(opts)
       end
 
       if in_team_hud then
+        no_combat_signal_since = nil
         local active_char = st.ctx_ref and st.ctx_ref.get_current_char and st.ctx_ref.get_current_char() or nil
         if st.skip_combat_check or (active_char ~= nil and char_logic.skip_combat_check(active_char, st.ctx_ref)) then
           no_target_since = nil
@@ -2729,6 +2732,7 @@ function M.run_fight(opts)
 
       -- 右侧队标消失：若处于大招特写动画期不以 no_combat_signal/no_target 误断，但仍以 >=1.0s 低频检测结算或 stop_when；
       if st.in_liberation then
+        no_combat_signal_since = nil
         if last_settle_ocr_at >= 0 and (now - last_settle_ocr_at) < 1.0 then
           return false
         end
@@ -2762,12 +2766,24 @@ function M.run_fight(opts)
         end
       end
       local fighting, reason = M.in_combat(frame, lines)
-      if not fighting and reason ~= "no_target" then
-        om.task.log("info", "战斗结束判定触发：" .. tostring(reason))
-        finished_reason = reason
-        return true
+      if fighting or reason == "no_target" then
+        no_combat_signal_since = nil
+        return false
       end
-      return false
+      -- 单帧无队标/无信号可能是切人、受击、大招起手或特效遮挡，需持续无信号达到宽限期才判脱战结束。
+      if reason == "no_combat_signal" then
+        if no_combat_signal_since == nil then
+          no_combat_signal_since = now
+          om.task.log("debug", string.format("暂未检测到队标或战斗信号，进入 %.1fs 宽限计时", no_combat_signal_grace_sec))
+          return false
+        end
+        if initial_check or (now - no_combat_signal_since) < no_combat_signal_grace_sec then
+          return false
+        end
+      end
+      om.task.log("info", "战斗结束判定触发：" .. tostring(reason))
+      finished_reason = reason
+      return true
     end
 
     local frame <close> = om.window.capture()

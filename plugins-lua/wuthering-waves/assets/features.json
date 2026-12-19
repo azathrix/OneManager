@@ -336,10 +336,10 @@
     "augusta": {
       "template": "templates/chars/augusta.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925521,
+        "y": 0.214815,
+        "w": 0.01849,
+        "h": 0.030093
       },
       "threshold": 0.62,
       "refWidth": 3840,
@@ -349,872 +349,1006 @@
     "chang_changli": {
       "template": "templates/chars/chang_changli.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.921094,
+        "y": 0.334722,
+        "w": 0.017969,
+        "h": 0.030093
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：chang_changli"
     },
     "char_aalto": {
       "template": "templates/chars/char_aalto.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.921875,
+        "y": 0.207407,
+        "w": 0.021875,
+        "h": 0.047222
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_aalto"
     },
     "char_aemeath": {
       "template": "templates/chars/char_aemeath.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923177,
+        "y": 0.456481,
+        "w": 0.01875,
+        "h": 0.044907
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_aemeath"
     },
     "char_baizhi": {
       "template": "templates/chars/char_baizhi.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.926302,
+        "y": 0.458796,
+        "w": 0.016406,
+        "h": 0.026852
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_baizhi"
     },
     "char_brant": {
       "template": "templates/chars/char_brant.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.921875,
+        "y": 0.210185,
+        "w": 0.023958,
+        "h": 0.029167
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_brant"
     },
     "char_calcharo": {
       "template": "templates/chars/char_calcharo.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.924479,
+        "y": 0.339352,
+        "w": 0.020313,
+        "h": 0.024537
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_calcharo"
     },
     "char_camellya": {
       "template": "templates/chars/char_camellya.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923438,
+        "y": 0.20787,
+        "w": 0.020052,
+        "h": 0.036574
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_camellya"
     },
     "char_cantarella": {
       "template": "templates/chars/char_cantarella.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923177,
+        "y": 0.212963,
+        "w": 0.02526,
+        "h": 0.033796
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_cantarella"
     },
     "char_carlotta2": {
       "template": "templates/chars/char_carlotta2.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.924479,
+        "y": 0.215278,
+        "w": 0.021094,
+        "h": 0.040741
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_carlotta2"
     },
     "char_carlotta": {
       "template": "templates/chars/char_carlotta.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.92474,
+        "y": 0.214815,
+        "w": 0.018229,
+        "h": 0.046296
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_carlotta"
     },
     "char_cartethyia": {
       "template": "templates/chars/char_cartethyia.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923698,
+        "y": 0.215278,
+        "w": 0.023958,
+        "h": 0.042593
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_cartethyia"
     },
     "char_changli2": {
       "template": "templates/chars/char_changli2.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.921615,
+        "y": 0.210648,
+        "w": 0.01875,
+        "h": 0.030556
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_changli2"
     },
     "char_chisa2": {
       "template": "templates/chars/char_chisa2.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925,
+        "y": 0.210185,
+        "w": 0.021875,
+        "h": 0.037963
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_chisa2"
     },
     "char_chisa": {
       "template": "templates/chars/char_chisa.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.924479,
+        "y": 0.211574,
+        "w": 0.022135,
+        "h": 0.031481
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_chisa"
     },
     "char_chixia": {
       "template": "templates/chars/char_chixia.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923177,
+        "y": 0.455093,
+        "w": 0.020313,
+        "h": 0.037037
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_chixia"
     },
     "char_chouyuan": {
       "template": "templates/chars/char_chouyuan.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.921354,
+        "y": 0.203241,
+        "w": 0.021094,
+        "h": 0.034722
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_chouyuan"
     },
     "char_ciaccona": {
       "template": "templates/chars/char_ciaccona.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922656,
+        "y": 0.209259,
+        "w": 0.023438,
+        "h": 0.041667
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_ciaccona"
     },
     "char_danjin": {
       "template": "templates/chars/char_danjin.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922135,
+        "y": 0.214815,
+        "w": 0.022396,
+        "h": 0.028241
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_danjin"
     },
     "char_denia": {
       "template": "templates/chars/char_denia.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922396,
+        "y": 0.214815,
+        "w": 0.020313,
+        "h": 0.028704
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_denia"
     },
     "char_douling": {
       "template": "templates/chars/char_douling.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.924479,
+        "y": 0.212963,
+        "w": 0.023698,
+        "h": 0.042593
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_douling"
     },
     "char_encore": {
       "template": "templates/chars/char_encore.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922135,
+        "y": 0.220833,
+        "w": 0.01875,
+        "h": 0.022222
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_encore"
     },
     "char_galbrena": {
       "template": "templates/chars/char_galbrena.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.921094,
+        "y": 0.203241,
+        "w": 0.022396,
+        "h": 0.039352
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_galbrena"
     },
     "char_hiyuki2": {
       "template": "templates/chars/char_hiyuki2.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.926563,
+        "y": 0.223148,
+        "w": 0.016667,
+        "h": 0.028704
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_hiyuki2"
     },
     "char_hiyuki": {
       "template": "templates/chars/char_hiyuki.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925521,
+        "y": 0.214352,
+        "w": 0.021354,
+        "h": 0.031019
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_hiyuki"
     },
     "char_hsin": {
       "template": "templates/chars/char_hsin.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925,
+        "y": 0.20463,
+        "w": 0.020052,
+        "h": 0.039815
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_hsin"
     },
     "char_iuno": {
       "template": "templates/chars/char_iuno.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923698,
+        "y": 0.210185,
+        "w": 0.021354,
+        "h": 0.04213
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_iuno"
     },
     "char_jianxin": {
       "template": "templates/chars/char_jianxin.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925521,
+        "y": 0.339815,
+        "w": 0.019792,
+        "h": 0.027778
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_jianxin"
     },
     "char_jingran": {
       "template": "templates/chars/char_jingran.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922396,
+        "y": 0.214815,
+        "w": 0.022135,
+        "h": 0.028241
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_jingran"
     },
     "char_jinhsi2": {
       "template": "templates/chars/char_jinhsi2.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922135,
+        "y": 0.210185,
+        "w": 0.023438,
+        "h": 0.03287
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_jinhsi2"
     },
     "char_jinhsi": {
       "template": "templates/chars/char_jinhsi.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922656,
+        "y": 0.339352,
+        "w": 0.021094,
+        "h": 0.030093
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_jinhsi"
     },
     "char_jiyan": {
       "template": "templates/chars/char_jiyan.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.921354,
+        "y": 0.211111,
+        "w": 0.014063,
+        "h": 0.028241
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_jiyan"
     },
     "char_lily": {
       "template": "templates/chars/char_lily.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.927083,
+        "y": 0.22037,
+        "w": 0.014583,
+        "h": 0.030093
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_lily"
     },
     "char_lingyang": {
       "template": "templates/chars/char_lingyang.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.919922,
+        "y": 0.211111,
+        "w": 0.024219,
+        "h": 0.036111
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 2560,
       "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_lingyang"
     },
     "char_linnai2": {
       "template": "templates/chars/char_linnai2.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923958,
+        "y": 0.20463,
+        "w": 0.021354,
+        "h": 0.039815
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_linnai2"
     },
     "char_linnai": {
       "template": "templates/chars/char_linnai.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923698,
+        "y": 0.204167,
+        "w": 0.021094,
+        "h": 0.037037
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_linnai"
     },
     "char_lucilla": {
       "template": "templates/chars/char_lucilla.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.926563,
+        "y": 0.212037,
+        "w": 0.01875,
+        "h": 0.048148
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_lucilla"
     },
     "char_lucy": {
       "template": "templates/chars/char_lucy.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.928646,
+        "y": 0.209259,
+        "w": 0.015625,
+        "h": 0.035185
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_lucy"
     },
     "char_luhesi": {
       "template": "templates/chars/char_luhesi.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925521,
+        "y": 0.204167,
+        "w": 0.017188,
+        "h": 0.047685
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_luhesi"
     },
     "char_lumi": {
       "template": "templates/chars/char_lumi.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.920313,
+        "y": 0.330556,
+        "w": 0.026042,
+        "h": 0.049074
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_lumi"
     },
     "char_lupa": {
       "template": "templates/chars/char_lupa.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923698,
+        "y": 0.208333,
+        "w": 0.019531,
+        "h": 0.038889
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_lupa"
     },
     "char_moning": {
       "template": "templates/chars/char_moning.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925781,
+        "y": 0.206944,
+        "w": 0.020833,
+        "h": 0.050926
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_moning"
     },
     "char_moning_new": {
       "template": "templates/chars/char_moning_new.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.924479,
+        "y": 0.446296,
+        "w": 0.022396,
+        "h": 0.039815
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_moning_new"
     },
     "char_mortefi": {
       "template": "templates/chars/char_mortefi.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.924479,
+        "y": 0.331481,
+        "w": 0.01875,
+        "h": 0.037963
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_mortefi"
     },
     "char_phoebe": {
       "template": "templates/chars/char_phoebe.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922656,
+        "y": 0.218981,
+        "w": 0.023177,
+        "h": 0.039815
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_phoebe"
     },
     "char_phrolova": {
       "template": "templates/chars/char_phrolova.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923698,
+        "y": 0.2125,
+        "w": 0.022396,
+        "h": 0.044444
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_phrolova"
     },
     "char_qingxiao": {
       "template": "templates/chars/char_qingxiao.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925521,
+        "y": 0.210185,
+        "w": 0.021615,
+        "h": 0.046296
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_qingxiao"
     },
     "char_rebecca": {
       "template": "templates/chars/char_rebecca.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925,
+        "y": 0.337963,
+        "w": 0.021354,
+        "h": 0.037037
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_rebecca"
     },
     "char_roccia": {
       "template": "templates/chars/char_roccia.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.924219,
+        "y": 0.458796,
+        "w": 0.023177,
+        "h": 0.044444
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_roccia"
     },
     "char_rover": {
       "template": "templates/chars/char_rover.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922135,
+        "y": 0.458796,
+        "w": 0.023177,
+        "h": 0.033796
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_rover"
     },
     "char_rover_male": {
       "template": "templates/chars/char_rover_male.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925,
+        "y": 0.453241,
+        "w": 0.018229,
+        "h": 0.034722
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_rover_male"
     },
     "char_sanhua2": {
       "template": "templates/chars/char_sanhua2.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.920573,
+        "y": 0.456481,
+        "w": 0.021875,
+        "h": 0.02963
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_sanhua2"
     },
     "char_sanhua": {
       "template": "templates/chars/char_sanhua.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.920313,
+        "y": 0.464815,
+        "w": 0.019531,
+        "h": 0.019444
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_sanhua"
     },
     "char_shorekeeper": {
       "template": "templates/chars/char_shorekeeper.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922656,
+        "y": 0.458796,
+        "w": 0.024479,
+        "h": 0.0375
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_shorekeeper"
     },
     "char_suisui": {
       "template": "templates/chars/char_suisui.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923438,
+        "y": 0.213889,
+        "w": 0.022396,
+        "h": 0.037037
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_suisui"
     },
     "char_suoming": {
       "template": "templates/chars/char_suoming.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.920313,
+        "y": 0.208333,
+        "w": 0.027865,
+        "h": 0.031944
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_suoming"
     },
     "char_taoqi": {
       "template": "templates/chars/char_taoqi.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922135,
+        "y": 0.452315,
+        "w": 0.019271,
+        "h": 0.03287
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_taoqi"
     },
     "char_verina": {
       "template": "templates/chars/char_verina.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.920313,
+        "y": 0.344907,
+        "w": 0.018229,
+        "h": 0.026389
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_verina"
     },
     "char_xiangliyao": {
       "template": "templates/chars/char_xiangliyao.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923958,
+        "y": 0.209722,
+        "w": 0.019271,
+        "h": 0.035185
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_xiangliyao"
     },
     "char_xigelika": {
       "template": "templates/chars/char_xigelika.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923698,
+        "y": 0.208333,
+        "w": 0.023698,
+        "h": 0.046759
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_xigelika"
     },
     "char_yangyang": {
       "template": "templates/chars/char_yangyang.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.921875,
+        "y": 0.456481,
+        "w": 0.026563,
+        "h": 0.046296
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_yangyang"
     },
     "char_yinlin": {
       "template": "templates/chars/char_yinlin.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922135,
+        "y": 0.224537,
+        "w": 0.017708,
+        "h": 0.023148
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_yinlin"
     },
     "char_youhu": {
       "template": "templates/chars/char_youhu.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923438,
+        "y": 0.215278,
+        "w": 0.020833,
+        "h": 0.031019
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_youhu"
     },
     "char_yuanwu": {
       "template": "templates/chars/char_yuanwu.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.925,
+        "y": 0.330093,
+        "w": 0.015885,
+        "h": 0.034722
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_yuanwu"
     },
     "char_zani2": {
       "template": "templates/chars/char_zani2.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923698,
+        "y": 0.209259,
+        "w": 0.017969,
+        "h": 0.03287
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_zani2"
     },
     "char_zani": {
       "template": "templates/chars/char_zani.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.924219,
+        "y": 0.213889,
+        "w": 0.022917,
+        "h": 0.040741
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_zani"
     },
     "char_zhezhi": {
       "template": "templates/chars/char_zhezhi.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.922396,
+        "y": 0.334722,
+        "w": 0.020833,
+        "h": 0.039352
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：char_zhezhi"
     },
     "yangyang_sp": {
       "template": "templates/chars/yangyang_sp.png",
       "box": {
-        "x": 0.908,
-        "y": 0.185,
-        "w": 0.052,
-        "h": 0.34
+        "x": 0.923958,
+        "y": 0.210185,
+        "w": 0.020833,
+        "h": 0.05
       },
-      "threshold": 0.62,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "角色头像模板：yangyang_sp"
     },
     "no_target_1600x900": {
@@ -1285,274 +1419,337 @@
     "Augusta_jump_attack": {
       "template": "templates/okww/Augusta_jump_attack.png",
       "box": {
-        "x": 0.6909,
-        "y": 0.84,
-        "w": 0.1103,
-        "h": 0.1094
+        "x": 0.735938,
+        "y": 0.875,
+        "w": 0.020573,
+        "h": 0.039352
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：Augusta_jump_attack"
     },
     "Augusta_lib1": {
       "template": "templates/okww/Augusta_lib1.png",
       "box": {
-        "x": 0.8886,
-        "y": 0.84,
-        "w": 0.1114,
-        "h": 0.108
+        "x": 0.933594,
+        "y": 0.875,
+        "w": 0.02474,
+        "h": 0.037963
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：Augusta_lib1"
     },
     "Augusta_lib2": {
       "template": "templates/okww/Augusta_lib2.png",
       "box": {
-        "x": 0.8886,
-        "y": 0.84,
-        "w": 0.1114,
-        "h": 0.108
+        "x": 0.933594,
+        "y": 0.875,
+        "w": 0.022135,
+        "h": 0.037963
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：Augusta_lib2"
     },
     "abyss_start_marker": {
       "template": "templates/okww/abyss_start_marker.png",
       "box": {
-        "x": 0.1,
-        "y": 0.1,
-        "w": 0.8,
-        "h": 0.78
+        "x": 0.497917,
+        "y": 0.460185,
+        "w": 0.013542,
+        "h": 0.024074
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：abyss_start_marker"
     },
     "abyss_tower_start_marker": {
       "template": "templates/okww/abyss_tower_start_marker.png",
       "box": {
-        "x": 0.1,
-        "y": 0.1,
-        "w": 0.8,
-        "h": 0.78
+        "x": 0.494792,
+        "y": 0.491667,
+        "w": 0.022135,
+        "h": 0.036111
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
-      "description": "OK-WW 战斗与状态模板：abyss_tower_start_marker"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 战斗与状态模板：abyss_tower_start_marker",
+      "preprocess": {
+        "kind": "binaryThreshold",
+        "threshold": 244,
+        "invert": false
+      }
     },
     "aemeath_e1": {
       "template": "templates/okww/aemeath_e1.png",
       "box": {
-        "x": 0.7849,
-        "y": 0.8349,
-        "w": 0.1212,
-        "h": 0.1117
+        "x": 0.829948,
+        "y": 0.869907,
+        "w": 0.03125,
+        "h": 0.041667
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：aemeath_e1"
     },
     "aemeath_e2": {
       "template": "templates/okww/aemeath_e2.png",
       "box": {
-        "x": 0.7881,
-        "y": 0.8372,
-        "w": 0.1163,
-        "h": 0.1112
+        "x": 0.833073,
+        "y": 0.872222,
+        "w": 0.026302,
+        "h": 0.041204
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：aemeath_e2"
     },
     "aemeath_human_heavy": {
       "template": "templates/okww/aemeath_human_heavy.png",
       "box": {
-        "x": 0.6889,
-        "y": 0.8358,
-        "w": 0.1134,
-        "h": 0.1177
+        "x": 0.733854,
+        "y": 0.870833,
+        "w": 0.023438,
+        "h": 0.047222
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：aemeath_human_heavy"
     },
     "aemeath_lib2": {
       "template": "templates/okww/aemeath_lib2.png",
       "box": {
-        "x": 0.8899,
-        "y": 0.84,
-        "w": 0.1101,
-        "h": 0.1089
+        "x": 0.934896,
+        "y": 0.875,
+        "w": 0.021875,
+        "h": 0.038889
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：aemeath_lib2"
     },
     "camellya_budding": {
       "template": "templates/okww/camellya_budding.png",
       "box": {
-        "x": 0.3688,
-        "y": 0.8895,
-        "w": 0.097,
-        "h": 0.0839
+        "x": 0.413802,
+        "y": 0.924537,
+        "w": 0.007292,
+        "h": 0.013426
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：camellya_budding"
     },
     "denia_end_lib": {
       "template": "templates/okww/denia_end_lib.png",
       "box": {
-        "x": 0.8907,
-        "y": 0.8381,
-        "w": 0.1082,
-        "h": 0.1103
+        "x": 0.935677,
+        "y": 0.873148,
+        "w": 0.018229,
+        "h": 0.040278
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：denia_end_lib"
     },
     "douling_gen": {
       "template": "templates/okww/douling_gen.png",
       "box": {
-        "x": 0.4586,
-        "y": 0.7928,
-        "w": 0.1061,
-        "h": 0.1015
+        "x": 0.503646,
+        "y": 0.827778,
+        "w": 0.016146,
+        "h": 0.031481
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
-      "description": "OK-WW 战斗与状态模板：douling_gen"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 战斗与状态模板：douling_gen",
+      "preprocess": {
+        "kind": "channelMinTophat",
+        "kernel_size": 9,
+        "invert": false
+      }
     },
     "douling_zhen": {
       "template": "templates/okww/douling_zhen.png",
       "box": {
-        "x": 0.4251,
-        "y": 0.7928,
-        "w": 0.1061,
-        "h": 0.1015
+        "x": 0.470052,
+        "y": 0.827778,
+        "w": 0.016146,
+        "h": 0.031481
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
-      "description": "OK-WW 战斗与状态模板：douling_zhen"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 战斗与状态模板：douling_zhen",
+      "preprocess": {
+        "kind": "channelMinTophat",
+        "kernel_size": 9,
+        "invert": false
+      }
     },
     "e": {
       "template": "templates/okww/e.png",
       "box": {
-        "x": 0.7961,
-        "y": 0.8983,
-        "w": 0.0981,
-        "h": 0.0825
+        "x": 0.841146,
+        "y": 0.933333,
+        "w": 0.007813,
+        "h": 0.0125
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：e"
     },
     "e_forte": {
       "template": "templates/okww/e_forte.png",
       "box": {
-        "x": 0.5485,
-        "y": 0.8881,
-        "w": 0.0957,
-        "h": 0.0811
+        "x": 0.59349,
+        "y": 0.923148,
+        "w": 0.005729,
+        "h": 0.011111
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
-      "description": "OK-WW 战斗与状态模板：e_forte"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 战斗与状态模板：e_forte",
+      "hCenter": true,
+      "preprocess": {
+        "kind": "binaryThreshold",
+        "threshold": 220,
+        "invert": false
+      }
     },
     "edge_levitator": {
       "template": "templates/okww/edge_levitator.png",
       "box": {
-        "x": 0.7402,
-        "y": 0.8386,
-        "w": 0.1114,
-        "h": 0.108
+        "x": 0.785156,
+        "y": 0.873611,
+        "w": 0.021354,
+        "h": 0.037963
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：edge_levitator"
     },
     "forte_cartethyia_space": {
       "template": "templates/okww/forte_cartethyia_space.png",
       "box": {
-        "x": 0.5529,
-        "y": 0.8872,
-        "w": 0.1069,
-        "h": 0.082
+        "x": 0.597917,
+        "y": 0.922222,
+        "w": 0.016667,
+        "h": 0.011574
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：forte_cartethyia_space"
     },
     "forte_cartethyia_sword1": {
       "template": "templates/okww/forte_cartethyia_sword1.png",
       "box": {
-        "x": 0.3961,
-        "y": 0.8817,
-        "w": 0.1009,
-        "h": 0.0922
+        "x": 0.441146,
+        "y": 0.916667,
+        "w": 0.010938,
+        "h": 0.021759
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：forte_cartethyia_sword1"
     },
     "forte_cartethyia_sword2": {
       "template": "templates/okww/forte_cartethyia_sword2.png",
       "box": {
-        "x": 0.4443,
-        "y": 0.8835,
-        "w": 0.102,
-        "h": 0.0876
+        "x": 0.489323,
+        "y": 0.918519,
+        "w": 0.01224,
+        "h": 0.018056
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：forte_cartethyia_sword2"
     },
     "forte_cartethyia_sword3": {
       "template": "templates/okww/forte_cartethyia_sword3.png",
       "box": {
-        "x": 0.4935,
-        "y": 0.8821,
-        "w": 0.1017,
-        "h": 0.0894
+        "x": 0.538542,
+        "y": 0.91713,
+        "w": 0.011458,
+        "h": 0.019444
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：forte_cartethyia_sword3"
     },
     "has_target": {
       "template": "templates/okww/has_target.png",
       "box": {
-        "x": 0.68,
-        "y": 0.86,
-        "w": 0.11,
-        "h": 0.08
+        "x": 0.746875,
+        "y": 0.8875,
+        "w": 0.015885,
+        "h": 0.026852
       },
-      "threshold": 0.78,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：has_target"
     },
     "has_target_1600x900": {
@@ -1571,951 +1768,3407 @@
     "has_target_cloud": {
       "template": "templates/okww/has_target_cloud.png",
       "box": {
-        "x": 0.68,
-        "y": 0.86,
-        "w": 0.11,
-        "h": 0.08
+        "x": 0.74875,
+        "y": 0.887778,
+        "w": 0.013125,
+        "h": 0.024444
       },
-      "threshold": 0.78,
-      "refWidth": 1920,
-      "refHeight": 1080,
+      "threshold": 0.8,
+      "refWidth": 1600,
+      "refHeight": 900,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：has_target_cloud"
     },
     "hiyuki_left": {
       "template": "templates/okww/hiyuki_left.png",
       "box": {
-        "x": 0.6394,
-        "y": 0.8405,
-        "w": 0.1137,
-        "h": 0.1103
+        "x": 0.684375,
+        "y": 0.875463,
+        "w": 0.023698,
+        "h": 0.040278
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：hiyuki_left"
     },
     "hiyuki_lib_forte": {
       "template": "templates/okww/hiyuki_lib_forte.png",
       "box": {
-        "x": 0.5527,
-        "y": 0.8798,
-        "w": 0.0989,
-        "h": 0.0844
+        "x": 0.597656,
+        "y": 0.914815,
+        "w": 0.008854,
+        "h": 0.014352
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：hiyuki_lib_forte"
     },
     "hiyuki_right": {
       "template": "templates/okww/hiyuki_right.png",
       "box": {
-        "x": 0.6891,
-        "y": 0.8414,
-        "w": 0.115,
-        "h": 0.108
+        "x": 0.734115,
+        "y": 0.876389,
+        "w": 0.025,
+        "h": 0.037963
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：hiyuki_right"
     },
     "hsin_h1": {
       "template": "templates/okww/hsin_h1.png",
       "box": {
-        "x": 0.6909,
-        "y": 0.8414,
-        "w": 0.1114,
-        "h": 0.1066
+        "x": 0.735938,
+        "y": 0.876389,
+        "w": 0.021354,
+        "h": 0.036574
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：hsin_h1"
     },
     "hsin_h2": {
       "template": "templates/okww/hsin_h2.png",
       "box": {
-        "x": 0.6907,
-        "y": 0.84,
-        "w": 0.1127,
-        "h": 0.1066
+        "x": 0.735677,
+        "y": 0.875,
+        "w": 0.022656,
+        "h": 0.036574
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：hsin_h2"
     },
     "hsin_lib1": {
       "template": "templates/okww/hsin_lib1.png",
       "box": {
-        "x": 0.8894,
-        "y": 0.8419,
-        "w": 0.1106,
-        "h": 0.107
+        "x": 0.934375,
+        "y": 0.876852,
+        "w": 0.021615,
+        "h": 0.037037
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：hsin_lib1"
     },
     "hsin_lib2": {
       "template": "templates/okww/hsin_lib2.png",
       "box": {
-        "x": 0.8891,
-        "y": 0.8405,
-        "w": 0.1109,
-        "h": 0.1131
+        "x": 0.934115,
+        "y": 0.875463,
+        "w": 0.023438,
+        "h": 0.043056
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：hsin_lib2"
     },
     "iuno_heavy": {
       "template": "templates/okww/iuno_heavy.png",
       "box": {
-        "x": 0.6902,
-        "y": 0.8414,
-        "w": 0.1145,
-        "h": 0.1052
+        "x": 0.735156,
+        "y": 0.876389,
+        "w": 0.02474,
+        "h": 0.035185
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：iuno_heavy"
     },
     "iuno_jump": {
       "template": "templates/okww/iuno_jump.png",
       "box": {
-        "x": 0.6383,
-        "y": 0.8414,
-        "w": 0.1155,
-        "h": 0.1066
+        "x": 0.683333,
+        "y": 0.876389,
+        "w": 0.025521,
+        "h": 0.036574
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：iuno_jump"
     },
     "lib_cartethyia_big": {
       "template": "templates/okww/lib_cartethyia_big.png",
       "box": {
-        "x": 0.8904,
-        "y": 0.8391,
-        "w": 0.1096,
-        "h": 0.1089
+        "x": 0.935417,
+        "y": 0.874074,
+        "w": 0.022917,
+        "h": 0.038889
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：lib_cartethyia_big"
     },
     "lily_heavy": {
       "template": "templates/okww/lily_heavy.png",
       "box": {
-        "x": 0.6943,
-        "y": 0.8446,
-        "w": 0.1041,
-        "h": 0.0978
+        "x": 0.739323,
+        "y": 0.87963,
+        "w": 0.014063,
+        "h": 0.027778
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：lily_heavy"
     },
     "lily_liberation": {
       "template": "templates/okww/lily_liberation.png",
       "box": {
-        "x": 0.8933,
-        "y": 0.8465,
-        "w": 0.1054,
-        "h": 0.101
+        "x": 0.938281,
+        "y": 0.881481,
+        "w": 0.015365,
+        "h": 0.031019
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：lily_liberation"
     },
     "lily_slumberland": {
       "template": "templates/okww/lily_slumberland.png",
       "box": {
-        "x": 0.8883,
-        "y": 0.8618,
-        "w": 0.1015,
-        "h": 0.0904
+        "x": 0.933333,
+        "y": 0.896759,
+        "w": 0.011458,
+        "h": 0.02037
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：lily_slumberland"
     },
     "luhesi_kick": {
       "template": "templates/okww/luhesi_kick.png",
       "box": {
-        "x": 0.6868,
-        "y": 0.8405,
-        "w": 0.116,
-        "h": 0.107
+        "x": 0.731771,
+        "y": 0.875463,
+        "w": 0.026042,
+        "h": 0.037037
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：luhesi_kick"
     },
     "lupa_wolf_icon2": {
       "template": "templates/okww/lupa_wolf_icon2.png",
       "box": {
-        "x": 0.4847,
-        "y": 0.877,
-        "w": 0.1025,
-        "h": 0.0894
+        "x": 0.529688,
+        "y": 0.912037,
+        "w": 0.0125,
+        "h": 0.019907
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：lupa_wolf_icon2"
     },
     "monthly_card": {
       "template": "templates/okww/monthly_card.png",
       "box": {
-        "x": 0.393,
-        "y": 0.5039,
-        "w": 0.2254,
-        "h": 0.1515
+        "x": 0.438021,
+        "y": 0.538889,
+        "w": 0.135417,
+        "h": 0.081481
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 战斗与状态模板：monthly_card"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 战斗与状态模板：monthly_card",
+      "hCenter": true,
+      "vCenter": true
     },
     "mouse_forte": {
       "template": "templates/okww/mouse_forte.png",
       "box": {
-        "x": 0.5493,
-        "y": 0.8706,
-        "w": 0.1009,
-        "h": 0.0969
+        "x": 0.594271,
+        "y": 0.905556,
+        "w": 0.010938,
+        "h": 0.026852
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 战斗与状态模板：mouse_forte"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 战斗与状态模板：mouse_forte",
+      "preprocess": {
+        "kind": "binaryThreshold",
+        "threshold": 244,
+        "invert": false
+      }
     },
     "on_the_wall": {
       "template": "templates/okww/on_the_wall.png",
       "box": {
-        "x": 0.7753,
-        "y": 0.8331,
-        "w": 0.1173,
-        "h": 0.1283
+        "x": 0.820313,
+        "y": 0.868056,
+        "w": 0.027344,
+        "h": 0.05787
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：on_the_wall"
     },
     "q": {
       "template": "templates/okww/q.png",
       "box": {
-        "x": 0.8959,
-        "y": 0.8974,
-        "w": 0.0981,
-        "h": 0.0848
+        "x": 0.940885,
+        "y": 0.932407,
+        "w": 0.008073,
+        "h": 0.014815
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：q"
     },
     "qingxiao_e": {
       "template": "templates/okww/qingxiao_e.png",
       "box": {
-        "x": 0.7896,
-        "y": 0.8409,
-        "w": 0.1124,
-        "h": 0.107
+        "x": 0.834635,
+        "y": 0.875926,
+        "w": 0.022396,
+        "h": 0.037037
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：qingxiao_e"
     },
     "qingxiao_h1": {
       "template": "templates/okww/qingxiao_h1.png",
       "box": {
-        "x": 0.6899,
-        "y": 0.8386,
-        "w": 0.1127,
-        "h": 0.1117
+        "x": 0.734896,
+        "y": 0.873611,
+        "w": 0.022656,
+        "h": 0.041667
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：qingxiao_h1"
     },
     "qingxiao_h2": {
       "template": "templates/okww/qingxiao_h2.png",
       "box": {
-        "x": 0.6889,
-        "y": 0.8409,
-        "w": 0.1134,
-        "h": 0.1112
+        "x": 0.733854,
+        "y": 0.875926,
+        "w": 0.023438,
+        "h": 0.041204
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：qingxiao_h2"
     },
     "r": {
       "template": "templates/okww/r.png",
       "box": {
-        "x": 0.8459,
-        "y": 0.8979,
-        "w": 0.0981,
-        "h": 0.0834
+        "x": 0.890885,
+        "y": 0.93287,
+        "w": 0.008073,
+        "h": 0.013889
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：r"
     },
     "revive_confirm_hcenter_vcenter": {
       "template": "templates/okww/revive_confirm_hcenter_vcenter.png",
       "box": {
-        "x": 0.7068,
-        "y": 0.6155,
-        "w": 0.1455,
-        "h": 0.2006
+        "x": 0.751823,
+        "y": 0.650463,
+        "w": 0.055469,
+        "h": 0.130556
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：revive_confirm_hcenter_vcenter"
     },
     "roccia_air_forte": {
       "template": "templates/okww/roccia_air_forte.png",
       "box": {
-        "x": 0.3935,
-        "y": 0.8807,
-        "w": 0.1009,
-        "h": 0.0899
+        "x": 0.438542,
+        "y": 0.915741,
+        "w": 0.010938,
+        "h": 0.019907
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：roccia_air_forte"
     },
     "roccia_air_forte_second": {
       "template": "templates/okww/roccia_air_forte_second.png",
       "box": {
-        "x": 0.4409,
-        "y": 0.8803,
-        "w": 0.1046,
-        "h": 0.0918
+        "x": 0.485938,
+        "y": 0.915278,
+        "w": 0.014583,
+        "h": 0.021759
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：roccia_air_forte_second"
     },
     "skip_dialog": {
       "template": "templates/okww/skip_dialog.png",
       "box": {
-        "x": 0.0016,
-        "y": 0.0131,
-        "w": 0.1043,
-        "h": 0.0969
+        "x": 0.046615,
+        "y": 0.048148,
+        "w": 0.014323,
+        "h": 0.026852
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：skip_dialog"
     },
     "suisui_e1": {
       "template": "templates/okww/suisui_e1.png",
       "box": {
-        "x": 0.7912,
-        "y": 0.8428,
-        "w": 0.108,
-        "h": 0.1061
+        "x": 0.836198,
+        "y": 0.877778,
+        "w": 0.017969,
+        "h": 0.036111
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：suisui_e1"
     },
     "suisui_forte2": {
       "template": "templates/okww/suisui_forte2.png",
       "box": {
-        "x": 0.4482,
-        "y": 0.878,
-        "w": 0.0957,
-        "h": 0.0876
+        "x": 0.493229,
+        "y": 0.912963,
+        "w": 0.005729,
+        "h": 0.017593
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 战斗与状态模板：suisui_forte2"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 战斗与状态模板：suisui_forte2",
+      "hCenter": true
     },
     "suisui_forte3": {
       "template": "templates/okww/suisui_forte3.png",
       "box": {
-        "x": 0.4946,
-        "y": 0.8733,
-        "w": 0.0989,
-        "h": 0.0904
+        "x": 0.539583,
+        "y": 0.908333,
+        "w": 0.008854,
+        "h": 0.02037
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 战斗与状态模板：suisui_forte3"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 战斗与状态模板：suisui_forte3",
+      "hCenter": true
     },
     "suoming_forte_e": {
       "template": "templates/okww/suoming_forte_e.png",
       "box": {
-        "x": 0.7907,
-        "y": 0.8414,
-        "w": 0.1103,
-        "h": 0.1043
+        "x": 0.835677,
+        "y": 0.876389,
+        "w": 0.020313,
+        "h": 0.034259
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：suoming_forte_e"
     },
     "t": {
       "template": "templates/okww/t.png",
       "box": {
-        "x": 0.7464,
-        "y": 0.8979,
-        "w": 0.0973,
-        "h": 0.0839
+        "x": 0.791406,
+        "y": 0.93287,
+        "w": 0.007292,
+        "h": 0.013889
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：t"
     },
     "team_start_challenge": {
       "template": "templates/okww/team_start_challenge.png",
       "box": {
-        "x": 0.8685,
-        "y": 0.8446,
-        "w": 0.1285,
-        "h": 0.1506
+        "x": 0.913542,
+        "y": 0.87963,
+        "w": 0.038542,
+        "h": 0.080556
       },
-      "threshold": 0.75,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：team_start_challenge"
     },
     "treasure_icon": {
       "template": "templates/okww/treasure_icon.png",
       "box": {
-        "x": 0.03,
-        "y": 0.1,
-        "w": 0.94,
-        "h": 0.71
+        "x": 0.761719,
+        "y": 0.449074,
+        "w": 0.015625,
+        "h": 0.025
       },
       "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 战斗与状态模板：treasure_icon"
     },
     "a_garden_back": {
       "template": "templates/okww/a_garden_back_1920x1080_1067_860.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.555729,
+        "y": 0.796296,
+        "w": 0.038542,
+        "h": 0.108333
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：a_garden_back"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：a_garden_back",
+      "hCenter": true
     },
     "a_garden_restart": {
       "template": "templates/okww/a_garden_restart_1920x1080_772_863.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.402083,
+        "y": 0.799074,
+        "w": 0.044271,
+        "h": 0.105556
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：a_garden_restart"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：a_garden_restart",
+      "hCenter": true
     },
     "boss_proceed": {
       "template": "templates/okww/boss_proceed_1920x1080_1781_404.png",
       "box": {
-        "x": 0.8,
-        "y": 0.18,
-        "w": 0.17,
-        "h": 0.72
+        "x": 0.927604,
+        "y": 0.374074,
+        "w": 0.017188,
+        "h": 0.055556
       },
-      "threshold": 0.78,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：boss_proceed"
     },
     "cancel_button_hcenter_vcenter": {
       "template": "templates/okww/cancel_button_hcenter_vcenter_1920x1080_455_644.png",
       "box": {
-        "x": 0.18,
-        "y": 0.48,
-        "w": 0.64,
-        "h": 0.3
+        "x": 0.236979,
+        "y": 0.596296,
+        "w": 0.021354,
+        "h": 0.064815
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：cancel_button_hcenter_vcenter"
     },
     "cancel_button_highlight_hcenter_vcenter": {
       "template": "templates/okww/cancel_button_highlight_hcenter_vcenter_3840x2160_914_1255.png",
       "box": {
-        "x": 0.18,
-        "y": 0.48,
-        "w": 0.64,
-        "h": 0.3
+        "x": 0.238021,
+        "y": 0.581019,
+        "w": 0.021354,
+        "h": 0.096759
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：cancel_button_highlight_hcenter_vcenter"
     },
     "claim_cancel_button_hcenter_vcenter": {
       "template": "templates/okww/claim_cancel_button_hcenter_vcenter_1920x1080_454_623.png",
       "box": {
-        "x": 0.18,
-        "y": 0.48,
-        "w": 0.64,
-        "h": 0.3
+        "x": 0.236458,
+        "y": 0.576852,
+        "w": 0.021875,
+        "h": 0.096296
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：claim_cancel_button_hcenter_vcenter"
     },
     "claim_stamina_sign": {
       "template": "templates/okww/claim_stamina_sign_1920x1080_1284_324.png",
       "box": {
-        "x": 0.22,
-        "y": 0.22,
-        "w": 0.56,
-        "h": 0.32
+        "x": 0.66875,
+        "y": 0.3,
+        "w": 0.032292,
+        "h": 0.052778
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：claim_stamina_sign"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：claim_stamina_sign",
+      "hCenter": true
     },
     "confirm_btn_hcenter_vcenter": {
       "template": "templates/okww/confirm_btn_hcenter_vcenter_1920x1080_1390_639.png",
       "box": {
-        "x": 0.18,
-        "y": 0.48,
-        "w": 0.64,
-        "h": 0.3
+        "x": 0.723958,
+        "y": 0.591667,
+        "w": 0.029688,
+        "h": 0.071296
       },
-      "threshold": 0.65,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：confirm_btn_hcenter_vcenter"
     },
     "confirm_btn_highlight_hcenter_vcenter": {
       "template": "templates/okww/confirm_btn_highlight_hcenter_vcenter_3840x2160_2807_1236.png",
       "box": {
-        "x": 0.18,
-        "y": 0.48,
-        "w": 0.64,
-        "h": 0.3
+        "x": 0.73099,
+        "y": 0.572222,
+        "w": 0.029167,
+        "h": 0.101852
       },
-      "threshold": 0.65,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：confirm_btn_highlight_hcenter_vcenter"
     },
     "echo_select_all": {
       "template": "templates/okww/echo_select_all_3840x2160_1060_1948.png",
       "box": {
-        "x": 0.15,
-        "y": 0.82,
-        "w": 0.35,
-        "h": 0.16
+        "x": 0.276042,
+        "y": 0.901852,
+        "w": 0.018229,
+        "h": 0.035185
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：echo_select_all"
     },
     "fast_travel_custom": {
       "template": "templates/okww/fast_travel_custom_3840x2160_3220_1930.png",
       "box": {
-        "x": 0.6,
-        "y": 0.75,
-        "w": 0.4,
-        "h": 0.25
+        "x": 0.838542,
+        "y": 0.893519,
+        "w": 0.022396,
+        "h": 0.073148
       },
-      "threshold": 0.7,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：fast_travel_custom"
     },
     "garden_confirm": {
       "template": "templates/okww/garden_confirm_1920x1080_1079_658.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.561979,
+        "y": 0.609259,
+        "w": 0.051563,
+        "h": 0.110185
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_confirm"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_confirm",
+      "hCenter": true
     },
     "garden_continue_game": {
       "template": "templates/okww/garden_continue_game_1920x1080_1345_622.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.700521,
+        "y": 0.575926,
+        "w": 0.050521,
+        "h": 0.105556
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_continue_game"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_continue_game",
+      "hCenter": true
     },
     "garden_get_confirm_gray": {
       "template": "templates/okww/garden_get_confirm_gray_1920x1080_1319_837.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.686979,
+        "y": 0.775,
+        "w": 0.022396,
+        "h": 0.053704
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_get_confirm_gray"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_get_confirm_gray",
+      "hCenter": true
     },
     "garden_get_gold": {
       "template": "templates/okww/garden_get_gold_1920x1080_619_179.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.322396,
+        "y": 0.165741,
+        "w": 0.018229,
+        "h": 0.055556
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_get_gold"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_get_gold",
+      "hCenter": true
     },
     "garden_get_purple": {
       "template": "templates/okww/garden_get_purple_1920x1080_1506_173.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.784375,
+        "y": 0.160185,
+        "w": 0.032813,
+        "h": 0.071296
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_get_purple"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_get_purple",
+      "hCenter": true
     },
     "garden_get_skip": {
       "template": "templates/okww/garden_get_skip_1920x1080_997_835.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.519271,
+        "y": 0.773148,
+        "w": 0.026042,
+        "h": 0.058333
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_get_skip"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_get_skip",
+      "hCenter": true
     },
     "garden_new_stage": {
       "template": "templates/okww/garden_new_stage_1920x1080_1311_653.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.682813,
+        "y": 0.60463,
+        "w": 0.047396,
+        "h": 0.121296
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_new_stage"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_new_stage",
+      "hCenter": true
     },
     "garden_next_day": {
       "template": "templates/okww/garden_next_day_1920x1080_1614_963.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.840625,
+        "y": 0.891667,
+        "w": 0.010417,
+        "h": 0.04537
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：garden_next_day"
     },
     "garden_not_interested": {
       "template": "templates/okww/garden_not_interested_1920x1080_775_293.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.403646,
+        "y": 0.271296,
+        "w": 0.009375,
+        "h": 0.017593
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_not_interested"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_not_interested",
+      "hCenter": true
     },
     "garden_not_interested_confirm": {
       "template": "templates/okww/garden_not_interested_confirm_1920x1080_1555_628.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.809896,
+        "y": 0.581481,
+        "w": 0.044792,
+        "h": 0.094444
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_not_interested_confirm"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_not_interested_confirm",
+      "hCenter": true
     },
     "garden_shop_buy": {
       "template": "templates/okww/garden_shop_buy_1920x1080_1400_694.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.729167,
+        "y": 0.642593,
+        "w": 0.022396,
+        "h": 0.087963
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：garden_shop_buy"
     },
     "garden_shop_close": {
       "template": "templates/okww/garden_shop_close_1920x1080_1595_54.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.830729,
+        "y": 0.05,
+        "w": 0.019792,
+        "h": 0.034259
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_shop_close"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_shop_close",
+      "hCenter": true
     },
     "garden_start_game": {
       "template": "templates/okww/garden_start_game_1920x1080_1570_969.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.817708,
+        "y": 0.897222,
+        "w": 0.030208,
+        "h": 0.053704
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：garden_start_game"
     },
     "garden_tip_close": {
       "template": "templates/okww/garden_tip_close_1920x1080_1541_176.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.802604,
+        "y": 0.162963,
+        "w": 0.021875,
+        "h": 0.036111
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：garden_tip_close"
     },
     "garden_unpause": {
       "template": "templates/okww/garden_unpause_1920x1080_1360_455.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.708333,
+        "y": 0.421296,
+        "w": 0.035417,
+        "h": 0.072222
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：garden_unpause"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：garden_unpause",
+      "hCenter": true
     },
     "gray_book_boss": {
       "template": "templates/okww/gray_book_boss_1920x1080_43_283.png",
       "box": {
-        "x": 0.0,
-        "y": 0.222,
-        "w": 0.0963,
-        "h": 0.1494
+        "x": 0.022396,
+        "y": 0.262037,
+        "w": 0.033854,
+        "h": 0.069444
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：gray_book_boss"
     },
     "gray_book_boss_highlight": {
       "template": "templates/okww/gray_book_boss_highlight_1920x1080_42_289.png",
       "box": {
-        "x": 0.0,
-        "y": 0.2276,
-        "w": 0.0973,
-        "h": 0.1448
+        "x": 0.021875,
+        "y": 0.267593,
+        "w": 0.035417,
+        "h": 0.064815
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：gray_book_boss_highlight"
     },
     "gray_book_quest": {
       "template": "templates/okww/gray_book_quest_1920x1080_48_156.png",
       "box": {
-        "x": 0.0,
-        "y": 0.1044,
-        "w": 0.0947,
-        "h": 0.142
+        "x": 0.025,
+        "y": 0.144444,
+        "w": 0.029688,
+        "h": 0.062037
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：gray_book_quest"
     },
     "gray_confirm_exit_button": {
       "template": "templates/okww/gray_confirm_exit_button_1920x1080_1392_643.png",
       "box": {
-        "x": 0.18,
-        "y": 0.48,
-        "w": 0.64,
-        "h": 0.3
+        "x": 0.725,
+        "y": 0.59537,
+        "w": 0.030729,
+        "h": 0.069444
       },
-      "threshold": 0.7,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：gray_confirm_exit_button"
     },
     "gray_teleport": {
       "template": "templates/okww/gray_teleport_3840x2160_2619_1939.png",
       "box": {
-        "x": 0.6,
-        "y": 0.75,
-        "w": 0.4,
-        "h": 0.25
+        "x": 0.682031,
+        "y": 0.897685,
+        "w": 0.042708,
+        "h": 0.069907
       },
-      "threshold": 0.7,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
       "description": "OK-WW 核心流程模板：gray_teleport"
     },
     "illusive_realm_exit": {
       "template": "templates/okww/illusive_realm_exit_3840x2160_29_63.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 0.0679,
-        "h": 0.109
+        "x": 0.007552,
+        "y": 0.029167,
+        "w": 0.020313,
+        "h": 0.039815
       },
-      "threshold": 0.7,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
-      "description": "OK-WW 核心流程模板：illusive_realm_exit"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：illusive_realm_exit",
+      "preprocess": {
+        "kind": "channelRangeBw",
+        "range": [
+          [
+            244,
+            255
+          ],
+          [
+            244,
+            255
+          ],
+          [
+            244,
+            255
+          ]
+        ],
+        "invert": false
+      }
     },
     "skip_dialog_check": {
       "template": "templates/okww/skip_dialog_check_1920x1080_830_570.png",
       "box": {
-        "x": 0.3,
-        "y": 0.42,
-        "w": 0.45,
-        "h": 0.35
+        "x": 0.432292,
+        "y": 0.527778,
+        "w": 0.022917,
+        "h": 0.053704
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：skip_dialog_check"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：skip_dialog_check",
+      "hCenter": true,
+      "vCenter": true
     },
     "skip_dialog_new": {
       "template": "templates/okww/skip_dialog_new_3840x2160_136_350.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 0.22,
-        "h": 0.28
+        "x": 0.035417,
+        "y": 0.162037,
+        "w": 0.010938,
+        "h": 0.01713
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
-      "description": "OK-WW 核心流程模板：skip_dialog_new"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：skip_dialog_new",
+      "preprocess": {
+        "kind": "channelRangeBw",
+        "range": [
+          [
+            210,
+            255
+          ],
+          [
+            210,
+            255
+          ],
+          [
+            210,
+            255
+          ]
+        ],
+        "invert": false
+      }
     },
     "skip_quest_confirm": {
       "template": "templates/okww/skip_quest_confirm_1920x1080_1157_734.png",
       "box": {
-        "x": 0.3,
-        "y": 0.42,
-        "w": 0.45,
-        "h": 0.35
+        "x": 0.602604,
+        "y": 0.67963,
+        "w": 0.025,
+        "h": 0.05463
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：skip_quest_confirm"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：skip_quest_confirm",
+      "hCenter": true
     },
     "skip_quest_confirm_new": {
       "template": "templates/okww/skip_quest_confirm_new_1920x1080_1106_683.png",
       "box": {
-        "x": 0.3,
-        "y": 0.42,
-        "w": 0.45,
-        "h": 0.35
+        "x": 0.576042,
+        "y": 0.632407,
+        "w": 0.016667,
+        "h": 0.044444
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：skip_quest_confirm_new"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：skip_quest_confirm_new",
+      "hCenter": true
     },
     "the_garden_max": {
       "template": "templates/okww/the_garden_max_1920x1080_1227_43.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0,
-        "w": 1.0,
-        "h": 1.0
+        "x": 0.639063,
+        "y": 0.039815,
+        "w": 0.036979,
+        "h": 0.035185
       },
-      "threshold": 0.72,
+      "threshold": 0.8,
       "refWidth": 1920,
       "refHeight": 1080,
-      "description": "OK-WW 核心流程模板：the_garden_max"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：the_garden_max",
+      "hCenter": true
     },
     "world_earth_icon": {
       "template": "templates/okww/world_earth_icon_3840x2160_26_97.png",
       "box": {
-        "x": 0.0,
-        "y": 0.0049,
-        "w": 0.0658,
-        "h": 0.099
+        "x": 0.006771,
+        "y": 0.044907,
+        "w": 0.01901,
+        "h": 0.018981
       },
-      "threshold": 0.65,
+      "threshold": 0.8,
       "refWidth": 3840,
       "refHeight": 2160,
-      "description": "OK-WW 核心流程模板：world_earth_icon"
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW 核心流程模板：world_earth_icon",
+      "preprocess": {
+        "kind": "channelRangeBw",
+        "range": [
+          [
+            244,
+            255
+          ],
+          [
+            244,
+            255
+          ],
+          [
+            244,
+            255
+          ]
+        ],
+        "invert": false
+      }
+    },
+    "Augusta": {
+      "template": "templates/okww/Augusta.png",
+      "box": {
+        "x": 0.925521,
+        "y": 0.214815,
+        "w": 0.01849,
+        "h": 0.030093
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW Augusta"
+    },
+    "absorb_en_US": {
+      "template": "templates/okww/absorb_en_US.png",
+      "box": {
+        "x": 0.697917,
+        "y": 0.500463,
+        "w": 0.045313,
+        "h": 0.028241
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW absorb_en_US"
+    },
+    "absorb_zh_CN": {
+      "template": "templates/okww/absorb_zh_CN.png",
+      "box": {
+        "x": 0.698177,
+        "y": 0.5,
+        "w": 0.027083,
+        "h": 0.027778
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW absorb_zh_CN"
+    },
+    "account_close": {
+      "template": "templates/okww/account_close.png",
+      "box": {
+        "x": 0.638184,
+        "y": 0.311632,
+        "w": 0.025879,
+        "h": 0.052083
+      },
+      "threshold": 0.8,
+      "refWidth": 2048,
+      "refHeight": 1152,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW account_close"
+    },
+    "account_drop_down": {
+      "template": "templates/okww/account_drop_down.png",
+      "box": {
+        "x": 0.621582,
+        "y": 0.430556,
+        "w": 0.029297,
+        "h": 0.050347
+      },
+      "threshold": 0.8,
+      "refWidth": 2048,
+      "refHeight": 1152,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW account_drop_down"
+    },
+    "arrow": {
+      "template": "templates/okww/arrow.png",
+      "box": {
+        "x": 0.052083,
+        "y": 0.087037,
+        "w": 0.029427,
+        "h": 0.052315
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW arrow"
+    },
+    "big_map_diamond": {
+      "template": "templates/okww/big_map_diamond.png",
+      "box": {
+        "x": 0.489063,
+        "y": 0.484259,
+        "w": 0.021875,
+        "h": 0.033333
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW big_map_diamond"
+    },
+    "big_map_skull": {
+      "template": "templates/okww/big_map_skull.png",
+      "box": {
+        "x": 0.498958,
+        "y": 0.41713,
+        "w": 0.025,
+        "h": 0.035185
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW big_map_skull"
+    },
+    "big_map_star": {
+      "template": "templates/okww/big_map_star.png",
+      "box": {
+        "x": 0.198958,
+        "y": 0.473148,
+        "w": 0.015625,
+        "h": 0.025926
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW big_map_star"
+    },
+    "book_wuyin": {
+      "template": "templates/okww/book_wuyin.png",
+      "box": {
+        "x": 0.108854,
+        "y": 0.456481,
+        "w": 0.032813,
+        "h": 0.064815
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW book_wuyin"
+    },
+    "boss_break_lock": {
+      "template": "templates/okww/boss_break_lock.png",
+      "box": {
+        "x": 0.313281,
+        "y": 0.043981,
+        "w": 0.014063,
+        "h": 0.027778
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW boss_break_lock"
+    },
+    "boss_break_shield": {
+      "template": "templates/okww/boss_break_shield.png",
+      "box": {
+        "x": 0.313281,
+        "y": 0.043981,
+        "w": 0.014063,
+        "h": 0.027778
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW boss_break_shield"
+    },
+    "boss_check_mark": {
+      "template": "templates/okww/boss_check_mark.png",
+      "box": {
+        "x": 0.240885,
+        "y": 0.374537,
+        "w": 0.010417,
+        "h": 0.014815
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW boss_check_mark"
+    },
+    "boss_check_mark_minimap": {
+      "template": "templates/okww/boss_check_mark_minimap.png",
+      "box": {
+        "x": 0.095052,
+        "y": 0.078241,
+        "w": 0.00599,
+        "h": 0.010185
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW boss_check_mark_minimap"
+    },
+    "boss_no_check_mark": {
+      "template": "templates/okww/boss_no_check_mark.png",
+      "box": {
+        "x": 0.414323,
+        "y": 0.269907,
+        "w": 0.007292,
+        "h": 0.018519
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW boss_no_check_mark"
+    },
+    "box_arrow": {
+      "template": "templates/okww/box_arrow.png",
+      "box": {
+        "x": 0.046354,
+        "y": 0.07037,
+        "w": 0.046354,
+        "h": 0.079167
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_arrow"
+    },
+    "box_char1_switch_wave": {
+      "template": "templates/okww/box_char1_switch_wave.png",
+      "box": {
+        "x": 0.871354,
+        "y": 0.222222,
+        "w": 0.039844,
+        "h": 0.033333
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_char1_switch_wave"
+    },
+    "box_char2_switch_wave": {
+      "template": "templates/okww/box_char2_switch_wave.png",
+      "box": {
+        "x": 0.871615,
+        "y": 0.342593,
+        "w": 0.039844,
+        "h": 0.033333
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_char2_switch_wave"
+    },
+    "box_char3_switch_wave": {
+      "template": "templates/okww/box_char3_switch_wave.png",
+      "box": {
+        "x": 0.871875,
+        "y": 0.460185,
+        "w": 0.039844,
+        "h": 0.033333
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_char3_switch_wave"
+    },
+    "box_char_1": {
+      "template": "templates/okww/box_char_1.png",
+      "box": {
+        "x": 0.915365,
+        "y": 0.193519,
+        "w": 0.033594,
+        "h": 0.072685
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_char_1"
+    },
+    "box_char_2": {
+      "template": "templates/okww/box_char_2.png",
+      "box": {
+        "x": 0.915365,
+        "y": 0.317593,
+        "w": 0.032813,
+        "h": 0.069907
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_char_2"
+    },
+    "box_char_3": {
+      "template": "templates/okww/box_char_3.png",
+      "box": {
+        "x": 0.915625,
+        "y": 0.441667,
+        "w": 0.034635,
+        "h": 0.068981
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_char_3"
+    },
+    "box_concerto_last_dot": {
+      "template": "templates/okww/box_concerto_last_dot.png",
+      "box": {
+        "x": 0.564844,
+        "y": 0.924074,
+        "w": 0.001042,
+        "h": 0.005556
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_concerto_last_dot"
+    },
+    "box_echo": {
+      "template": "templates/okww/box_echo.png",
+      "box": {
+        "x": 0.877865,
+        "y": 0.868981,
+        "w": 0.035156,
+        "h": 0.054167
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_echo"
+    },
+    "box_extra_action": {
+      "template": "templates/okww/box_extra_action.png",
+      "box": {
+        "x": 0.673438,
+        "y": 0.85463,
+        "w": 0.097656,
+        "h": 0.074537
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_extra_action"
+    },
+    "box_forte_1": {
+      "template": "templates/okww/box_forte_1.png",
+      "box": {
+        "x": 0.440885,
+        "y": 0.922685,
+        "w": 0.008854,
+        "h": 0.013889
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_forte_1"
+    },
+    "box_forte_2": {
+      "template": "templates/okww/box_forte_2.png",
+      "box": {
+        "x": 0.491667,
+        "y": 0.921759,
+        "w": 0.009115,
+        "h": 0.012963
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_forte_2"
+    },
+    "box_forte_3": {
+      "template": "templates/okww/box_forte_3.png",
+      "box": {
+        "x": 0.539583,
+        "y": 0.921759,
+        "w": 0.009375,
+        "h": 0.014352
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_forte_3"
+    },
+    "box_gray_book": {
+      "template": "templates/okww/box_gray_book.png",
+      "box": {
+        "x": 0.007292,
+        "y": 0.106481,
+        "w": 0.068229,
+        "h": 0.751852
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_gray_book"
+    },
+    "box_liberation": {
+      "template": "templates/okww/box_liberation.png",
+      "box": {
+        "x": 0.930208,
+        "y": 0.868981,
+        "w": 0.032813,
+        "h": 0.052315
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_liberation"
+    },
+    "box_luhesi_lib": {
+      "template": "templates/okww/box_luhesi_lib.png",
+      "box": {
+        "x": 0.933333,
+        "y": 0.873611,
+        "w": 0.023958,
+        "h": 0.030556
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_luhesi_lib"
+    },
+    "box_minimap": {
+      "template": "templates/okww/box_minimap.png",
+      "box": {
+        "x": 0.01875,
+        "y": 0.026389,
+        "w": 0.096875,
+        "h": 0.171296
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_minimap"
+    },
+    "box_resonance": {
+      "template": "templates/okww/box_resonance.png",
+      "box": {
+        "x": 0.829427,
+        "y": 0.868981,
+        "w": 0.035156,
+        "h": 0.052315
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_resonance"
+    },
+    "box_target_enemy": {
+      "template": "templates/okww/box_target_enemy.png",
+      "box": {
+        "x": 0.746615,
+        "y": 0.885648,
+        "w": 0.016927,
+        "h": 0.030556
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_target_enemy"
+    },
+    "box_target_enemy_inner": {
+      "template": "templates/okww/box_target_enemy_inner.png",
+      "box": {
+        "x": 0.751042,
+        "y": 0.896296,
+        "w": 0.007031,
+        "h": 0.010648
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_target_enemy_inner"
+    },
+    "box_target_enemy_long": {
+      "template": "templates/okww/box_target_enemy_long.png",
+      "box": {
+        "x": 0.694792,
+        "y": 0.87963,
+        "w": 0.020573,
+        "h": 0.040741
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_target_enemy_long"
+    },
+    "box_target_mouse": {
+      "template": "templates/okww/box_target_mouse.png",
+      "box": {
+        "x": 0.748958,
+        "y": 0.918981,
+        "w": 0.01224,
+        "h": 0.023148
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW box_target_mouse"
+    },
+    "btn_auto_play_dialog": {
+      "template": "templates/okww/btn_auto_play_dialog.png",
+      "box": {
+        "x": 0.880469,
+        "y": 0.049537,
+        "w": 0.015104,
+        "h": 0.021296
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW btn_auto_play_dialog"
+    },
+    "btn_dialog_3dots": {
+      "template": "templates/okww/btn_dialog_3dots.png",
+      "box": {
+        "x": 0.657031,
+        "y": 0.565278,
+        "w": 0.026302,
+        "h": 0.037963
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW btn_dialog_3dots"
+    },
+    "btn_dialog_arrow": {
+      "template": "templates/okww/btn_dialog_arrow.png",
+      "box": {
+        "x": 0.657552,
+        "y": 0.640741,
+        "w": 0.027083,
+        "h": 0.0375
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW btn_dialog_arrow"
+    },
+    "btn_dialog_close": {
+      "template": "templates/okww/btn_dialog_close.png",
+      "box": {
+        "x": 0.927083,
+        "y": 0.030093,
+        "w": 0.029688,
+        "h": 0.052778
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW btn_dialog_close"
+    },
+    "btn_dialog_eye": {
+      "template": "templates/okww/btn_dialog_eye.png",
+      "box": {
+        "x": 0.928385,
+        "y": 0.051389,
+        "w": 0.016406,
+        "h": 0.017593
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW btn_dialog_eye"
+    },
+    "char_1_lib_check_mark": {
+      "template": "templates/chars/char_1_lib_check_mark.png",
+      "box": {
+        "x": 0.950521,
+        "y": 0.219444,
+        "w": 0.007031,
+        "h": 0.011574
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW char_1_lib_check_mark"
+    },
+    "char_1_text": {
+      "template": "templates/chars/char_1_text.png",
+      "box": {
+        "x": 0.905208,
+        "y": 0.198148,
+        "w": 0.007292,
+        "h": 0.014815
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW char_1_text"
+    },
+    "char_2_lib_check_mark": {
+      "template": "templates/chars/char_2_lib_check_mark.png",
+      "box": {
+        "x": 0.95026,
+        "y": 0.34213,
+        "w": 0.007292,
+        "h": 0.010648
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW char_2_lib_check_mark"
+    },
+    "char_2_text": {
+      "template": "templates/chars/char_2_text.png",
+      "box": {
+        "x": 0.905208,
+        "y": 0.319444,
+        "w": 0.007813,
+        "h": 0.016667
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW char_2_text"
+    },
+    "char_3_lib_check_mark": {
+      "template": "templates/chars/char_3_lib_check_mark.png",
+      "box": {
+        "x": 0.95026,
+        "y": 0.465278,
+        "w": 0.007292,
+        "h": 0.009722
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW char_3_lib_check_mark"
+    },
+    "char_3_text": {
+      "template": "templates/chars/char_3_text.png",
+      "box": {
+        "x": 0.904688,
+        "y": 0.441667,
+        "w": 0.008333,
+        "h": 0.016667
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW char_3_text"
+    },
+    "char_4_text": {
+      "template": "templates/chars/char_4_text.png",
+      "box": {
+        "x": 0.905208,
+        "y": 0.564352,
+        "w": 0.007031,
+        "h": 0.013426
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW char_4_text"
+    },
+    "chisa_e2": {
+      "template": "templates/okww/chisa_e2.png",
+      "box": {
+        "x": 0.833333,
+        "y": 0.875,
+        "w": 0.023438,
+        "h": 0.041667
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW chisa_e2"
+    },
+    "con_electric": {
+      "template": "templates/okww/con_electric.png",
+      "box": {
+        "x": 0.38151,
+        "y": 0.913426,
+        "w": 0.015625,
+        "h": 0.029167
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_electric"
+    },
+    "con_fire": {
+      "template": "templates/okww/con_fire.png",
+      "box": {
+        "x": 0.383594,
+        "y": 0.915278,
+        "w": 0.013021,
+        "h": 0.028704
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_fire"
+    },
+    "con_full_electric": {
+      "template": "templates/okww/con_full_electric.png",
+      "box": {
+        "x": 0.951563,
+        "y": 0.364815,
+        "w": 0.00599,
+        "h": 0.011574
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_full_electric"
+    },
+    "con_full_fire": {
+      "template": "templates/okww/con_full_fire.png",
+      "box": {
+        "x": 0.951563,
+        "y": 0.364815,
+        "w": 0.00625,
+        "h": 0.010648
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_full_fire"
+    },
+    "con_full_havoc": {
+      "template": "templates/okww/con_full_havoc.png",
+      "box": {
+        "x": 0.951042,
+        "y": 0.487037,
+        "w": 0.00651,
+        "h": 0.011111
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_full_havoc"
+    },
+    "con_full_ice": {
+      "template": "templates/okww/con_full_ice.png",
+      "box": {
+        "x": 0.951302,
+        "y": 0.365278,
+        "w": 0.00599,
+        "h": 0.010185
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_full_ice"
+    },
+    "con_full_spectro": {
+      "template": "templates/okww/con_full_spectro.png",
+      "box": {
+        "x": 0.950781,
+        "y": 0.487963,
+        "w": 0.006771,
+        "h": 0.010185
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_full_spectro"
+    },
+    "con_full_wind": {
+      "template": "templates/okww/con_full_wind.png",
+      "box": {
+        "x": 0.951302,
+        "y": 0.242593,
+        "w": 0.00625,
+        "h": 0.010648
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_full_wind"
+    },
+    "con_havoc": {
+      "template": "templates/okww/con_havoc.png",
+      "box": {
+        "x": 0.38151,
+        "y": 0.915741,
+        "w": 0.016146,
+        "h": 0.026852
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_havoc"
+    },
+    "con_ice": {
+      "template": "templates/okww/con_ice.png",
+      "box": {
+        "x": 0.38151,
+        "y": 0.914352,
+        "w": 0.015885,
+        "h": 0.027315
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_ice"
+    },
+    "con_mark_char_1": {
+      "template": "templates/okww/con_mark_char_1.png",
+      "box": {
+        "x": 0.949479,
+        "y": 0.238889,
+        "w": 0.010156,
+        "h": 0.018056
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_mark_char_1"
+    },
+    "con_mark_char_2": {
+      "template": "templates/okww/con_mark_char_2.png",
+      "box": {
+        "x": 0.948698,
+        "y": 0.359722,
+        "w": 0.011979,
+        "h": 0.021296
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_mark_char_2"
+    },
+    "con_mark_char_3": {
+      "template": "templates/okww/con_mark_char_3.png",
+      "box": {
+        "x": 0.948698,
+        "y": 0.483333,
+        "w": 0.011198,
+        "h": 0.019444
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_mark_char_3"
+    },
+    "con_spectro": {
+      "template": "templates/okww/con_spectro.png",
+      "box": {
+        "x": 0.38151,
+        "y": 0.914352,
+        "w": 0.015885,
+        "h": 0.02963
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_spectro"
+    },
+    "con_wind": {
+      "template": "templates/okww/con_wind.png",
+      "box": {
+        "x": 0.382031,
+        "y": 0.913889,
+        "w": 0.015104,
+        "h": 0.028241
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW con_wind"
+    },
+    "custom_teleport_hcenter_vcenter": {
+      "template": "templates/okww/custom_teleport_hcenter_vcenter.png",
+      "box": {
+        "x": 0.497135,
+        "y": 0.480556,
+        "w": 0.009115,
+        "h": 0.031944
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW custom_teleport_hcenter_vcenter"
+    },
+    "data_merge_hcenter_vcenter": {
+      "template": "templates/okww/data_merge_hcenter_vcenter.png",
+      "box": {
+        "x": 0.515104,
+        "y": 0.169444,
+        "w": 0.029948,
+        "h": 0.055556
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW data_merge_hcenter_vcenter"
+    },
+    "denia_e1": {
+      "template": "templates/okww/denia_e1.png",
+      "box": {
+        "x": 0.833333,
+        "y": 0.875,
+        "w": 0.023438,
+        "h": 0.041667
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW denia_e1"
+    },
+    "denia_lib2": {
+      "template": "templates/okww/denia_lib2.png",
+      "box": {
+        "x": 0.833333,
+        "y": 0.875,
+        "w": 0.023438,
+        "h": 0.041667
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW denia_lib2"
+    },
+    "dialog_3_dots": {
+      "template": "templates/okww/dialog_3_dots.png",
+      "box": {
+        "x": 0.677083,
+        "y": 0.508333,
+        "w": 0.009375,
+        "h": 0.010648
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW dialog_3_dots"
+    },
+    "douling_heavy": {
+      "template": "templates/okww/douling_heavy.png",
+      "box": {
+        "x": 0.734896,
+        "y": 0.877778,
+        "w": 0.022917,
+        "h": 0.037037
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW douling_heavy"
+    },
+    "echo_box_item_1": {
+      "template": "templates/okww/echo_box_item_1.png",
+      "box": {
+        "x": 0.189063,
+        "y": 0.350694,
+        "w": 0.063281,
+        "h": 0.1
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_item_1"
+    },
+    "echo_box_item_1_selected": {
+      "template": "templates/okww/echo_box_item_1_selected.png",
+      "box": {
+        "x": 0.097266,
+        "y": 0.350694,
+        "w": 0.063281,
+        "h": 0.1
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_item_1_selected"
+    },
+    "echo_box_item_2": {
+      "template": "templates/okww/echo_box_item_2.png",
+      "box": {
+        "x": 0.280859,
+        "y": 0.350694,
+        "w": 0.063281,
+        "h": 0.1
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_item_2"
+    },
+    "echo_box_item_3": {
+      "template": "templates/okww/echo_box_item_3.png",
+      "box": {
+        "x": 0.372656,
+        "y": 0.350694,
+        "w": 0.063281,
+        "h": 0.1
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_item_3"
+    },
+    "echo_box_item_4": {
+      "template": "templates/okww/echo_box_item_4.png",
+      "box": {
+        "x": 0.464453,
+        "y": 0.350694,
+        "w": 0.063281,
+        "h": 0.1
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_item_4"
+    },
+    "echo_box_item_5": {
+      "template": "templates/okww/echo_box_item_5.png",
+      "box": {
+        "x": 0.55625,
+        "y": 0.350694,
+        "w": 0.063281,
+        "h": 0.1
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_item_5"
+    },
+    "echo_box_item_6": {
+      "template": "templates/okww/echo_box_item_6.png",
+      "box": {
+        "x": 0.097266,
+        "y": 0.547222,
+        "w": 0.063281,
+        "h": 0.099306
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_item_6"
+    },
+    "echo_box_item_7": {
+      "template": "templates/okww/echo_box_item_7.png",
+      "box": {
+        "x": 0.189063,
+        "y": 0.547222,
+        "w": 0.063281,
+        "h": 0.099306
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_item_7"
+    },
+    "echo_box_sidebar_anchor": {
+      "template": "templates/okww/echo_box_sidebar_anchor.png",
+      "box": {
+        "x": 0.024219,
+        "y": 0.527778,
+        "w": 0.03125,
+        "h": 0.050694
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_sidebar_anchor"
+    },
+    "echo_box_special_hover": {
+      "template": "templates/okww/echo_box_special_hover.png",
+      "box": {
+        "x": 0.024219,
+        "y": 0.708333,
+        "w": 0.03125,
+        "h": 0.056944
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_special_hover"
+    },
+    "echo_box_special_normal": {
+      "template": "templates/okww/echo_box_special_normal.png",
+      "box": {
+        "x": 0.024219,
+        "y": 0.625,
+        "w": 0.03125,
+        "h": 0.056944
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_special_normal"
+    },
+    "echo_box_special_selected": {
+      "template": "templates/okww/echo_box_special_selected.png",
+      "box": {
+        "x": 0.024219,
+        "y": 0.833333,
+        "w": 0.03125,
+        "h": 0.055556
+      },
+      "threshold": 0.8,
+      "refWidth": 2560,
+      "refHeight": 1440,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_box_special_selected"
+    },
+    "echo_dropped": {
+      "template": "templates/okww/echo_dropped.png",
+      "box": {
+        "x": 0.278125,
+        "y": 0.140741,
+        "w": 0.014583,
+        "h": 0.024074
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_dropped"
+    },
+    "echo_enhance_btn": {
+      "template": "templates/okww/echo_enhance_btn.png",
+      "box": {
+        "x": 0.099219,
+        "y": 0.898611,
+        "w": 0.053646,
+        "h": 0.048611
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_enhance_btn"
+    },
+    "echo_enhance_confirm": {
+      "template": "templates/okww/echo_enhance_confirm.png",
+      "box": {
+        "x": 0.604688,
+        "y": 0.65787,
+        "w": 0.039583,
+        "h": 0.114352
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_enhance_confirm"
+    },
+    "echo_enhance_success": {
+      "template": "templates/okww/echo_enhance_success.png",
+      "box": {
+        "x": 0.592188,
+        "y": 0.254167,
+        "w": 0.147135,
+        "h": 0.036574
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_enhance_success"
+    },
+    "echo_enhance_to": {
+      "template": "templates/okww/echo_enhance_to.png",
+      "box": {
+        "x": 0.117188,
+        "y": 0.165741,
+        "w": 0.014063,
+        "h": 0.027778
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_enhance_to"
+    },
+    "echo_locked": {
+      "template": "templates/okww/echo_locked.png",
+      "box": {
+        "x": 0.328646,
+        "y": 0.140741,
+        "w": 0.011979,
+        "h": 0.024074
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_locked"
+    },
+    "echo_merge": {
+      "template": "templates/okww/echo_merge.png",
+      "box": {
+        "x": 0.038802,
+        "y": 0.910648,
+        "w": 0.015625,
+        "h": 0.029167
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_merge"
+    },
+    "echo_not_dropped": {
+      "template": "templates/okww/echo_not_dropped.png",
+      "box": {
+        "x": 0.278125,
+        "y": 0.141667,
+        "w": 0.014063,
+        "h": 0.023148
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_not_dropped"
+    },
+    "echo_not_locked": {
+      "template": "templates/okww/echo_not_locked.png",
+      "box": {
+        "x": 0.328646,
+        "y": 0.139815,
+        "w": 0.0125,
+        "h": 0.026852
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW echo_not_locked"
+    },
+    "esc_setting": {
+      "template": "templates/okww/esc_setting.png",
+      "box": {
+        "x": 0.905208,
+        "y": 0.924074,
+        "w": 0.039063,
+        "h": 0.043519
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW esc_setting"
+    },
+    "f_break": {
+      "template": "templates/okww/f_break.png",
+      "box": {
+        "x": 0.441146,
+        "y": 0.700926,
+        "w": 0.009375,
+        "h": 0.019907
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW f_break"
+    },
+    "f_break_full": {
+      "template": "templates/okww/f_break_full.png",
+      "box": {
+        "x": 0.315365,
+        "y": 0.034722,
+        "w": 0.004688,
+        "h": 0.016204
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW f_break_full",
+      "hCenter": true
+    },
+    "gem_add_stamina": {
+      "template": "templates/okww/gem_add_stamina.png",
+      "box": {
+        "x": 0.566146,
+        "y": 0.381481,
+        "w": 0.046875,
+        "h": 0.093981
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW gem_add_stamina"
+    },
+    "gray_book_all_monsters": {
+      "template": "templates/okww/gray_book_all_monsters.png",
+      "box": {
+        "x": 0.020313,
+        "y": 0.643519,
+        "w": 0.036458,
+        "h": 0.063889
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW gray_book_all_monsters"
+    },
+    "gray_book_weekly": {
+      "template": "templates/okww/gray_book_weekly.png",
+      "box": {
+        "x": 0.021875,
+        "y": 0.394444,
+        "w": 0.032813,
+        "h": 0.061111
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW gray_book_weekly"
+    },
+    "gray_button_challenge": {
+      "template": "templates/okww/gray_button_challenge.png",
+      "box": {
+        "x": 0.628385,
+        "y": 0.860648,
+        "w": 0.054688,
+        "h": 0.091204
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW gray_button_challenge"
+    },
+    "gray_combat_count_down": {
+      "template": "templates/okww/gray_combat_count_down.png",
+      "box": {
+        "x": 0.454948,
+        "y": 0.126852,
+        "w": 0.015104,
+        "h": 0.025
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW gray_combat_count_down"
+    },
+    "gray_crownless_battle": {
+      "template": "templates/okww/gray_crownless_battle.png",
+      "box": {
+        "x": 0.070833,
+        "y": 0.151389,
+        "w": 0.028125,
+        "h": 0.05
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW gray_crownless_battle"
+    },
+    "gray_custom_way_point": {
+      "template": "templates/okww/gray_custom_way_point.png",
+      "box": {
+        "x": 0.654427,
+        "y": 0.573611,
+        "w": 0.015104,
+        "h": 0.046296
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW gray_custom_way_point"
+    },
+    "gray_start_battle": {
+      "template": "templates/okww/gray_start_battle.png",
+      "box": {
+        "x": 0.932031,
+        "y": 0.868056,
+        "w": 0.025521,
+        "h": 0.085185
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW gray_start_battle"
+    },
+    "has_target_169": {
+      "template": "templates/okww/has_target_169.png",
+      "box": {
+        "x": 0,
+        "y": 0,
+        "w": 1,
+        "h": 1
+      },
+      "threshold": 0.8,
+      "refWidth": 1600,
+      "refHeight": 900,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW has_target_169"
+    },
+    "illusive_realm_menu": {
+      "template": "templates/okww/illusive_realm_menu.png",
+      "box": {
+        "x": 0.05651,
+        "y": 0.032407,
+        "w": 0.016667,
+        "h": 0.03287
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW illusive_realm_menu"
+    },
+    "levitator_roccia": {
+      "template": "templates/okww/levitator_roccia.png",
+      "box": {
+        "x": 0.784375,
+        "y": 0.872685,
+        "w": 0.022656,
+        "h": 0.044444
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW levitator_roccia"
+    },
+    "lib_mark_char_1": {
+      "template": "templates/okww/lib_mark_char_1.png",
+      "box": {
+        "x": 0.95,
+        "y": 0.21713,
+        "w": 0.009115,
+        "h": 0.01713
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW lib_mark_char_1"
+    },
+    "lib_mark_char_2": {
+      "template": "templates/okww/lib_mark_char_2.png",
+      "box": {
+        "x": 0.95,
+        "y": 0.339352,
+        "w": 0.009635,
+        "h": 0.017593
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW lib_mark_char_2"
+    },
+    "lib_mark_char_3": {
+      "template": "templates/okww/lib_mark_char_3.png",
+      "box": {
+        "x": 0.94974,
+        "y": 0.462037,
+        "w": 0.009896,
+        "h": 0.018056
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW lib_mark_char_3"
+    },
+    "lib_ready_electric": {
+      "template": "templates/okww/lib_ready_electric.png",
+      "box": {
+        "x": 0.951823,
+        "y": 0.342593,
+        "w": 0.00625,
+        "h": 0.011111
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW lib_ready_electric"
+    },
+    "lib_ready_fire": {
+      "template": "templates/okww/lib_ready_fire.png",
+      "box": {
+        "x": 0.951563,
+        "y": 0.343519,
+        "w": 0.00625,
+        "h": 0.008796
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW lib_ready_fire"
+    },
+    "lib_ready_havoc": {
+      "template": "templates/okww/lib_ready_havoc.png",
+      "box": {
+        "x": 0.951302,
+        "y": 0.464352,
+        "w": 0.00651,
+        "h": 0.011574
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW lib_ready_havoc"
+    },
+    "lib_ready_ice": {
+      "template": "templates/okww/lib_ready_ice.png",
+      "box": {
+        "x": 0.951042,
+        "y": 0.343519,
+        "w": 0.006771,
+        "h": 0.009722
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW lib_ready_ice"
+    },
+    "lib_ready_spectro": {
+      "template": "templates/okww/lib_ready_spectro.png",
+      "box": {
+        "x": 0.951302,
+        "y": 0.465741,
+        "w": 0.00651,
+        "h": 0.010648
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW lib_ready_spectro"
+    },
+    "lib_ready_wind": {
+      "template": "templates/okww/lib_ready_wind.png",
+      "box": {
+        "x": 0.951302,
+        "y": 0.219907,
+        "w": 0.006771,
+        "h": 0.0125
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW lib_ready_wind"
+    },
+    "login_account": {
+      "template": "templates/okww/login_account.png",
+      "box": {
+        "x": 0.928906,
+        "y": 0.55,
+        "w": 0.033854,
+        "h": 0.047685
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW login_account"
+    },
+    "login_close": {
+      "template": "templates/okww/login_close.png",
+      "box": {
+        "x": 0.808854,
+        "y": 0.147222,
+        "w": 0.026563,
+        "h": 0.050926
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW login_close",
+      "hCenter": true
+    },
+    "lupa_wolf_icon1": {
+      "template": "templates/okww/lupa_wolf_icon1.png",
+      "box": {
+        "x": 0.454688,
+        "y": 0.9125,
+        "w": 0.011719,
+        "h": 0.019444
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW lupa_wolf_icon1"
+    },
+    "map_my_location": {
+      "template": "templates/okww/map_my_location.png",
+      "box": {
+        "x": 0.932552,
+        "y": 0.234722,
+        "w": 0.014063,
+        "h": 0.037963
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW map_my_location"
+    },
+    "map_way_point_big": {
+      "template": "templates/okww/map_way_point_big.png",
+      "box": {
+        "x": 0.342708,
+        "y": 0.378241,
+        "w": 0.009635,
+        "h": 0.031481
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW map_way_point_big"
+    },
+    "map_way_point_pop_up_box": {
+      "template": "templates/okww/map_way_point_pop_up_box.png",
+      "box": {
+        "x": 0.635156,
+        "y": 0.3875,
+        "w": 0.052083,
+        "h": 0.250926
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW map_way_point_pop_up_box"
+    },
+    "merge_echo_check": {
+      "template": "templates/okww/merge_echo_check.png",
+      "box": {
+        "x": 0.82526,
+        "y": 0.586111,
+        "w": 0.020573,
+        "h": 0.037963
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW merge_echo_check"
+    },
+    "message": {
+      "template": "templates/okww/message.png",
+      "box": {
+        "x": 0.213021,
+        "y": 0.042593,
+        "w": 0.019271,
+        "h": 0.024074
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW message"
+    },
+    "message_dialog": {
+      "template": "templates/okww/message_dialog.png",
+      "box": {
+        "x": 0.226042,
+        "y": 0.589815,
+        "w": 0.026042,
+        "h": 0.033333
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW message_dialog",
+      "hCenter": true
+    },
+    "multiplayer_world_mark": {
+      "template": "templates/okww/multiplayer_world_mark.png",
+      "box": {
+        "x": 0.020052,
+        "y": 0.031944,
+        "w": 0.006771,
+        "h": 0.011574
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW multiplayer_world_mark"
+    },
+    "new_realm_4": {
+      "template": "templates/okww/new_realm_4.png",
+      "box": {
+        "x": 0.904427,
+        "y": 0.563889,
+        "w": 0.008594,
+        "h": 0.015278
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW new_realm_4"
+    },
+    "no_target_169": {
+      "template": "templates/okww/no_target_169.png",
+      "box": {
+        "x": 0.74875,
+        "y": 0.887778,
+        "w": 0.013125,
+        "h": 0.024444
+      },
+      "threshold": 0.8,
+      "refWidth": 1600,
+      "refHeight": 900,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW no_target_169"
+    },
+    "pick_up_f_hcenter_vcenter": {
+      "template": "templates/okww/pick_up_f_hcenter_vcenter.png",
+      "box": {
+        "x": 0.635677,
+        "y": 0.50463,
+        "w": 0.010156,
+        "h": 0.018056
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW pick_up_f_hcenter_vcenter"
+    },
+    "pick_up_xinyao_icon": {
+      "template": "templates/okww/pick_up_xinyao_icon.png",
+      "box": {
+        "x": 0.6725,
+        "y": 0.498889,
+        "w": 0.01875,
+        "h": 0.034444
+      },
+      "threshold": 0.8,
+      "refWidth": 1600,
+      "refHeight": 900,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW pick_up_xinyao_icon"
+    },
+    "purple_target_distance_icon": {
+      "template": "templates/okww/purple_target_distance_icon.png",
+      "box": {
+        "x": 0.544271,
+        "y": 0.401389,
+        "w": 0.021354,
+        "h": 0.0375
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW purple_target_distance_icon",
+      "preprocess": {
+        "kind": "binaryThreshold",
+        "threshold": 244,
+        "invert": false
+      }
+    },
+    "red_dot": {
+      "template": "templates/okww/red_dot.png",
+      "box": {
+        "x": 0.057552,
+        "y": 0.26713,
+        "w": 0.008073,
+        "h": 0.014815
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW red_dot"
+    },
+    "remove_custom": {
+      "template": "templates/okww/remove_custom.png",
+      "box": {
+        "x": 0.803125,
+        "y": 0.890741,
+        "w": 0.023177,
+        "h": 0.084259
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW remove_custom"
+    },
+    "set_name_10": {
+      "template": "templates/okww/set_name_10.png",
+      "box": {
+        "x": 0.103646,
+        "y": 0.175463,
+        "w": 0.010677,
+        "h": 0.018519
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW set_name_10"
+    },
+    "set_name_11": {
+      "template": "templates/okww/set_name_11.png",
+      "box": {
+        "x": 0.173438,
+        "y": 0.175463,
+        "w": 0.010417,
+        "h": 0.018519
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW set_name_11"
+    },
+    "set_name_12": {
+      "template": "templates/okww/set_name_12.png",
+      "box": {
+        "x": 0.31276,
+        "y": 0.175463,
+        "w": 0.010417,
+        "h": 0.018519
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW set_name_12"
+    },
+    "set_name_13": {
+      "template": "templates/okww/set_name_13.png",
+      "box": {
+        "x": 0.382031,
+        "y": 0.175,
+        "w": 0.011458,
+        "h": 0.018981
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW set_name_13"
+    },
+    "set_name_9": {
+      "template": "templates/okww/set_name_9.png",
+      "box": {
+        "x": 0.243229,
+        "y": 0.175463,
+        "w": 0.010156,
+        "h": 0.018519
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW set_name_9"
+    },
+    "skip_dialog_confirm": {
+      "template": "templates/okww/skip_dialog_confirm.png",
+      "box": {
+        "x": 0.558854,
+        "y": 0.597222,
+        "w": 0.028646,
+        "h": 0.065741
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW skip_dialog_confirm"
+    },
+    "star": {
+      "template": "templates/okww/star.png",
+      "box": {
+        "x": 0.036198,
+        "y": 0.086574,
+        "w": 0.016406,
+        "h": 0.027778
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW star"
+    },
+    "switch_account": {
+      "template": "templates/okww/switch_account.png",
+      "box": {
+        "x": 0.935417,
+        "y": 0.493519,
+        "w": 0.022396,
+        "h": 0.038889
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW switch_account"
+    },
+    "target_box_long2": {
+      "template": "templates/okww/target_box_long2.png",
+      "box": {
+        "x": 0.646354,
+        "y": 0.883796,
+        "w": 0.01849,
+        "h": 0.03287
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW target_box_long2"
+    },
+    "target_box_short": {
+      "template": "templates/okww/target_box_short.png",
+      "box": {
+        "x": 0.794792,
+        "y": 0.885185,
+        "w": 0.020833,
+        "h": 0.035185
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW target_box_short"
+    },
+    "target_enemy_white": {
+      "template": "templates/okww/target_enemy_white.png",
+      "box": {
+        "x": 0.439583,
+        "y": 0.455093,
+        "w": 0.00599,
+        "h": 0.010648
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW target_enemy_white"
+    },
+    "team_close": {
+      "template": "templates/okww/team_close.png",
+      "box": {
+        "x": 0.927083,
+        "y": 0.027778,
+        "w": 0.034375,
+        "h": 0.058333
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW team_close"
+    },
+    "teleport_port": {
+      "template": "templates/okww/teleport_port.png",
+      "box": {
+        "x": 0.475781,
+        "y": 0.534722,
+        "w": 0.019792,
+        "h": 0.026389
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW teleport_port"
+    },
+    "tool_teleport": {
+      "template": "templates/okww/tool_teleport.png",
+      "box": {
+        "x": 0.782552,
+        "y": 0.875,
+        "w": 0.025521,
+        "h": 0.040741
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW tool_teleport"
+    },
+    "wheel_levitator": {
+      "template": "templates/okww/wheel_levitator.png",
+      "box": {
+        "x": 0.577604,
+        "y": 0.634259,
+        "w": 0.049479,
+        "h": 0.083333
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW wheel_levitator"
+    },
+    "ww": {
+      "template": "templates/okww/ww.png",
+      "box": {
+        "x": 0.411458,
+        "y": 0.227778,
+        "w": 0.197396,
+        "h": 0.273148
+      },
+      "threshold": 0.8,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "hVariance": 0.002,
+      "vVariance": 0.002,
+      "description": "OK-WW ww"
     }
   }
 }

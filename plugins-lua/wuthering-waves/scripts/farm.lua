@@ -1122,7 +1122,8 @@ function M.run_domain_loop(opts, cfg)
               return true, "domain_settled"
             end
           end
-          -- 开战至少 6 秒后若左上角 [P] 挑战进行中图标已消失，且场地刷出领奖宝箱图标或 [F] 交互键，说明战斗已结束。
+          -- 1:1 对齐 OK-WW：禁止用裸 [F] 图标结束战斗（易被掉落声骸或特效误触发导致 8s 提前退本）。
+          -- 仅在未处于挑战进行中且刷出领奖宝箱图标 treasure_icon 时提前收战；其余交由 combat.lua 的脱战/no_target 超时自然结束。
           if frame ~= nil and (os.clock() - fight_started_at) >= 6.0
             and not ui.has_challenge_p(frame)
             and not has_left_start_quest(lines)
@@ -1130,9 +1131,6 @@ function M.run_domain_loop(opts, cfg)
           then
             if find_treasure_icon(frame) ~= nil then
               return true, "treasure_spawned"
-            end
-            if ui.find_pick_up_f(frame) ~= nil then
-              return true, "reward_interact_f"
             end
           end
           if type(lines) ~= "table" then

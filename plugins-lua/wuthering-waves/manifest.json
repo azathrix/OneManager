@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.24",
+  "version": "0.4.25",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.24：补齐 OK-WW 全部 38 张核心 UI/流程模板共 177 项特征，加固战斗动画与切人防卡死、波片弹窗判定与残象/梦魇聚落流程）。",
-  "releaseNotes": "0.4.24 导入并注册 OK-WW 38 张核心 UI/流程模板（world_earth_icon / illusive_realm_exit / gray_book_quest / gray_book_boss / boss_proceed / fast_travel_custom / gray_teleport / confirm_btn / cancel_button / gray_confirm_exit_button / claim_stamina_sign / skip_dialog* / echo_select_all / garden_*，总计 177 项特征）；ui.lua / base.lua / farm.lua / benefits.lua / resident.lua 优先走局部 ROI 模板匹配并保留 OCR 兜底；修复正常波片消耗弹窗误触发危险词拦截、combat.lua 技能/大招演出与切人阵亡中断超时上限，对齐 NightmareNestTask X/Y 进度解析与不可达跳过。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.25：移除裸 [F] 误收战触发、放宽退本加载黑屏等待至 8s，经 1600x900 实机验证完整 33.3s 无音区打完刷花退本）。",
+  "releaseNotes": "0.4.25 修复无音区战斗 8.9s 因掉落物/特效误命中 pick_up_f 触发 reward_interact_f 早退的问题，严格对齐 OK-WW 仅认 treasure_icon / domain_settled 与脱战超时；将未知界面自动按 ESC 等待放宽至 8s 避免退本黑屏读条误按；1600x900 实机完整跑通退残留本 → 进无音区 → 33.3s 变奏轮换清场刷花（treasure_spawned） → 模板命中 gray_confirm_exit_button 退回大世界。",
   "capabilities": {
     "capture": [
       "wgc",

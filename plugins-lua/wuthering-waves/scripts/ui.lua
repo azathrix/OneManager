@@ -774,16 +774,62 @@ local function find_feature_first(frame, names, opts)
   return nil
 end
 
-local function is_in_realm(frame)
-  if find_feature_first(frame, { "in_realm_exit", "illusive_realm_exit" }) ~= nil then
-    return true
-  end
-  return false
+--- 1:1 对应 OK-WW BaseWWTask.in_world 的地球图标判定（threshold=0.55）。
+function M.has_world_earth(frame)
+  return find_feature_first(frame, { "world_earth_icon" }, { threshold = 0.55 }) ~= nil
 end
 
---- 1:1 对应 OK-WW BaseWWTask.in_world 的地球图标判定。
-function M.has_world_earth(frame)
-  return find_feature_first(frame, { "world_earth_icon" }) ~= nil
+--- 1:1 对应 OK-WW BaseWWTask.in_realm 的退出门图标判定（threshold=0.70）。
+function M.has_realm_exit(frame)
+  if find_feature_first(frame, { "illusive_realm_exit" }, { threshold = 0.70 }) ~= nil then
+    return true
+  end
+  return find_feature_first(frame, { "in_realm_exit" }) ~= nil
+end
+
+--- 1:1 对应 OK-WW BaseWWTask.find_monthly_card（threshold=0.75）。
+function M.has_monthly_card(frame)
+  return find_feature_first(frame, { "monthly_card" }, { threshold = 0.75 }) ~= nil
+end
+
+--- 1:1 对应 OK-WW BaseWWTask.in_team（1~2 个非当前角色角标可见）。
+local function is_in_team_count(badge_hits)
+  return badge_hits >= 1 and badge_hits <= 2
+end
+
+--- 1:1 对应 OK-WW BaseWWTask.in_realm / in_world 互斥判定（纯模板，0 OCR）。
+local function eval_world_realm_mutex(frame, badge_hits)
+  local has_earth = M.has_world_earth(frame)
+  local has_exit = M.has_realm_exit(frame)
+  local in_team = is_in_team_count(badge_hits)
+  local in_realm = has_exit and in_team and (not has_earth)
+  local in_world = has_earth and in_team and (not has_exit)
+  return in_world, in_realm, has_earth, has_exit
+end
+
+--- 纯模板轻量状态探测（0 OCR，对应 OK-WW BaseWWTask.is_main 热路径）。
+function M.inspect_state(existing_frame)
+  local owns = existing_frame == nil
+  local frame = owns and om.window.capture() or existing_frame
+  local badge_hits, badge_scores = count_char_badges(frame)
+  local in_world, in_realm, has_earth, has_exit = eval_world_realm_mutex(frame, badge_hits)
+  local monthly_card = false
+  if not in_world and not in_realm then
+    monthly_card = M.has_monthly_card(frame)
+  end
+  if owns and frame ~= nil then
+    frame:close()
+  end
+  return {
+    in_team_badges = badge_hits,
+    badge_scores = badge_scores,
+    has_world_earth = has_earth,
+    has_realm_exit = has_exit,
+    in_world = in_world,
+    in_realm = in_realm,
+    has_monthly_card = monthly_card,
+    scene = (in_world or in_realm) and "world" or "unknown",
+  }
 end
 
 --- 1:1 对应 OK-WW BaseWWTask.click_confirm / cancel / exit 弹窗模板判定。
@@ -1049,17 +1095,26 @@ end
 --- 导出给 combat.lua 检查大招演出动画期间右侧队标是否消失。
 M.count_char_badges = count_char_badges
 
---- 抓单帧并返回 { scene, lines, activity, in_team_badges, badge_scores, in_realm, has_pick_up_f, pick_up_f_box }。
+--- 抓单帧并返回 { scene, lines, activity, in_team_badges, badge_scores, in_world, in_realm, has_world_earth, has_realm_exit, has_pick_up_f, pick_up_f_box }。
 function M.capture_and_inspect(box_name)
   local frame <close> = om.window.capture()
   local badge_hits, badge_scores = count_char_badges(frame)
   local dead_slots = M.detect_dead_team_slots(frame, badge_scores)
-  local in_realm = is_in_realm(frame)
+  local in_world, in_realm, has_earth, has_exit = eval_world_realm_mutex(frame, badge_hits)
   local pick_up_f_box = (badge_hits >= 1 or in_realm) and M.find_pick_up_f(frame) or nil
-  local lines = M.ocr_lines(frame, box_name)
-  local scene = M.classify_scene(lines)
-  if scene == "unknown" and badge_hits >= 1 and badge_hits <= 2 then
+
+  -- 1:1 参考 OK-WW：纯模板互斥已确认处于大世界或副本内时，不再用全屏 OCR 覆盖 scene，避免任务标题/弹窗词误判。
+  local template_confirmed_world = (box_name == nil) and (in_world or in_realm)
+  local lines = {}
+  local scene = "unknown"
+  if template_confirmed_world then
     scene = "world"
+  else
+    lines = M.ocr_lines(frame, box_name)
+    scene = M.classify_scene(lines)
+    if scene == "unknown" and is_in_team_count(badge_hits) then
+      scene = "world"
+    end
   end
   local activity = nil
   if scene == "daily_activity" then
@@ -1099,7 +1154,10 @@ function M.capture_and_inspect(box_name)
     in_team_badges = badge_hits,
     badge_scores = badge_scores,
     dead_slots = dead_slots,
+    in_world = in_world,
     in_realm = in_realm,
+    has_world_earth = has_earth,
+    has_realm_exit = has_exit,
     has_pick_up_f = pick_up_f_box ~= nil,
     pick_up_f_box = pick_up_f_box,
   }

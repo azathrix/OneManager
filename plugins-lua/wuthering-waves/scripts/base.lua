@@ -290,16 +290,18 @@ function M.ensure_main(opts, cfg)
   local esc_count = 0
   local last_snap = nil
   local last_logged_scene = nil
-  local unknown_esc_wait_sec = (is_fast_mode(cfg) and (cfg.sample_interval_ms * 2) or 3000) / 1000
+  local unknown_esc_wait_sec = (is_fast_mode(cfg) and (cfg.sample_interval_ms * 2) or 8000) / 1000
 
   local ok, stable_snap = om.task.wait_until(function()
+    -- 1:1 对应 OK-WW BaseWWTask.is_main：先走纯模板互斥检测（0 OCR），未命中大世界/副本时才跑 OCR。
     local cur = ui.capture_and_inspect()
     last_snap = cur
     om.task.watch("scene", cur.scene, "当前画面")
-    if cur.scene ~= last_logged_scene then
-      last_logged_scene = cur.scene
-      om.task.log("info", string.format("画面切换：scene=%s, badges=%s, in_realm=%s",
-        tostring(cur.scene), tostring(cur.in_team_badges or 0), tostring(cur.in_realm == true)))
+    local state_key = string.format("%s|%s|%s", tostring(cur.scene), tostring(cur.in_world == true), tostring(cur.in_realm == true))
+    if state_key ~= last_logged_scene then
+      last_logged_scene = state_key
+      om.task.log("info", string.format("画面切换：scene=%s, badges=%s, in_world=%s, in_realm=%s",
+        tostring(cur.scene), tostring(cur.in_team_badges or 0), tostring(cur.in_world == true), tostring(cur.in_realm == true)))
     end
 
     if cur.scene == "auth_required" then
@@ -307,26 +309,28 @@ function M.ensure_main(opts, cfg)
     end
 
     if matches_allowed_scenes(cur, allow_scenes) then
-      -- 若处于副本场地内（左上角退出门图标命中）且需要回到真正大世界，自动按 ESC 并确认离开副本。
+      -- 若处于副本场地内（互斥判定：illusive_realm_exit 命中 且 world_earth_icon 未命中 且 在队内）且需要回到大世界，按 ESC 并等待离开确认弹窗。
       if allow_esc and cur.in_realm == true and opts.allow_in_realm ~= true then
-        if last_esc_at < 0 or (os.clock() - last_esc_at) >= 1.8 then
+        if last_esc_at < 0 or (os.clock() - last_esc_at) >= 3.0 then
           om.task.progress("检测到位于副本内，正在退出返回大世界")
-          om.task.log("info", "检测到副本退出门图标，按 " .. cfg.back_key .. " 离开副本")
+          om.task.log("info", "检测到副本退出门图标（in_realm=true），按 " .. cfg.back_key .. " 离开副本")
           om.input.key_press(cfg.back_key)
           om.task.sleep(is_fast_mode(cfg) and cfg.sample_interval_ms or 900)
           local df <close> = om.window.capture()
           local tpl_confirm = ui.find_exit_confirm_btn(df)
-          local dlg = ui.capture_and_inspect()
-          local confirm = ui.find_text(dlg.lines, { "确认", "确定", "確認" }, true)
           if tpl_confirm ~= nil then
             om.task.log("info", "模板命中离开副本确认按钮：" .. tostring(tpl_confirm.name))
             om.input.click_box(tpl_confirm)
-          elseif confirm ~= nil and (tonumber(confirm.y) or 0) >= 0.55 then
-            om.task.log("info", "点击离开副本确认按钮：「" .. tostring(confirm.text) .. "」")
-            om.input.click_box(confirm)
           else
-            om.task.log("info", "点击离开副本弹窗右侧确认按钮 (0.65, 0.63)")
-            om.input.click(0.65, 0.63)
+            local lines = ui.ocr_lines(df)
+            local confirm = ui.find_text(lines, { "确认", "确定", "確認" }, true)
+            if confirm ~= nil and (tonumber(confirm.y) or 0) >= 0.55 then
+              om.task.log("info", "点击离开副本确认按钮：「" .. tostring(confirm.text) .. "」")
+              om.input.click_box(confirm)
+            else
+              om.task.log("info", "点击离开副本弹窗右侧确认按钮 (0.65, 0.63)")
+              om.input.click(0.65, 0.63)
+            end
           end
           last_esc_at = os.clock()
         end

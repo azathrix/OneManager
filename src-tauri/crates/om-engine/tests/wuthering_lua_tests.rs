@@ -221,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.14");
+    assert_eq!(pkg.manifest.version, "0.4.15");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 13);
@@ -3649,4 +3649,205 @@ fn wuthering_okww_combat_switch_priority_and_freeze_compensation() {
     req.scripts_dir = Some(pack_dir.join("scripts"));
     let res = om_engine::lua::run_inline_script(script, req).unwrap();
     assert!(res.success, "OK-WW 核心状态机测试失败：{}", res.message);
+}
+
+#[test]
+fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
+    let pack_dir = wuthering_pack_dir();
+
+    // 1. 验证 manifest.json 全部 9 个配队槽位下拉选项与 58 名角色（+ generic）完全一致，且 features.json 含 4 张 no_target 变体
+    let manifest_json: Value =
+        serde_json::from_str(&fs::read_to_string(pack_dir.join("manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest_json["version"], "0.4.15");
+    let fields = manifest_json["settingsSchema"]["fields"]
+        .as_array()
+        .expect("settingsSchema.fields 应为数组");
+    let mut slot_count = 0usize;
+    let mut manifest_char_ids: Vec<String> = Vec::new();
+    for field in fields {
+        let key = field["key"].as_str().unwrap_or("");
+        if key.starts_with("team") && key.contains("Slot") {
+            slot_count += 1;
+            let opts = field["options"].as_array().expect("槽位应有 options 数组");
+            assert_eq!(opts.len(), 59, "{key} 应包含 generic + 58 名角色");
+            assert_eq!(opts[0]["value"], "generic");
+            let ids: Vec<String> = opts
+                .iter()
+                .skip(1)
+                .map(|o| o["value"].as_str().unwrap().to_string())
+                .collect();
+            if manifest_char_ids.is_empty() {
+                manifest_char_ids = ids;
+            } else {
+                assert_eq!(ids, manifest_char_ids, "{key} 下拉列表与其他槽位不一致");
+            }
+        }
+    }
+    assert_eq!(slot_count, 9, "应存在 3x3=9 个配队槽位字段");
+
+    let features = om_engine::package::FeatureCatalog::load_from_file(
+        &pack_dir.join("assets").join("features.json"),
+    )
+    .unwrap();
+    assert_eq!(features.features.len(), 80, "features.json 应包含 80 项模板特征");
+    for nt in ["no_target", "no_target_4k", "no_target_1600x900", "no_target_cloud"] {
+        assert!(
+            features.features.contains_key(nt),
+            "features.json 缺少无目标模板变体 {nt}"
+        );
+    }
+
+    // 2. 在真实 Lua 5.4 沙箱中加载全部 58 名角色，执行 reset_char / get_switch_priority / do_perform / on_combat_end
+    // 并验证所有角色引用的 ctx.* 方法均已在 combat.build_context() 中真实存在（严格防编造方法）。
+    let manifest_ids_lua = format!(
+        "{{{}}}",
+        manifest_char_ids
+            .iter()
+            .map(|id| format!("\"{id}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let script = format!(
+        r#"
+      local char_db = require("char_db")
+      local char_logic = require("char_logic")
+      local combat = require("combat")
+      local ui = require("ui")
+
+      local manifest_ids = {manifest_ids_lua}
+      assert(#char_db.ENTRIES == 58, "char_db 应为 58 名角色")
+      assert(#manifest_ids == 58, "manifest 应为 58 名角色")
+
+      -- 校验 manifest 下拉顺序与 char_db 完全一致
+      for i, entry in ipairs(char_db.ENTRIES) do
+        assert(manifest_ids[i] == entry.id, "manifest[" .. i .. "] 应为 " .. entry.id .. "，实际 " .. tostring(manifest_ids[i]))
+        local lg = char_logic.get(entry.id)
+        assert(lg ~= nil and lg ~= char_logic.BASE, "角色 " .. entry.id .. " 必须挂载专属 1:1 状态机而非 BASE")
+      end
+
+      -- 使用真实 combat.build_context 生成严格白名单，包装一层记录与推进时钟（防止测试等待超时）
+      local sim_t = 100.0
+      local st = combat.new_state({{ step_timeout_ms = 500 }}, {{ stateful = false, now_fn = function() return sim_t end }})
+      local real_ctx = combat.build_context({{ step_timeout_ms = 500 }}, nil, st)
+      local function make_spy_ctx(team_objs)
+        local calls = 0
+        local ctx = {{}}
+        setmetatable(ctx, {{
+          __index = function(_, k)
+            error("角色脚本调用了未在 combat.build_context 中实现的 ctx 字段/方法: " .. tostring(k))
+          end
+        }})
+        for k, v in pairs(real_ctx) do
+          if type(v) == "function" then
+            ctx[k] = function(...)
+              calls = calls + 1
+              sim_t = sim_t + 0.08
+              if k == "is_done" then return calls > 60 end
+              if k == "sleep" then sim_t = sim_t + ((select(1, ...) or 0) / 1000.0); return true end
+              if k == "now" then return sim_t end
+              if k == "elapsed_freeze" then return sim_t - (select(1, ...) or sim_t) end
+              if k == "add_freeze_duration" then return end
+              if k == "chars" then return team_objs end
+              if k == "get_current_char" then return team_objs[1] end
+              if k == "has_char" then
+                local q = select(1, ...)
+                for _, c in ipairs(team_objs) do
+                  if c.id == q or c.canonical_template == q then return true end
+                end
+                return false
+              end
+              if k == "is_in_team" then return true, 1, #team_objs end
+              if k == "wait_in_team" then return true end
+              if k == "in_liberation" then return false end
+              if k == "is_open_world_auto_combat" then return false end
+              if k == "click_resonance" then return true, 0.2, false end
+              if k == "click_liberation" then return true end
+              if k == "click_echo" then return true end
+              if k == "resonance_available" or k == "liberation_available" or k == "echo_available" then return calls % 2 == 1 end
+              if k == "available" then return calls % 2 == 1 end
+              if k == "has_cd" then return false end
+              if k == "box_highlighted" then return false end
+              if k == "color_percent" then return 0.2 end
+              if k == "ring_coverage" then return 0.5 end
+              if k == "pixel_rgb" then return 255, 255, 255 end
+              if k == "find_one" then return nil end
+              if k == "ocr_box" then return {{}} end
+              if k == "current_resonance" or k == "current_echo" or k == "current_liberation" then return 0.5 end
+              if k == "get_current_con" then return (calls > 20) and 1.0 or 0.4 end
+              if k == "is_con_full" then return calls > 20 end
+              if k == "is_forte_full" or k == "is_mouse_forte_full" or k == "is_e_forte_full" then return calls % 3 == 0 end
+              if k == "has_buff" or k == "has_all_buff" then return false end
+              if k == "check_outro" then return "null" end
+              if k == "is_first_engage" then return false end
+              if k == "flying" then return false end
+              if k == "f_break" then return false end
+              if k == "has_long_action" or k == "has_long_action2" or k == "has_short_action" then return false end
+              if k == "char_config" then return {{}} end
+              if k == "cycle_start" or k == "cycle_sleep" then return end
+              if k == "wait_until" then return false end
+              if k == "continues_click_until" then return false end
+              if k == "switch_next_char" or k == "switch_other_char" then return true end
+              if k == "need_fast_perform" then return false end
+              return true
+            end
+          else
+            ctx[k] = v
+          end
+        end
+        return ctx
+      end
+
+      -- 逐一跑通全部 58 名角色的 reset_char / get_switch_priority / do_perform / on_combat_end
+      for _, entry in ipairs(char_db.ENTRIES) do
+        local mate1 = combat.load_chars(st, nil, {{ entry.id, "verina", "sanhua" }})
+        local c, v, s = mate1[1], mate1[2], mate1[3]
+        -- 同步补充队友常见联动对象验证
+        local spy = make_spy_ctx({{ c, v, s }})
+        char_logic.reset_char(c)
+        local p1 = char_logic.switch_priority(c, spy, s, true, false)
+        local p2 = char_logic.switch_priority(c, spy, v, false, true)
+        assert(type(p1) == "number" and type(p2) == "number", entry.id .. " switch_priority 必须返回数值")
+        c.has_intro = true
+        c.last_perform = sim_t
+        char_logic.perform(c, spy)
+        c.has_intro = false
+        c.last_perform = sim_t
+        char_logic.perform(c, make_spy_ctx({{ c, v, s }}))
+        char_logic.on_combat_end(c, make_spy_ctx({{ c, v, s }}), {{ c, v, s }})
+      end
+
+      -- 同时用真实快速模式 combat.build_context（真实 os.clock，短时上限）冒烟代表性角色，确认真实 ctx 闭环无报错
+      local real_st = combat.new_state({{ step_timeout_ms = 500 }}, {{ stateful = false }})
+      local stop_after = os.clock() + 0.15
+      local short_ctx = combat.build_context({{ step_timeout_ms = 500 }}, function() return os.clock() > stop_after end, real_st)
+      for _, id in ipairs({{ "phoebe", "zani", "cartethyia", "ciaccona", "lupa", "rover", "suisui", "phrolova", "augusta", "chisa", "lynae", "mornye", "aemeath", "sigrika", "luuk", "hiyuki" }}) do
+        stop_after = os.clock() + 0.15
+        short_ctx = combat.build_context({{ step_timeout_ms = 500 }}, function() return os.clock() > stop_after end, real_st)
+        local team = combat.load_chars(real_st, nil, {{ id, "shorekeeper", "verina" }})
+        team[1].has_intro = false
+        char_logic.perform(team[1], short_ctx)
+      end
+
+      -- 校验 ui.has_no_target(nil) 安全返回 false
+      assert(ui.has_no_target(nil) == false)
+
+      return {{ success = true, message = "all-58-chars-verified" }}
+    "#
+    );
+
+    let sink = Arc::new(RecordingSink::default());
+    let mut req = make_request(
+        "all-58-chars-unit",
+        json!({}),
+        json!({}),
+        Arc::new(VirtualInput::new()),
+        Arc::new(StaticOcr { lines: vec![] }),
+        Arc::clone(&sink),
+        false,
+    );
+    req.assets_dir = Some(pack_dir.join("assets"));
+    req.scripts_dir = Some(pack_dir.join("scripts"));
+    let res = om_engine::lua::run_inline_script(&script, req).unwrap();
+    assert!(res.success, "全 58 角色状态机冒烟测试失败：{}", res.message);
 }

@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.14",
+  "version": "0.4.15",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.14：代码级 1:1 移植 OK-WW 角色识别、HSV 协奏环、CD OCR、冻结补偿、智能切人与核心角色状态机）。",
-  "releaseNotes": "0.4.14 导入 68 张 OK-WW 跨分辨率角色头像与锁敌模板（依托 om-engine 0.4.1 单特征 refWidth/refHeight）；新增纯 Rust om.vision.ring_color_coverage 测量协奏圆环角度；1:1 移植 BaseCombatTask（load_chars / refresh_cd / freeze / choose_switch_target / in_combat）及 16 个核心角色状态机（含心 / 锁明 / 莉莉）；独立无音区大世界接敌模式并对齐培养领奖波片核对与登录后退本。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.15：全量 58 名角色 1:1 OK-WW 战斗状态机、HSV 协奏环、CD OCR、冻结补偿与多分辨率无目标模板）。",
+  "releaseNotes": "0.4.15 补齐剩余 42 名角色 1:1 OK-WW 专属状态机（全 58 角色覆盖），并模块化拆分为 char_logic_batch1..4；同步 manifest 配队下拉全部 58 名角色；新增 no_target 1600x900/4K/云游戏多分辨率变体；扩充 combat.lua ctx 安全原语（continues_right_click/hold_liberation/hold_resonance/has_buff/check_outro/current_*/flying/f_break 等）；所有 58 角色均通过单测冒烟验证。",
   "capabilities": {
     "capture": [
       "wgc",
@@ -257,6 +257,22 @@
             "label": "通用角色"
           },
           {
+            "value": "aalto",
+            "label": "秋水"
+          },
+          {
+            "value": "yangyang",
+            "label": "秧秧"
+          },
+          {
+            "value": "yangyang_sp",
+            "label": "秧秧·玄翎"
+          },
+          {
+            "value": "yinlin",
+            "label": "吟霖"
+          },
+          {
             "value": "verina",
             "label": "维里奈"
           },
@@ -265,32 +281,88 @@
             "label": "守岸人"
           },
           {
-            "value": "baizhi",
-            "label": "白芷"
+            "value": "suisui",
+            "label": "穗穗"
           },
           {
-            "value": "brant",
-            "label": "布兰特"
+            "value": "taoqi",
+            "label": "桃祈"
           },
           {
-            "value": "cantarella",
-            "label": "坎特蕾拉"
+            "value": "rover",
+            "label": "漂泊者"
+          },
+          {
+            "value": "encore",
+            "label": "安可"
+          },
+          {
+            "value": "jianxin",
+            "label": "鉴心"
           },
           {
             "value": "sanhua",
             "label": "散华"
           },
           {
-            "value": "yinlin",
-            "label": "吟霖"
+            "value": "jinhsi",
+            "label": "今汐"
+          },
+          {
+            "value": "yuanwu",
+            "label": "渊武"
+          },
+          {
+            "value": "changli",
+            "label": "长离"
+          },
+          {
+            "value": "chixia",
+            "label": "炽霞"
+          },
+          {
+            "value": "danjin",
+            "label": "丹瑾"
+          },
+          {
+            "value": "baizhi",
+            "label": "白芷"
+          },
+          {
+            "value": "calcharo",
+            "label": "卡卡罗"
+          },
+          {
+            "value": "jiyan",
+            "label": "忌炎"
+          },
+          {
+            "value": "lingyang",
+            "label": "凌阳"
+          },
+          {
+            "value": "mortefi",
+            "label": "莫特斐"
           },
           {
             "value": "zhezhi",
             "label": "折枝"
           },
           {
-            "value": "mortefi",
-            "label": "莫特斐"
+            "value": "xiangliyao",
+            "label": "相里要"
+          },
+          {
+            "value": "camellya",
+            "label": "椿"
+          },
+          {
+            "value": "youhu",
+            "label": "釉瑚"
+          },
+          {
+            "value": "carlotta",
+            "label": "珂莱塔"
           },
           {
             "value": "roccia",
@@ -301,44 +373,120 @@
             "label": "菲比"
           },
           {
-            "value": "encore",
-            "label": "安可"
+            "value": "brant",
+            "label": "布兰特"
           },
           {
-            "value": "jinhsi",
-            "label": "今汐"
-          },
-          {
-            "value": "jiyan",
-            "label": "忌炎"
-          },
-          {
-            "value": "camellya",
-            "label": "椿"
-          },
-          {
-            "value": "carlotta",
-            "label": "珂莱塔"
-          },
-          {
-            "value": "changli",
-            "label": "长离"
-          },
-          {
-            "value": "xiangliyao",
-            "label": "相里要"
+            "value": "cantarella",
+            "label": "坎特蕾拉"
           },
           {
             "value": "zani",
             "label": "赞妮"
           },
           {
+            "value": "ciaccona",
+            "label": "夏空"
+          },
+          {
             "value": "cartethyia",
             "label": "卡提希娅"
           },
           {
-            "value": "rover",
-            "label": "漂泊者"
+            "value": "lupa",
+            "label": "露帕"
+          },
+          {
+            "value": "phrolova",
+            "label": "弗洛洛"
+          },
+          {
+            "value": "augusta",
+            "label": "奥古斯塔"
+          },
+          {
+            "value": "iuno",
+            "label": "尤诺"
+          },
+          {
+            "value": "galbrena",
+            "label": "嘉贝莉娜"
+          },
+          {
+            "value": "qiuyuan",
+            "label": "仇远"
+          },
+          {
+            "value": "chisa",
+            "label": "千咲"
+          },
+          {
+            "value": "denia",
+            "label": "德妮娅"
+          },
+          {
+            "value": "buling",
+            "label": "卜灵"
+          },
+          {
+            "value": "lynae",
+            "label": "琳奈"
+          },
+          {
+            "value": "mornye",
+            "label": "莫宁"
+          },
+          {
+            "value": "aemeath",
+            "label": "艾米丝"
+          },
+          {
+            "value": "sigrika",
+            "label": "西格莉卡"
+          },
+          {
+            "value": "luuk",
+            "label": "卢赫西"
+          },
+          {
+            "value": "hiyuki",
+            "label": "绯雪"
+          },
+          {
+            "value": "lucilla",
+            "label": "露西拉"
+          },
+          {
+            "value": "lucy",
+            "label": "露西"
+          },
+          {
+            "value": "lumi",
+            "label": "灯灯"
+          },
+          {
+            "value": "rebecca",
+            "label": "瑞贝卡"
+          },
+          {
+            "value": "qingxiao",
+            "label": "青宵"
+          },
+          {
+            "value": "jingran",
+            "label": "景然"
+          },
+          {
+            "value": "hsin",
+            "label": "心"
+          },
+          {
+            "value": "suoming",
+            "label": "锁明"
+          },
+          {
+            "value": "lily",
+            "label": "莉莉"
           }
         ]
       },
@@ -355,6 +503,22 @@
             "label": "通用角色"
           },
           {
+            "value": "aalto",
+            "label": "秋水"
+          },
+          {
+            "value": "yangyang",
+            "label": "秧秧"
+          },
+          {
+            "value": "yangyang_sp",
+            "label": "秧秧·玄翎"
+          },
+          {
+            "value": "yinlin",
+            "label": "吟霖"
+          },
+          {
             "value": "verina",
             "label": "维里奈"
           },
@@ -363,32 +527,88 @@
             "label": "守岸人"
           },
           {
-            "value": "baizhi",
-            "label": "白芷"
+            "value": "suisui",
+            "label": "穗穗"
           },
           {
-            "value": "brant",
-            "label": "布兰特"
+            "value": "taoqi",
+            "label": "桃祈"
           },
           {
-            "value": "cantarella",
-            "label": "坎特蕾拉"
+            "value": "rover",
+            "label": "漂泊者"
+          },
+          {
+            "value": "encore",
+            "label": "安可"
+          },
+          {
+            "value": "jianxin",
+            "label": "鉴心"
           },
           {
             "value": "sanhua",
             "label": "散华"
           },
           {
-            "value": "yinlin",
-            "label": "吟霖"
+            "value": "jinhsi",
+            "label": "今汐"
+          },
+          {
+            "value": "yuanwu",
+            "label": "渊武"
+          },
+          {
+            "value": "changli",
+            "label": "长离"
+          },
+          {
+            "value": "chixia",
+            "label": "炽霞"
+          },
+          {
+            "value": "danjin",
+            "label": "丹瑾"
+          },
+          {
+            "value": "baizhi",
+            "label": "白芷"
+          },
+          {
+            "value": "calcharo",
+            "label": "卡卡罗"
+          },
+          {
+            "value": "jiyan",
+            "label": "忌炎"
+          },
+          {
+            "value": "lingyang",
+            "label": "凌阳"
+          },
+          {
+            "value": "mortefi",
+            "label": "莫特斐"
           },
           {
             "value": "zhezhi",
             "label": "折枝"
           },
           {
-            "value": "mortefi",
-            "label": "莫特斐"
+            "value": "xiangliyao",
+            "label": "相里要"
+          },
+          {
+            "value": "camellya",
+            "label": "椿"
+          },
+          {
+            "value": "youhu",
+            "label": "釉瑚"
+          },
+          {
+            "value": "carlotta",
+            "label": "珂莱塔"
           },
           {
             "value": "roccia",
@@ -399,44 +619,120 @@
             "label": "菲比"
           },
           {
-            "value": "encore",
-            "label": "安可"
+            "value": "brant",
+            "label": "布兰特"
           },
           {
-            "value": "jinhsi",
-            "label": "今汐"
-          },
-          {
-            "value": "jiyan",
-            "label": "忌炎"
-          },
-          {
-            "value": "camellya",
-            "label": "椿"
-          },
-          {
-            "value": "carlotta",
-            "label": "珂莱塔"
-          },
-          {
-            "value": "changli",
-            "label": "长离"
-          },
-          {
-            "value": "xiangliyao",
-            "label": "相里要"
+            "value": "cantarella",
+            "label": "坎特蕾拉"
           },
           {
             "value": "zani",
             "label": "赞妮"
           },
           {
+            "value": "ciaccona",
+            "label": "夏空"
+          },
+          {
             "value": "cartethyia",
             "label": "卡提希娅"
           },
           {
-            "value": "rover",
-            "label": "漂泊者"
+            "value": "lupa",
+            "label": "露帕"
+          },
+          {
+            "value": "phrolova",
+            "label": "弗洛洛"
+          },
+          {
+            "value": "augusta",
+            "label": "奥古斯塔"
+          },
+          {
+            "value": "iuno",
+            "label": "尤诺"
+          },
+          {
+            "value": "galbrena",
+            "label": "嘉贝莉娜"
+          },
+          {
+            "value": "qiuyuan",
+            "label": "仇远"
+          },
+          {
+            "value": "chisa",
+            "label": "千咲"
+          },
+          {
+            "value": "denia",
+            "label": "德妮娅"
+          },
+          {
+            "value": "buling",
+            "label": "卜灵"
+          },
+          {
+            "value": "lynae",
+            "label": "琳奈"
+          },
+          {
+            "value": "mornye",
+            "label": "莫宁"
+          },
+          {
+            "value": "aemeath",
+            "label": "艾米丝"
+          },
+          {
+            "value": "sigrika",
+            "label": "西格莉卡"
+          },
+          {
+            "value": "luuk",
+            "label": "卢赫西"
+          },
+          {
+            "value": "hiyuki",
+            "label": "绯雪"
+          },
+          {
+            "value": "lucilla",
+            "label": "露西拉"
+          },
+          {
+            "value": "lucy",
+            "label": "露西"
+          },
+          {
+            "value": "lumi",
+            "label": "灯灯"
+          },
+          {
+            "value": "rebecca",
+            "label": "瑞贝卡"
+          },
+          {
+            "value": "qingxiao",
+            "label": "青宵"
+          },
+          {
+            "value": "jingran",
+            "label": "景然"
+          },
+          {
+            "value": "hsin",
+            "label": "心"
+          },
+          {
+            "value": "suoming",
+            "label": "锁明"
+          },
+          {
+            "value": "lily",
+            "label": "莉莉"
           }
         ]
       },
@@ -453,6 +749,22 @@
             "label": "通用角色"
           },
           {
+            "value": "aalto",
+            "label": "秋水"
+          },
+          {
+            "value": "yangyang",
+            "label": "秧秧"
+          },
+          {
+            "value": "yangyang_sp",
+            "label": "秧秧·玄翎"
+          },
+          {
+            "value": "yinlin",
+            "label": "吟霖"
+          },
+          {
             "value": "verina",
             "label": "维里奈"
           },
@@ -461,32 +773,88 @@
             "label": "守岸人"
           },
           {
-            "value": "baizhi",
-            "label": "白芷"
+            "value": "suisui",
+            "label": "穗穗"
           },
           {
-            "value": "brant",
-            "label": "布兰特"
+            "value": "taoqi",
+            "label": "桃祈"
           },
           {
-            "value": "cantarella",
-            "label": "坎特蕾拉"
+            "value": "rover",
+            "label": "漂泊者"
+          },
+          {
+            "value": "encore",
+            "label": "安可"
+          },
+          {
+            "value": "jianxin",
+            "label": "鉴心"
           },
           {
             "value": "sanhua",
             "label": "散华"
           },
           {
-            "value": "yinlin",
-            "label": "吟霖"
+            "value": "jinhsi",
+            "label": "今汐"
+          },
+          {
+            "value": "yuanwu",
+            "label": "渊武"
+          },
+          {
+            "value": "changli",
+            "label": "长离"
+          },
+          {
+            "value": "chixia",
+            "label": "炽霞"
+          },
+          {
+            "value": "danjin",
+            "label": "丹瑾"
+          },
+          {
+            "value": "baizhi",
+            "label": "白芷"
+          },
+          {
+            "value": "calcharo",
+            "label": "卡卡罗"
+          },
+          {
+            "value": "jiyan",
+            "label": "忌炎"
+          },
+          {
+            "value": "lingyang",
+            "label": "凌阳"
+          },
+          {
+            "value": "mortefi",
+            "label": "莫特斐"
           },
           {
             "value": "zhezhi",
             "label": "折枝"
           },
           {
-            "value": "mortefi",
-            "label": "莫特斐"
+            "value": "xiangliyao",
+            "label": "相里要"
+          },
+          {
+            "value": "camellya",
+            "label": "椿"
+          },
+          {
+            "value": "youhu",
+            "label": "釉瑚"
+          },
+          {
+            "value": "carlotta",
+            "label": "珂莱塔"
           },
           {
             "value": "roccia",
@@ -497,44 +865,120 @@
             "label": "菲比"
           },
           {
-            "value": "encore",
-            "label": "安可"
+            "value": "brant",
+            "label": "布兰特"
           },
           {
-            "value": "jinhsi",
-            "label": "今汐"
-          },
-          {
-            "value": "jiyan",
-            "label": "忌炎"
-          },
-          {
-            "value": "camellya",
-            "label": "椿"
-          },
-          {
-            "value": "carlotta",
-            "label": "珂莱塔"
-          },
-          {
-            "value": "changli",
-            "label": "长离"
-          },
-          {
-            "value": "xiangliyao",
-            "label": "相里要"
+            "value": "cantarella",
+            "label": "坎特蕾拉"
           },
           {
             "value": "zani",
             "label": "赞妮"
           },
           {
+            "value": "ciaccona",
+            "label": "夏空"
+          },
+          {
             "value": "cartethyia",
             "label": "卡提希娅"
           },
           {
-            "value": "rover",
-            "label": "漂泊者"
+            "value": "lupa",
+            "label": "露帕"
+          },
+          {
+            "value": "phrolova",
+            "label": "弗洛洛"
+          },
+          {
+            "value": "augusta",
+            "label": "奥古斯塔"
+          },
+          {
+            "value": "iuno",
+            "label": "尤诺"
+          },
+          {
+            "value": "galbrena",
+            "label": "嘉贝莉娜"
+          },
+          {
+            "value": "qiuyuan",
+            "label": "仇远"
+          },
+          {
+            "value": "chisa",
+            "label": "千咲"
+          },
+          {
+            "value": "denia",
+            "label": "德妮娅"
+          },
+          {
+            "value": "buling",
+            "label": "卜灵"
+          },
+          {
+            "value": "lynae",
+            "label": "琳奈"
+          },
+          {
+            "value": "mornye",
+            "label": "莫宁"
+          },
+          {
+            "value": "aemeath",
+            "label": "艾米丝"
+          },
+          {
+            "value": "sigrika",
+            "label": "西格莉卡"
+          },
+          {
+            "value": "luuk",
+            "label": "卢赫西"
+          },
+          {
+            "value": "hiyuki",
+            "label": "绯雪"
+          },
+          {
+            "value": "lucilla",
+            "label": "露西拉"
+          },
+          {
+            "value": "lucy",
+            "label": "露西"
+          },
+          {
+            "value": "lumi",
+            "label": "灯灯"
+          },
+          {
+            "value": "rebecca",
+            "label": "瑞贝卡"
+          },
+          {
+            "value": "qingxiao",
+            "label": "青宵"
+          },
+          {
+            "value": "jingran",
+            "label": "景然"
+          },
+          {
+            "value": "hsin",
+            "label": "心"
+          },
+          {
+            "value": "suoming",
+            "label": "锁明"
+          },
+          {
+            "value": "lily",
+            "label": "莉莉"
           }
         ]
       },
@@ -585,6 +1029,22 @@
             "label": "通用角色"
           },
           {
+            "value": "aalto",
+            "label": "秋水"
+          },
+          {
+            "value": "yangyang",
+            "label": "秧秧"
+          },
+          {
+            "value": "yangyang_sp",
+            "label": "秧秧·玄翎"
+          },
+          {
+            "value": "yinlin",
+            "label": "吟霖"
+          },
+          {
             "value": "verina",
             "label": "维里奈"
           },
@@ -593,32 +1053,88 @@
             "label": "守岸人"
           },
           {
-            "value": "baizhi",
-            "label": "白芷"
+            "value": "suisui",
+            "label": "穗穗"
           },
           {
-            "value": "brant",
-            "label": "布兰特"
+            "value": "taoqi",
+            "label": "桃祈"
           },
           {
-            "value": "cantarella",
-            "label": "坎特蕾拉"
+            "value": "rover",
+            "label": "漂泊者"
+          },
+          {
+            "value": "encore",
+            "label": "安可"
+          },
+          {
+            "value": "jianxin",
+            "label": "鉴心"
           },
           {
             "value": "sanhua",
             "label": "散华"
           },
           {
-            "value": "yinlin",
-            "label": "吟霖"
+            "value": "jinhsi",
+            "label": "今汐"
+          },
+          {
+            "value": "yuanwu",
+            "label": "渊武"
+          },
+          {
+            "value": "changli",
+            "label": "长离"
+          },
+          {
+            "value": "chixia",
+            "label": "炽霞"
+          },
+          {
+            "value": "danjin",
+            "label": "丹瑾"
+          },
+          {
+            "value": "baizhi",
+            "label": "白芷"
+          },
+          {
+            "value": "calcharo",
+            "label": "卡卡罗"
+          },
+          {
+            "value": "jiyan",
+            "label": "忌炎"
+          },
+          {
+            "value": "lingyang",
+            "label": "凌阳"
+          },
+          {
+            "value": "mortefi",
+            "label": "莫特斐"
           },
           {
             "value": "zhezhi",
             "label": "折枝"
           },
           {
-            "value": "mortefi",
-            "label": "莫特斐"
+            "value": "xiangliyao",
+            "label": "相里要"
+          },
+          {
+            "value": "camellya",
+            "label": "椿"
+          },
+          {
+            "value": "youhu",
+            "label": "釉瑚"
+          },
+          {
+            "value": "carlotta",
+            "label": "珂莱塔"
           },
           {
             "value": "roccia",
@@ -629,44 +1145,120 @@
             "label": "菲比"
           },
           {
-            "value": "encore",
-            "label": "安可"
+            "value": "brant",
+            "label": "布兰特"
           },
           {
-            "value": "jinhsi",
-            "label": "今汐"
-          },
-          {
-            "value": "jiyan",
-            "label": "忌炎"
-          },
-          {
-            "value": "camellya",
-            "label": "椿"
-          },
-          {
-            "value": "carlotta",
-            "label": "珂莱塔"
-          },
-          {
-            "value": "changli",
-            "label": "长离"
-          },
-          {
-            "value": "xiangliyao",
-            "label": "相里要"
+            "value": "cantarella",
+            "label": "坎特蕾拉"
           },
           {
             "value": "zani",
             "label": "赞妮"
           },
           {
+            "value": "ciaccona",
+            "label": "夏空"
+          },
+          {
             "value": "cartethyia",
             "label": "卡提希娅"
           },
           {
-            "value": "rover",
-            "label": "漂泊者"
+            "value": "lupa",
+            "label": "露帕"
+          },
+          {
+            "value": "phrolova",
+            "label": "弗洛洛"
+          },
+          {
+            "value": "augusta",
+            "label": "奥古斯塔"
+          },
+          {
+            "value": "iuno",
+            "label": "尤诺"
+          },
+          {
+            "value": "galbrena",
+            "label": "嘉贝莉娜"
+          },
+          {
+            "value": "qiuyuan",
+            "label": "仇远"
+          },
+          {
+            "value": "chisa",
+            "label": "千咲"
+          },
+          {
+            "value": "denia",
+            "label": "德妮娅"
+          },
+          {
+            "value": "buling",
+            "label": "卜灵"
+          },
+          {
+            "value": "lynae",
+            "label": "琳奈"
+          },
+          {
+            "value": "mornye",
+            "label": "莫宁"
+          },
+          {
+            "value": "aemeath",
+            "label": "艾米丝"
+          },
+          {
+            "value": "sigrika",
+            "label": "西格莉卡"
+          },
+          {
+            "value": "luuk",
+            "label": "卢赫西"
+          },
+          {
+            "value": "hiyuki",
+            "label": "绯雪"
+          },
+          {
+            "value": "lucilla",
+            "label": "露西拉"
+          },
+          {
+            "value": "lucy",
+            "label": "露西"
+          },
+          {
+            "value": "lumi",
+            "label": "灯灯"
+          },
+          {
+            "value": "rebecca",
+            "label": "瑞贝卡"
+          },
+          {
+            "value": "qingxiao",
+            "label": "青宵"
+          },
+          {
+            "value": "jingran",
+            "label": "景然"
+          },
+          {
+            "value": "hsin",
+            "label": "心"
+          },
+          {
+            "value": "suoming",
+            "label": "锁明"
+          },
+          {
+            "value": "lily",
+            "label": "莉莉"
           }
         ]
       },
@@ -683,6 +1275,22 @@
             "label": "通用角色"
           },
           {
+            "value": "aalto",
+            "label": "秋水"
+          },
+          {
+            "value": "yangyang",
+            "label": "秧秧"
+          },
+          {
+            "value": "yangyang_sp",
+            "label": "秧秧·玄翎"
+          },
+          {
+            "value": "yinlin",
+            "label": "吟霖"
+          },
+          {
             "value": "verina",
             "label": "维里奈"
           },
@@ -691,32 +1299,88 @@
             "label": "守岸人"
           },
           {
-            "value": "baizhi",
-            "label": "白芷"
+            "value": "suisui",
+            "label": "穗穗"
           },
           {
-            "value": "brant",
-            "label": "布兰特"
+            "value": "taoqi",
+            "label": "桃祈"
           },
           {
-            "value": "cantarella",
-            "label": "坎特蕾拉"
+            "value": "rover",
+            "label": "漂泊者"
+          },
+          {
+            "value": "encore",
+            "label": "安可"
+          },
+          {
+            "value": "jianxin",
+            "label": "鉴心"
           },
           {
             "value": "sanhua",
             "label": "散华"
           },
           {
-            "value": "yinlin",
-            "label": "吟霖"
+            "value": "jinhsi",
+            "label": "今汐"
+          },
+          {
+            "value": "yuanwu",
+            "label": "渊武"
+          },
+          {
+            "value": "changli",
+            "label": "长离"
+          },
+          {
+            "value": "chixia",
+            "label": "炽霞"
+          },
+          {
+            "value": "danjin",
+            "label": "丹瑾"
+          },
+          {
+            "value": "baizhi",
+            "label": "白芷"
+          },
+          {
+            "value": "calcharo",
+            "label": "卡卡罗"
+          },
+          {
+            "value": "jiyan",
+            "label": "忌炎"
+          },
+          {
+            "value": "lingyang",
+            "label": "凌阳"
+          },
+          {
+            "value": "mortefi",
+            "label": "莫特斐"
           },
           {
             "value": "zhezhi",
             "label": "折枝"
           },
           {
-            "value": "mortefi",
-            "label": "莫特斐"
+            "value": "xiangliyao",
+            "label": "相里要"
+          },
+          {
+            "value": "camellya",
+            "label": "椿"
+          },
+          {
+            "value": "youhu",
+            "label": "釉瑚"
+          },
+          {
+            "value": "carlotta",
+            "label": "珂莱塔"
           },
           {
             "value": "roccia",
@@ -727,44 +1391,120 @@
             "label": "菲比"
           },
           {
-            "value": "encore",
-            "label": "安可"
+            "value": "brant",
+            "label": "布兰特"
           },
           {
-            "value": "jinhsi",
-            "label": "今汐"
-          },
-          {
-            "value": "jiyan",
-            "label": "忌炎"
-          },
-          {
-            "value": "camellya",
-            "label": "椿"
-          },
-          {
-            "value": "carlotta",
-            "label": "珂莱塔"
-          },
-          {
-            "value": "changli",
-            "label": "长离"
-          },
-          {
-            "value": "xiangliyao",
-            "label": "相里要"
+            "value": "cantarella",
+            "label": "坎特蕾拉"
           },
           {
             "value": "zani",
             "label": "赞妮"
           },
           {
+            "value": "ciaccona",
+            "label": "夏空"
+          },
+          {
             "value": "cartethyia",
             "label": "卡提希娅"
           },
           {
-            "value": "rover",
-            "label": "漂泊者"
+            "value": "lupa",
+            "label": "露帕"
+          },
+          {
+            "value": "phrolova",
+            "label": "弗洛洛"
+          },
+          {
+            "value": "augusta",
+            "label": "奥古斯塔"
+          },
+          {
+            "value": "iuno",
+            "label": "尤诺"
+          },
+          {
+            "value": "galbrena",
+            "label": "嘉贝莉娜"
+          },
+          {
+            "value": "qiuyuan",
+            "label": "仇远"
+          },
+          {
+            "value": "chisa",
+            "label": "千咲"
+          },
+          {
+            "value": "denia",
+            "label": "德妮娅"
+          },
+          {
+            "value": "buling",
+            "label": "卜灵"
+          },
+          {
+            "value": "lynae",
+            "label": "琳奈"
+          },
+          {
+            "value": "mornye",
+            "label": "莫宁"
+          },
+          {
+            "value": "aemeath",
+            "label": "艾米丝"
+          },
+          {
+            "value": "sigrika",
+            "label": "西格莉卡"
+          },
+          {
+            "value": "luuk",
+            "label": "卢赫西"
+          },
+          {
+            "value": "hiyuki",
+            "label": "绯雪"
+          },
+          {
+            "value": "lucilla",
+            "label": "露西拉"
+          },
+          {
+            "value": "lucy",
+            "label": "露西"
+          },
+          {
+            "value": "lumi",
+            "label": "灯灯"
+          },
+          {
+            "value": "rebecca",
+            "label": "瑞贝卡"
+          },
+          {
+            "value": "qingxiao",
+            "label": "青宵"
+          },
+          {
+            "value": "jingran",
+            "label": "景然"
+          },
+          {
+            "value": "hsin",
+            "label": "心"
+          },
+          {
+            "value": "suoming",
+            "label": "锁明"
+          },
+          {
+            "value": "lily",
+            "label": "莉莉"
           }
         ]
       },
@@ -781,6 +1521,22 @@
             "label": "通用角色"
           },
           {
+            "value": "aalto",
+            "label": "秋水"
+          },
+          {
+            "value": "yangyang",
+            "label": "秧秧"
+          },
+          {
+            "value": "yangyang_sp",
+            "label": "秧秧·玄翎"
+          },
+          {
+            "value": "yinlin",
+            "label": "吟霖"
+          },
+          {
             "value": "verina",
             "label": "维里奈"
           },
@@ -789,32 +1545,88 @@
             "label": "守岸人"
           },
           {
-            "value": "baizhi",
-            "label": "白芷"
+            "value": "suisui",
+            "label": "穗穗"
           },
           {
-            "value": "brant",
-            "label": "布兰特"
+            "value": "taoqi",
+            "label": "桃祈"
           },
           {
-            "value": "cantarella",
-            "label": "坎特蕾拉"
+            "value": "rover",
+            "label": "漂泊者"
+          },
+          {
+            "value": "encore",
+            "label": "安可"
+          },
+          {
+            "value": "jianxin",
+            "label": "鉴心"
           },
           {
             "value": "sanhua",
             "label": "散华"
           },
           {
-            "value": "yinlin",
-            "label": "吟霖"
+            "value": "jinhsi",
+            "label": "今汐"
+          },
+          {
+            "value": "yuanwu",
+            "label": "渊武"
+          },
+          {
+            "value": "changli",
+            "label": "长离"
+          },
+          {
+            "value": "chixia",
+            "label": "炽霞"
+          },
+          {
+            "value": "danjin",
+            "label": "丹瑾"
+          },
+          {
+            "value": "baizhi",
+            "label": "白芷"
+          },
+          {
+            "value": "calcharo",
+            "label": "卡卡罗"
+          },
+          {
+            "value": "jiyan",
+            "label": "忌炎"
+          },
+          {
+            "value": "lingyang",
+            "label": "凌阳"
+          },
+          {
+            "value": "mortefi",
+            "label": "莫特斐"
           },
           {
             "value": "zhezhi",
             "label": "折枝"
           },
           {
-            "value": "mortefi",
-            "label": "莫特斐"
+            "value": "xiangliyao",
+            "label": "相里要"
+          },
+          {
+            "value": "camellya",
+            "label": "椿"
+          },
+          {
+            "value": "youhu",
+            "label": "釉瑚"
+          },
+          {
+            "value": "carlotta",
+            "label": "珂莱塔"
           },
           {
             "value": "roccia",
@@ -825,44 +1637,120 @@
             "label": "菲比"
           },
           {
-            "value": "encore",
-            "label": "安可"
+            "value": "brant",
+            "label": "布兰特"
           },
           {
-            "value": "jinhsi",
-            "label": "今汐"
-          },
-          {
-            "value": "jiyan",
-            "label": "忌炎"
-          },
-          {
-            "value": "camellya",
-            "label": "椿"
-          },
-          {
-            "value": "carlotta",
-            "label": "珂莱塔"
-          },
-          {
-            "value": "changli",
-            "label": "长离"
-          },
-          {
-            "value": "xiangliyao",
-            "label": "相里要"
+            "value": "cantarella",
+            "label": "坎特蕾拉"
           },
           {
             "value": "zani",
             "label": "赞妮"
           },
           {
+            "value": "ciaccona",
+            "label": "夏空"
+          },
+          {
             "value": "cartethyia",
             "label": "卡提希娅"
           },
           {
-            "value": "rover",
-            "label": "漂泊者"
+            "value": "lupa",
+            "label": "露帕"
+          },
+          {
+            "value": "phrolova",
+            "label": "弗洛洛"
+          },
+          {
+            "value": "augusta",
+            "label": "奥古斯塔"
+          },
+          {
+            "value": "iuno",
+            "label": "尤诺"
+          },
+          {
+            "value": "galbrena",
+            "label": "嘉贝莉娜"
+          },
+          {
+            "value": "qiuyuan",
+            "label": "仇远"
+          },
+          {
+            "value": "chisa",
+            "label": "千咲"
+          },
+          {
+            "value": "denia",
+            "label": "德妮娅"
+          },
+          {
+            "value": "buling",
+            "label": "卜灵"
+          },
+          {
+            "value": "lynae",
+            "label": "琳奈"
+          },
+          {
+            "value": "mornye",
+            "label": "莫宁"
+          },
+          {
+            "value": "aemeath",
+            "label": "艾米丝"
+          },
+          {
+            "value": "sigrika",
+            "label": "西格莉卡"
+          },
+          {
+            "value": "luuk",
+            "label": "卢赫西"
+          },
+          {
+            "value": "hiyuki",
+            "label": "绯雪"
+          },
+          {
+            "value": "lucilla",
+            "label": "露西拉"
+          },
+          {
+            "value": "lucy",
+            "label": "露西"
+          },
+          {
+            "value": "lumi",
+            "label": "灯灯"
+          },
+          {
+            "value": "rebecca",
+            "label": "瑞贝卡"
+          },
+          {
+            "value": "qingxiao",
+            "label": "青宵"
+          },
+          {
+            "value": "jingran",
+            "label": "景然"
+          },
+          {
+            "value": "hsin",
+            "label": "心"
+          },
+          {
+            "value": "suoming",
+            "label": "锁明"
+          },
+          {
+            "value": "lily",
+            "label": "莉莉"
           }
         ]
       },
@@ -913,6 +1801,22 @@
             "label": "通用角色"
           },
           {
+            "value": "aalto",
+            "label": "秋水"
+          },
+          {
+            "value": "yangyang",
+            "label": "秧秧"
+          },
+          {
+            "value": "yangyang_sp",
+            "label": "秧秧·玄翎"
+          },
+          {
+            "value": "yinlin",
+            "label": "吟霖"
+          },
+          {
             "value": "verina",
             "label": "维里奈"
           },
@@ -921,32 +1825,88 @@
             "label": "守岸人"
           },
           {
-            "value": "baizhi",
-            "label": "白芷"
+            "value": "suisui",
+            "label": "穗穗"
           },
           {
-            "value": "brant",
-            "label": "布兰特"
+            "value": "taoqi",
+            "label": "桃祈"
           },
           {
-            "value": "cantarella",
-            "label": "坎特蕾拉"
+            "value": "rover",
+            "label": "漂泊者"
+          },
+          {
+            "value": "encore",
+            "label": "安可"
+          },
+          {
+            "value": "jianxin",
+            "label": "鉴心"
           },
           {
             "value": "sanhua",
             "label": "散华"
           },
           {
-            "value": "yinlin",
-            "label": "吟霖"
+            "value": "jinhsi",
+            "label": "今汐"
+          },
+          {
+            "value": "yuanwu",
+            "label": "渊武"
+          },
+          {
+            "value": "changli",
+            "label": "长离"
+          },
+          {
+            "value": "chixia",
+            "label": "炽霞"
+          },
+          {
+            "value": "danjin",
+            "label": "丹瑾"
+          },
+          {
+            "value": "baizhi",
+            "label": "白芷"
+          },
+          {
+            "value": "calcharo",
+            "label": "卡卡罗"
+          },
+          {
+            "value": "jiyan",
+            "label": "忌炎"
+          },
+          {
+            "value": "lingyang",
+            "label": "凌阳"
+          },
+          {
+            "value": "mortefi",
+            "label": "莫特斐"
           },
           {
             "value": "zhezhi",
             "label": "折枝"
           },
           {
-            "value": "mortefi",
-            "label": "莫特斐"
+            "value": "xiangliyao",
+            "label": "相里要"
+          },
+          {
+            "value": "camellya",
+            "label": "椿"
+          },
+          {
+            "value": "youhu",
+            "label": "釉瑚"
+          },
+          {
+            "value": "carlotta",
+            "label": "珂莱塔"
           },
           {
             "value": "roccia",
@@ -957,44 +1917,120 @@
             "label": "菲比"
           },
           {
-            "value": "encore",
-            "label": "安可"
+            "value": "brant",
+            "label": "布兰特"
           },
           {
-            "value": "jinhsi",
-            "label": "今汐"
-          },
-          {
-            "value": "jiyan",
-            "label": "忌炎"
-          },
-          {
-            "value": "camellya",
-            "label": "椿"
-          },
-          {
-            "value": "carlotta",
-            "label": "珂莱塔"
-          },
-          {
-            "value": "changli",
-            "label": "长离"
-          },
-          {
-            "value": "xiangliyao",
-            "label": "相里要"
+            "value": "cantarella",
+            "label": "坎特蕾拉"
           },
           {
             "value": "zani",
             "label": "赞妮"
           },
           {
+            "value": "ciaccona",
+            "label": "夏空"
+          },
+          {
             "value": "cartethyia",
             "label": "卡提希娅"
           },
           {
-            "value": "rover",
-            "label": "漂泊者"
+            "value": "lupa",
+            "label": "露帕"
+          },
+          {
+            "value": "phrolova",
+            "label": "弗洛洛"
+          },
+          {
+            "value": "augusta",
+            "label": "奥古斯塔"
+          },
+          {
+            "value": "iuno",
+            "label": "尤诺"
+          },
+          {
+            "value": "galbrena",
+            "label": "嘉贝莉娜"
+          },
+          {
+            "value": "qiuyuan",
+            "label": "仇远"
+          },
+          {
+            "value": "chisa",
+            "label": "千咲"
+          },
+          {
+            "value": "denia",
+            "label": "德妮娅"
+          },
+          {
+            "value": "buling",
+            "label": "卜灵"
+          },
+          {
+            "value": "lynae",
+            "label": "琳奈"
+          },
+          {
+            "value": "mornye",
+            "label": "莫宁"
+          },
+          {
+            "value": "aemeath",
+            "label": "艾米丝"
+          },
+          {
+            "value": "sigrika",
+            "label": "西格莉卡"
+          },
+          {
+            "value": "luuk",
+            "label": "卢赫西"
+          },
+          {
+            "value": "hiyuki",
+            "label": "绯雪"
+          },
+          {
+            "value": "lucilla",
+            "label": "露西拉"
+          },
+          {
+            "value": "lucy",
+            "label": "露西"
+          },
+          {
+            "value": "lumi",
+            "label": "灯灯"
+          },
+          {
+            "value": "rebecca",
+            "label": "瑞贝卡"
+          },
+          {
+            "value": "qingxiao",
+            "label": "青宵"
+          },
+          {
+            "value": "jingran",
+            "label": "景然"
+          },
+          {
+            "value": "hsin",
+            "label": "心"
+          },
+          {
+            "value": "suoming",
+            "label": "锁明"
+          },
+          {
+            "value": "lily",
+            "label": "莉莉"
           }
         ]
       },
@@ -1011,6 +2047,22 @@
             "label": "通用角色"
           },
           {
+            "value": "aalto",
+            "label": "秋水"
+          },
+          {
+            "value": "yangyang",
+            "label": "秧秧"
+          },
+          {
+            "value": "yangyang_sp",
+            "label": "秧秧·玄翎"
+          },
+          {
+            "value": "yinlin",
+            "label": "吟霖"
+          },
+          {
             "value": "verina",
             "label": "维里奈"
           },
@@ -1019,32 +2071,88 @@
             "label": "守岸人"
           },
           {
-            "value": "baizhi",
-            "label": "白芷"
+            "value": "suisui",
+            "label": "穗穗"
           },
           {
-            "value": "brant",
-            "label": "布兰特"
+            "value": "taoqi",
+            "label": "桃祈"
           },
           {
-            "value": "cantarella",
-            "label": "坎特蕾拉"
+            "value": "rover",
+            "label": "漂泊者"
+          },
+          {
+            "value": "encore",
+            "label": "安可"
+          },
+          {
+            "value": "jianxin",
+            "label": "鉴心"
           },
           {
             "value": "sanhua",
             "label": "散华"
           },
           {
-            "value": "yinlin",
-            "label": "吟霖"
+            "value": "jinhsi",
+            "label": "今汐"
+          },
+          {
+            "value": "yuanwu",
+            "label": "渊武"
+          },
+          {
+            "value": "changli",
+            "label": "长离"
+          },
+          {
+            "value": "chixia",
+            "label": "炽霞"
+          },
+          {
+            "value": "danjin",
+            "label": "丹瑾"
+          },
+          {
+            "value": "baizhi",
+            "label": "白芷"
+          },
+          {
+            "value": "calcharo",
+            "label": "卡卡罗"
+          },
+          {
+            "value": "jiyan",
+            "label": "忌炎"
+          },
+          {
+            "value": "lingyang",
+            "label": "凌阳"
+          },
+          {
+            "value": "mortefi",
+            "label": "莫特斐"
           },
           {
             "value": "zhezhi",
             "label": "折枝"
           },
           {
-            "value": "mortefi",
-            "label": "莫特斐"
+            "value": "xiangliyao",
+            "label": "相里要"
+          },
+          {
+            "value": "camellya",
+            "label": "椿"
+          },
+          {
+            "value": "youhu",
+            "label": "釉瑚"
+          },
+          {
+            "value": "carlotta",
+            "label": "珂莱塔"
           },
           {
             "value": "roccia",
@@ -1055,44 +2163,120 @@
             "label": "菲比"
           },
           {
-            "value": "encore",
-            "label": "安可"
+            "value": "brant",
+            "label": "布兰特"
           },
           {
-            "value": "jinhsi",
-            "label": "今汐"
-          },
-          {
-            "value": "jiyan",
-            "label": "忌炎"
-          },
-          {
-            "value": "camellya",
-            "label": "椿"
-          },
-          {
-            "value": "carlotta",
-            "label": "珂莱塔"
-          },
-          {
-            "value": "changli",
-            "label": "长离"
-          },
-          {
-            "value": "xiangliyao",
-            "label": "相里要"
+            "value": "cantarella",
+            "label": "坎特蕾拉"
           },
           {
             "value": "zani",
             "label": "赞妮"
           },
           {
+            "value": "ciaccona",
+            "label": "夏空"
+          },
+          {
             "value": "cartethyia",
             "label": "卡提希娅"
           },
           {
-            "value": "rover",
-            "label": "漂泊者"
+            "value": "lupa",
+            "label": "露帕"
+          },
+          {
+            "value": "phrolova",
+            "label": "弗洛洛"
+          },
+          {
+            "value": "augusta",
+            "label": "奥古斯塔"
+          },
+          {
+            "value": "iuno",
+            "label": "尤诺"
+          },
+          {
+            "value": "galbrena",
+            "label": "嘉贝莉娜"
+          },
+          {
+            "value": "qiuyuan",
+            "label": "仇远"
+          },
+          {
+            "value": "chisa",
+            "label": "千咲"
+          },
+          {
+            "value": "denia",
+            "label": "德妮娅"
+          },
+          {
+            "value": "buling",
+            "label": "卜灵"
+          },
+          {
+            "value": "lynae",
+            "label": "琳奈"
+          },
+          {
+            "value": "mornye",
+            "label": "莫宁"
+          },
+          {
+            "value": "aemeath",
+            "label": "艾米丝"
+          },
+          {
+            "value": "sigrika",
+            "label": "西格莉卡"
+          },
+          {
+            "value": "luuk",
+            "label": "卢赫西"
+          },
+          {
+            "value": "hiyuki",
+            "label": "绯雪"
+          },
+          {
+            "value": "lucilla",
+            "label": "露西拉"
+          },
+          {
+            "value": "lucy",
+            "label": "露西"
+          },
+          {
+            "value": "lumi",
+            "label": "灯灯"
+          },
+          {
+            "value": "rebecca",
+            "label": "瑞贝卡"
+          },
+          {
+            "value": "qingxiao",
+            "label": "青宵"
+          },
+          {
+            "value": "jingran",
+            "label": "景然"
+          },
+          {
+            "value": "hsin",
+            "label": "心"
+          },
+          {
+            "value": "suoming",
+            "label": "锁明"
+          },
+          {
+            "value": "lily",
+            "label": "莉莉"
           }
         ]
       },
@@ -1109,6 +2293,22 @@
             "label": "通用角色"
           },
           {
+            "value": "aalto",
+            "label": "秋水"
+          },
+          {
+            "value": "yangyang",
+            "label": "秧秧"
+          },
+          {
+            "value": "yangyang_sp",
+            "label": "秧秧·玄翎"
+          },
+          {
+            "value": "yinlin",
+            "label": "吟霖"
+          },
+          {
             "value": "verina",
             "label": "维里奈"
           },
@@ -1117,32 +2317,88 @@
             "label": "守岸人"
           },
           {
-            "value": "baizhi",
-            "label": "白芷"
+            "value": "suisui",
+            "label": "穗穗"
           },
           {
-            "value": "brant",
-            "label": "布兰特"
+            "value": "taoqi",
+            "label": "桃祈"
           },
           {
-            "value": "cantarella",
-            "label": "坎特蕾拉"
+            "value": "rover",
+            "label": "漂泊者"
+          },
+          {
+            "value": "encore",
+            "label": "安可"
+          },
+          {
+            "value": "jianxin",
+            "label": "鉴心"
           },
           {
             "value": "sanhua",
             "label": "散华"
           },
           {
-            "value": "yinlin",
-            "label": "吟霖"
+            "value": "jinhsi",
+            "label": "今汐"
+          },
+          {
+            "value": "yuanwu",
+            "label": "渊武"
+          },
+          {
+            "value": "changli",
+            "label": "长离"
+          },
+          {
+            "value": "chixia",
+            "label": "炽霞"
+          },
+          {
+            "value": "danjin",
+            "label": "丹瑾"
+          },
+          {
+            "value": "baizhi",
+            "label": "白芷"
+          },
+          {
+            "value": "calcharo",
+            "label": "卡卡罗"
+          },
+          {
+            "value": "jiyan",
+            "label": "忌炎"
+          },
+          {
+            "value": "lingyang",
+            "label": "凌阳"
+          },
+          {
+            "value": "mortefi",
+            "label": "莫特斐"
           },
           {
             "value": "zhezhi",
             "label": "折枝"
           },
           {
-            "value": "mortefi",
-            "label": "莫特斐"
+            "value": "xiangliyao",
+            "label": "相里要"
+          },
+          {
+            "value": "camellya",
+            "label": "椿"
+          },
+          {
+            "value": "youhu",
+            "label": "釉瑚"
+          },
+          {
+            "value": "carlotta",
+            "label": "珂莱塔"
           },
           {
             "value": "roccia",
@@ -1153,44 +2409,120 @@
             "label": "菲比"
           },
           {
-            "value": "encore",
-            "label": "安可"
+            "value": "brant",
+            "label": "布兰特"
           },
           {
-            "value": "jinhsi",
-            "label": "今汐"
-          },
-          {
-            "value": "jiyan",
-            "label": "忌炎"
-          },
-          {
-            "value": "camellya",
-            "label": "椿"
-          },
-          {
-            "value": "carlotta",
-            "label": "珂莱塔"
-          },
-          {
-            "value": "changli",
-            "label": "长离"
-          },
-          {
-            "value": "xiangliyao",
-            "label": "相里要"
+            "value": "cantarella",
+            "label": "坎特蕾拉"
           },
           {
             "value": "zani",
             "label": "赞妮"
           },
           {
+            "value": "ciaccona",
+            "label": "夏空"
+          },
+          {
             "value": "cartethyia",
             "label": "卡提希娅"
           },
           {
-            "value": "rover",
-            "label": "漂泊者"
+            "value": "lupa",
+            "label": "露帕"
+          },
+          {
+            "value": "phrolova",
+            "label": "弗洛洛"
+          },
+          {
+            "value": "augusta",
+            "label": "奥古斯塔"
+          },
+          {
+            "value": "iuno",
+            "label": "尤诺"
+          },
+          {
+            "value": "galbrena",
+            "label": "嘉贝莉娜"
+          },
+          {
+            "value": "qiuyuan",
+            "label": "仇远"
+          },
+          {
+            "value": "chisa",
+            "label": "千咲"
+          },
+          {
+            "value": "denia",
+            "label": "德妮娅"
+          },
+          {
+            "value": "buling",
+            "label": "卜灵"
+          },
+          {
+            "value": "lynae",
+            "label": "琳奈"
+          },
+          {
+            "value": "mornye",
+            "label": "莫宁"
+          },
+          {
+            "value": "aemeath",
+            "label": "艾米丝"
+          },
+          {
+            "value": "sigrika",
+            "label": "西格莉卡"
+          },
+          {
+            "value": "luuk",
+            "label": "卢赫西"
+          },
+          {
+            "value": "hiyuki",
+            "label": "绯雪"
+          },
+          {
+            "value": "lucilla",
+            "label": "露西拉"
+          },
+          {
+            "value": "lucy",
+            "label": "露西"
+          },
+          {
+            "value": "lumi",
+            "label": "灯灯"
+          },
+          {
+            "value": "rebecca",
+            "label": "瑞贝卡"
+          },
+          {
+            "value": "qingxiao",
+            "label": "青宵"
+          },
+          {
+            "value": "jingran",
+            "label": "景然"
+          },
+          {
+            "value": "hsin",
+            "label": "心"
+          },
+          {
+            "value": "suoming",
+            "label": "锁明"
+          },
+          {
+            "value": "lily",
+            "label": "莉莉"
           }
         ]
       },

@@ -559,16 +559,22 @@ function M.has_target_enemy_long(frame)
   return ok and type(matched) == "table" and #matched > 0
 end
 
---- 检测右侧未锁敌白骷髅图标（no_target）。
+--- 检测右侧未锁敌白骷髅图标（兼容 1080p / 4K / 1600x900 / 云游戏变体）。
+local NO_TARGET_FEATURES = { "no_target", "no_target_4k", "no_target_1600x900", "no_target_cloud" }
 function M.has_no_target(frame)
   if frame == nil then
     return false
   end
-  local ok_feat = pcall(om.asset.feature, "no_target")
-  if not ok_feat then
+  local names = {}
+  for _, name in ipairs(NO_TARGET_FEATURES) do
+    if pcall(om.asset.feature, name) then
+      names[#names + 1] = name
+    end
+  end
+  if #names == 0 then
     return false
   end
-  local ok, matched = pcall(om.vision.find_template, frame, "no_target", { max_results = 1 })
+  local ok, matched = pcall(om.vision.find_template, frame, names, { max_results = 1 })
   return ok and type(matched) == "table" and #matched > 0
 end
 

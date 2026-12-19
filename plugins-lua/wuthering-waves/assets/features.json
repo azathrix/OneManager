@@ -3,10 +3,10 @@
   "referenceHeight": 1080,
   "boxes": {
     "full_screen": {
-      "x": 0.0,
-      "y": 0.0,
-      "w": 1.0,
-      "h": 1.0
+      "x": 0,
+      "y": 0,
+      "w": 1,
+      "h": 1
     },
     "guide_tabs": {
       "x": 0.05,
@@ -45,10 +45,10 @@
       "h": 0.5
     },
     "world_hud": {
-      "x": 0.0,
-      "y": 0.0,
-      "w": 1.0,
-      "h": 1.0
+      "x": 0,
+      "y": 0,
+      "w": 1,
+      "h": 1
     },
     "guide_tab_activity": {
       "x": 0.025,
@@ -219,7 +219,7 @@
     "in_realm_exit": {
       "template": "templates/in_realm_exit.png",
       "box": {
-        "x": 0.0,
+        "x": 0,
         "y": 0.01,
         "w": 0.05,
         "h": 0.08
@@ -1156,6 +1156,45 @@
       "refWidth": 1920,
       "refHeight": 1080,
       "description": "角色头像模板：yangyang_sp"
+    },
+    "no_target_1600x900": {
+      "template": "templates/no_target_1600x900.png",
+      "box": {
+        "x": 0.72,
+        "y": 0.86,
+        "w": 0.06,
+        "h": 0.08
+      },
+      "threshold": 0.8,
+      "refWidth": 1600,
+      "refHeight": 900,
+      "description": "未锁敌白骷髅图标（1600x900 变体）"
+    },
+    "no_target_4k": {
+      "template": "templates/no_target_4k.png",
+      "box": {
+        "x": 0.72,
+        "y": 0.86,
+        "w": 0.06,
+        "h": 0.08
+      },
+      "threshold": 0.8,
+      "refWidth": 3840,
+      "refHeight": 2160,
+      "description": "未锁敌白骷髅图标（4K 变体）"
+    },
+    "no_target_cloud": {
+      "template": "templates/no_target_cloud.png",
+      "box": {
+        "x": 0.72,
+        "y": 0.86,
+        "w": 0.06,
+        "h": 0.08
+      },
+      "threshold": 0.78,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "未锁敌白骷髅图标（云游戏 1080p 变体）"
     }
   }
 }

@@ -717,16 +717,30 @@ LOGIC.lily = {
   end,
 }
 
+-- 挂载全量剩余 42 名角色的 1:1 OK-WW 专属状态机（与上面 16 名核心角色合计 58 名）。
+for _, mod_name in ipairs({
+  "char_logic_batch1",
+  "char_logic_batch2",
+  "char_logic_batch3",
+  "char_logic_batch4",
+}) do
+  local batch = require(mod_name)
+  if type(batch) == "table" then
+    for id, logic in pairs(batch) do
+      LOGIC[id] = logic
+    end
+  end
+end
+
 function M.get(id)
   return LOGIC[id] or M.BASE
 end
 
 function M.reset_char(char_obj)
+  base_reset(char_obj)
   local logic = M.get(char_obj and char_obj.id)
   if type(logic.reset_state) == "function" then
     logic.reset_state(char_obj)
-  else
-    base_reset(char_obj)
   end
 end
 

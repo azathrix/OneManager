@@ -11,12 +11,12 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.14",
-      "notes": "0.4.14 导入 68 张 OK-WW 跨分辨率角色头像与锁敌模板（依托 om-engine 0.4.1 单特征 refWidth/refHeight）；新增纯 Rust om.vision.ring_color_coverage 测量协奏圆环角度；1:1 移植 BaseCombatTask（load_chars / refresh_cd / freeze / choose_switch_target / in_combat）及 16 个核心角色状态机（含心 / 锁明 / 莉莉）；独立无音区大世界接敌模式并对齐培养领奖波片核对与登录后退本。",
+      "version": "0.4.15",
+      "notes": "0.4.15 补齐剩余 42 名角色 1:1 OK-WW 专属状态机（全 58 角色覆盖），并模块化拆分为 char_logic_batch1..4；同步 manifest 配队下拉全部 58 名角色；新增 no_target 1600x900/4K/云游戏多分辨率变体；扩充 combat.lua ctx 安全原语（continues_right_click/hold_liberation/hold_resonance/has_buff/check_outro/current_*/flying/f_break 等）；所有 58 角色均通过单测冒烟验证。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.1",
       "taskId": "lua-flow-v2",
-      "sha256": "986cd240f2d621ee6262dcc48b70e62f28b710a57a94c84e4f755a28e5a8bddf",
+      "sha256": "07e7400ae03ca186b62b4e2e049a2479e96815f3aa3f0f532f75afe3032f1ccd",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     }

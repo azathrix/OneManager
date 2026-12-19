@@ -203,6 +203,7 @@ local function make_char_obj(index, id, meta, confidence)
   local obj = {
     index = index,
     id = id,
+    canonical_template = (meta and meta.canonical_template) or ("char_" .. id),
     name = (meta and meta.name) or (profile and profile.name) or id,
     char_type = char_type,
     is_main_dps = char_type == char_db.CHAR_TYPE.MAIN_DPS,
@@ -224,6 +225,11 @@ local function make_char_obj(index, id, meta, confidence)
     is_current_char = index == 1,
     current_con = 0,
     intro_motion_freeze_duration = 0.9,
+    target_box_short_combat_check = (meta and meta.target_box_short_combat_check == true) or false,
+    last_perform = 0,
+    cycle_start_time = 0,
+    cycle_time_out = 1.1,
+    cycle_intro_time = 1.2,
   }
   char_logic.reset_char(obj)
   return obj
@@ -989,44 +995,122 @@ function M.build_context(cfg, stop_fn, state)
   local function click_resonance(char_obj, opts)
     opts = type(opts) == "table" and opts or {}
     if not st.is_real_mode then
-      return press(keys.skill, 120)
+      local ok_p = press(keys.skill, 120)
+      if ok_p and char_obj then char_obj.last_res = st.now_fn() end
+      if opts.post_sleep and opts.post_sleep > 0 then
+        sleep(math.floor(opts.post_sleep * 1000))
+      end
+      return ok_p, 0, false
     end
-    if not resonance_available(char_obj) then
-      return false
-    end
-    local clicked = false
-    local first_click = 0
-    local start_t = st.now_fn()
-    local limit = tonumber(opts.time_out) or 2.0
-    local send_click = opts.send_click ~= false
-    local last_op = "click"
-    while (st.now_fn() - start_t) <= math.max(limit, 0.25) do
-      if is_done() then break end
-      if not resonance_available(char_obj) then break end
-      if clicked and (st.now_fn() - first_click) > 2.0 then break end
-      if send_click and last_op == "resonance" then
-        press(keys.basic, 60)
-        last_op = "click"
-      else
-        send_resonance_key(char_obj)
-        if not clicked then
-          clicked = true
-          first_click = st.now_fn()
-          if char_obj then char_obj.last_res = first_click end
-        end
-        last_op = "resonance"
-        sleep(90)
+    local has_anim = opts.has_animation == true
+    local anim_min = tonumber(opts.animation_min_duration) or 0
+    local click_f = opts.click_f ~= false
+    local check_cd = opts.check_cd == true
+    local post_sleep = tonumber(opts.post_sleep) or 0
+    local req_timeout = tonumber(opts.time_out) or 0
+    local the_timeout = req_timeout > 0 and req_timeout or 15.0
+    local still_ready_timeout = 2.0
+
+    if req_timeout == 0 and not has_anim then
+      if check_cd and has_cd(char_obj, "resonance") then
+        return false, 0, false
+      end
+      if not resonance_available(char_obj) then
+        return false, 0, false
       end
     end
-    return clicked
+
+    local clicked = false
+    local first_click = 0
+    local anim_start = 0
+    local last_f = 0
+    local last_click = 0
+    local start_t = st.now_fn()
+    local send_click = opts.send_click ~= false
+    local last_op = "click"
+
+    while true do
+      if is_done() then
+        st.in_liberation = false
+        return false, 0, anim_start > 0
+      end
+      local now = st.now_fn()
+      if (now - start_t) > the_timeout then
+        st.in_liberation = false
+        break
+      end
+      if st.in_liberation and (now - start_t) > 6.0 then
+        st.in_liberation = false
+        break
+      end
+      if has_anim then
+        if not is_in_team() then
+          st.in_liberation = true
+          if anim_start == 0 then
+            anim_start = now
+          end
+          the_timeout = 15.0
+          if click_f and (now - anim_start) >= anim_min and (now - last_f) >= 0.1 then
+            press(keys.interact, 0)
+            last_f = now
+          end
+          sleep(90)
+          goto continue_res
+        elseif st.in_liberation then
+          st.in_liberation = false
+          break
+        end
+      end
+      local ready = check_cd and (not has_cd(char_obj, "resonance")) or resonance_available(char_obj)
+      if not ready and ((not has_anim) or (now - start_t) > anim_min) then
+        break
+      end
+      if req_timeout == 0 and (not has_anim) and first_click > 0 and (now - first_click) > still_ready_timeout then
+        break
+      end
+      if (now - last_click) > 0.1 then
+        if send_click and last_op == "resonance" then
+          press(keys.basic, 60)
+          last_op = "click"
+        elseif ready then
+          send_resonance_key(char_obj)
+          if not clicked then
+            clicked = true
+            first_click = st.now_fn()
+            if char_obj then char_obj.last_res = first_click end
+          end
+          last_op = "resonance"
+          if has_anim then
+            sleep(200)
+          end
+        end
+        last_click = st.now_fn()
+      end
+      sleep(90)
+      ::continue_res::
+    end
+    st.in_liberation = false
+    if clicked and post_sleep > 0 then
+      sleep(math.floor(post_sleep * 1000))
+    end
+    local dur = (first_click > 0) and (st.now_fn() - first_click) or 0
+    if anim_start > 0 then
+      M.add_freeze_duration(st, first_click, st.now_fn() - anim_start, 0.1)
+    end
+    return clicked, dur, anim_start > 0
   end
 
   local function click_echo(char_obj, opts)
     opts = type(opts) == "table" and opts or {}
+    local duration = tonumber(opts.duration) or 0
+    local time_out = tonumber(opts.time_out)
+    if time_out == nil then time_out = 1.0 end
     if not st.is_real_mode then
-      return press(keys.echo, 120)
+      local ok_p = press(keys.echo, 120)
+      if ok_p and char_obj then char_obj.last_echo = st.now_fn() end
+      return ok_p
     end
-    if (tonumber(opts.time_out) or 0) == 0 then
+    if time_out == 0 and duration == 0 then
       if echo_available(char_obj) then
         send_echo_key(char_obj)
         if char_obj then char_obj.last_echo = st.now_fn() end
@@ -1034,13 +1118,37 @@ function M.build_context(cfg, stop_fn, state)
       end
       return false
     end
-    if not echo_available(char_obj) then
+    if st.is_open_world and char_obj and char_obj.ring_index == char_db.ELEMENTS.FIRE then
       return false
     end
-    send_echo_key(char_obj)
-    if char_obj then char_obj.last_echo = st.now_fn() end
-    sleep(120)
-    return true
+    if has_cd(char_obj, "echo") then
+      return false
+    end
+    local clicked = false
+    local start_t = st.now_fn()
+    local last_click = 0
+    local limit = time_out + duration
+    while (st.now_fn() - start_t) <= limit do
+      if is_done() then return false end
+      local ready = echo_available(char_obj)
+      if not ready and (duration == 0 or not clicked) then
+        break
+      end
+      local now = st.now_fn()
+      if duration > 0 and (now - start_t) > duration then
+        break
+      end
+      if (now - last_click) > 0.1 then
+        if not clicked then
+          clicked = true
+          if char_obj then char_obj.last_echo = now end
+        end
+        send_echo_key(char_obj)
+        last_click = now
+      end
+      sleep(90)
+    end
+    return clicked
   end
 
   local function click_liberation(char_obj, opts)
@@ -1049,12 +1157,16 @@ function M.build_context(cfg, stop_fn, state)
       return false
     end
     if not st.is_real_mode then
-      return press(keys.liberation, 160)
+      local ok_p = press(keys.liberation, 160)
+      if ok_p and char_obj then char_obj.last_liberation = st.now_fn() end
+      return ok_p
     end
     local con_lt = tonumber(opts.con_less_than) or -1
     if con_lt > 0 and get_current_con(char_obj) > con_lt then
       return false
     end
+    local send_click = opts.send_click == true
+    local anim_min = tonumber(opts.animation_min_duration) or 0
     local clicked = false
     if liberation_available(char_obj) then
       send_liberation_key(char_obj)
@@ -1084,19 +1196,23 @@ function M.build_context(cfg, stop_fn, state)
         st.in_liberation = false
         return false
       end
+      local now = st.now_fn()
       local in_team = is_in_team()
       if not in_team then
         if not anim_started then
           anim_started = true
           st.in_liberation = true
         end
-        if click_f and (st.now_fn() - last_f) >= 0.15 then
+        if send_click then
+          press(keys.basic, 0)
+        end
+        if click_f and (now - wait_start) >= anim_min and (now - last_f) >= 0.12 then
           press(keys.interact, 0)
-          last_f = st.now_fn()
+          last_f = now
         end
       elseif anim_started then
         break
-      elseif (st.now_fn() - wait_start) >= 0.45 then
+      elseif (now - wait_start) >= 0.45 then
         break
       end
       sleep(90)
@@ -1261,14 +1377,19 @@ function M.build_context(cfg, stop_fn, state)
       current_char.is_current_char = false
       current_char.last_switch_time = now
       current_char.current_con = 0
+      current_char.has_intro = false
+      current_char.has_sub_dps_intro = false
       if has_intro then
-        current_char.last_buff_time = now
+        if current_char.buff_time > 0 then
+          current_char.last_buff_time = now
+        end
         current_char.last_outro_time = now
         current_char.last_full_con_switch_time = now
         M.add_freeze_duration(st, now, switch_to.intro_motion_freeze_duration, -100)
       end
       switch_to.is_current_char = true
       switch_to.last_switch_in_time = now
+      switch_to.last_perform = now
       if has_intro or current_char.is_main_dps or switch_to.is_main_dps then
         st.support_chain_without_intro = 0
       else
@@ -1280,18 +1401,296 @@ function M.build_context(cfg, stop_fn, state)
     return switched
   end
 
+  local function resolve_box(box_or_name)
+    if type(box_or_name) == "table" then
+      return box_or_name
+    end
+    if type(box_or_name) == "string" and box_or_name ~= "" then
+      local ok, b = pcall(om.asset.box, box_or_name)
+      if ok and b ~= nil then return b end
+      local ok2, b2 = pcall(om.asset.box, "box_" .. box_or_name)
+      if ok2 and b2 ~= nil then return b2 end
+    end
+    return nil
+  end
+
+  local function click(interval_sec, opts)
+    opts = type(opts) == "table" and opts or {}
+    local btn = (opts.key == "right" or opts.button == "right") and "right"
+      or ((opts.key == "middle" or opts.button == "middle") and "middle" or "left")
+    if is_done() then return false end
+    om.input.click(0.5, 0.5, { button = btn })
+    if interval_sec and interval_sec > 0 then
+      return sleep(math.floor(interval_sec * 1000))
+    end
+    return not is_done()
+  end
+
+  local function hold_key_sec(key_name, duration_sec, cond_fn)
+    if is_done() then return false end
+    local ms = math.max(50, math.floor((tonumber(duration_sec) or 0.5) * 1000))
+    local k = tostring(key_name or "")
+    if k == "" then return not is_done() end
+    om.input.hold_key(k, ms, function()
+      if is_done() then return false end
+      if type(cond_fn) == "function" then
+        return cond_fn() ~= false
+      end
+      return true
+    end)
+    return not is_done()
+  end
+
+  local function continues_right_click(_char_obj, duration_sec, opts)
+    opts = type(opts) == "table" and opts or {}
+    local dur = tonumber(duration_sec) or 0.5
+    local interval_sec = tonumber(opts.interval) or 0.1
+    local dir_key = opts.direction_key
+    if type(dir_key) == "string" and dir_key ~= "" then
+      local last_click = -1
+      return hold_key_sec(dir_key, dur, function()
+        local now = st.now_fn()
+        if last_click < 0 or (now - last_click) >= interval_sec then
+          om.input.click(0.5, 0.5, { button = "right" })
+          last_click = now
+        end
+        return true
+      end)
+    end
+    local t0 = st.now_fn()
+    while (st.now_fn() - t0) < dur do
+      if is_done() then return false end
+      om.input.click(0.5, 0.5, { button = "right" })
+      if not sleep(math.max(40, math.floor(interval_sec * 1000))) then
+        return false
+      end
+    end
+    return not is_done()
+  end
+
+  local function continues_click(_char_obj, key_name, duration_sec, interval_sec)
+    local dur = tonumber(duration_sec) or 0.5
+    local gap_ms = math.max(40, math.floor((tonumber(interval_sec) or 0.1) * 1000))
+    local t0 = st.now_fn()
+    while (st.now_fn() - t0) < dur do
+      if is_done() then return false end
+      press(key_name, gap_ms)
+    end
+    return not is_done()
+  end
+
+  local function wait_until(cond_fn, timeout_sec, opts)
+    opts = type(opts) == "table" and opts or {}
+    if type(cond_fn) ~= "function" then return false end
+    local limit = tonumber(timeout_sec) or 1.0
+    local interval_ms = math.max(40, math.floor((tonumber(opts.interval) or 0.09) * 1000))
+    if limit <= 0 then
+      return cond_fn() and true or false
+    end
+    local t0 = st.now_fn()
+    while (st.now_fn() - t0) < limit do
+      if is_done() then return false end
+      if type(opts.pre_action) == "function" then opts.pre_action() end
+      if cond_fn() then return true end
+      if type(opts.post_action) == "function" then opts.post_action() end
+      if not sleep(interval_ms) then return false end
+    end
+    return cond_fn() and true or false
+  end
+
+  local function continues_click_until(_char_obj, cond_fn, timeout_sec, interval_sec)
+    local gap = tonumber(interval_sec) or 0.1
+    return wait_until(cond_fn, timeout_sec, {
+      post_action = function() click(gap) end,
+      interval = 0.05,
+    })
+  end
+
+  local function color_percent(box_or_name, color_range)
+    if not st.is_real_mode then return 0 end
+    local box = resolve_box(box_or_name)
+    if box == nil then return 0 end
+    local frame <close> = om.window.capture()
+    local ok, ratio = pcall(om.vision.color_percent, frame, box, color_range or char_db.TEXT_WHITE_COLOR)
+    if ok and type(ratio) == "number" then return ratio end
+    return 0
+  end
+
+  local function current_white(box_name)
+    if not st.is_real_mode then return 1.0 end
+    return color_percent(box_name, char_db.TEXT_WHITE_COLOR)
+  end
+
+  local function ring_coverage(box_or_name, opts)
+    if not st.is_real_mode then return 0 end
+    local box = resolve_box(box_or_name)
+    if box == nil then return 0 end
+    local frame <close> = om.window.capture()
+    local ok, cov = pcall(om.vision.ring_color_coverage, frame, box, opts or {})
+    if ok and type(cov) == "number" then return cov end
+    return 0
+  end
+
+  local function pixel_rgb(x, y, rw, rh)
+    if not st.is_real_mode then return 0, 0, 0 end
+    local frame <close> = om.window.capture()
+    local ok, r, g, b
+    if rw and rh then
+      ok, r, g, b = pcall(om.vision.pixel_rgb, frame, x, y, rw, rh)
+    else
+      ok, r, g, b = pcall(om.vision.pixel_rgb, frame, x, y)
+    end
+    if ok then return r, g, b end
+    return 0, 0, 0
+  end
+
+  local function find_one(name_or_list, opts)
+    if not st.is_real_mode then return nil end
+    local frame <close> = om.window.capture()
+    local names = type(name_or_list) == "table" and name_or_list or { tostring(name_or_list) }
+    local avail = {}
+    for _, n in ipairs(names) do
+      if pcall(om.asset.feature, n) then avail[#avail + 1] = n end
+    end
+    if #avail == 0 then return nil end
+    local q = { max_results = 1 }
+    if type(opts) == "table" then
+      if opts.box ~= nil then
+        local rb = resolve_box(opts.box)
+        if rb == nil then return nil end
+        q.box = rb
+      end
+      if opts.threshold ~= nil then q.threshold = opts.threshold end
+    end
+    local ok, hits = pcall(om.vision.find_template, frame, avail, q)
+    if ok and type(hits) == "table" and #hits > 0 then
+      return hits[1]
+    end
+    return nil
+  end
+
+  local function ocr_box(box_or_name, opts)
+    if not st.is_real_mode then return {} end
+    local box = resolve_box(box_or_name)
+    if box == nil then return {} end
+    local frame <close> = om.window.capture()
+    local q = { box = box }
+    if type(opts) == "table" then
+      for k, v in pairs(opts) do q[k] = v end
+    end
+    local ok, lines = pcall(om.vision.ocr, frame, q)
+    if ok and type(lines) == "table" then return lines end
+    return {}
+  end
+
+  local function is_mouse_forte_full(char_obj)
+    if not st.is_real_mode then return false end
+    local hit = find_one("mouse_forte", { threshold = 0.6 })
+    if hit ~= nil then return true end
+    return is_forte_full(char_obj)
+  end
+
+  local function is_e_forte_full(char_obj)
+    if not st.is_real_mode then return false end
+    local hit = find_one("e_forte", { threshold = 0.6 })
+    if hit ~= nil then return true end
+    return is_forte_full(char_obj)
+  end
+
+  local function check_outro(char_obj)
+    if not char_obj or not char_obj.has_intro then return "null" end
+    local best_t = -1
+    local outro = "null"
+    for _, c in ipairs(st.chars) do
+      if c and c ~= char_obj and (c.last_switch_time or -1) > best_t then
+        best_t = c.last_switch_time
+        outro = c.canonical_template or ("char_" .. tostring(c.id))
+      end
+    end
+    return outro
+  end
+
+  local function flying(_char_obj)
+    if not st.is_real_mode then return false end
+    local box = resolve_box("edge_levitator")
+    if box == nil then return false end
+    return color_percent(box, char_db.TEXT_WHITE_COLOR) < 0.1
+  end
+
+  local function f_break(char_obj, check_f_on_switch, force)
+    if force then
+      press(keys.interact, 50)
+    end
+    if check_f_on_switch and char_obj and char_obj.is_healer then
+      return false
+    end
+    if not st.is_real_mode then return false end
+    local frame <close> = om.window.capture()
+    if ui.find_pick_up_f(frame) ~= nil then
+      press(keys.interact, 50)
+      return true
+    end
+    return false
+  end
+
+  local function has_long_action()
+    if not st.is_real_mode then return true end
+    local frame <close> = om.window.capture()
+    return ui.has_target_enemy_long(frame)
+  end
+
+  local function has_char(id_or_tpl)
+    local norm = normalize_char_key(id_or_tpl)
+    for _, c in ipairs(st.chars) do
+      if c and (normalize_char_key(c.id) == norm
+        or normalize_char_key(c.canonical_template or "") == norm
+        or normalize_char_key(c.name) == norm) then
+        return true
+      end
+    end
+    return false
+  end
+
   local ctx = {
     keys = keys,
     is_real_mode = st.is_real_mode,
     is_open_world = st.is_open_world,
+    is_open_world_auto_combat = function() return st.is_open_world end,
     now = st.now_fn,
     elapsed_freeze = function(start_t, intro_freeze)
       return M.time_elapsed_accounting_for_freeze(st, start_t, intro_freeze)
     end,
+    add_freeze_duration = function(start_t, duration, freeze_time)
+      return M.add_freeze_duration(st, start_t, duration, freeze_time)
+    end,
     press = press,
+    click = click,
+    click_right = function(interval_sec) return click(interval_sec, { button = "right" }) end,
+    normal_attack = function(_char_obj) return click(0) end,
+    normal_attack_until_can_switch = function(char_obj)
+      click(0)
+      local lp = (char_obj and char_obj.last_perform) or st.now_fn()
+      while M.time_elapsed_accounting_for_freeze(st, lp, false) < 1.1 do
+        if is_done() then return false end
+        click(0.1)
+      end
+      return not is_done()
+    end,
     click_attack = click_attack,
     hold_attack = hold_attack,
     hold_skill = hold_skill,
+    hold_resonance = function(_char_obj, duration_sec, cond_fn)
+      return hold_key_sec(keys.skill, duration_sec or 0.65, cond_fn)
+    end,
+    hold_liberation = function(_char_obj, duration_sec, cond_fn)
+      if not st.use_liberation then return false end
+      return hold_key_sec(keys.liberation, duration_sec or 0.8, cond_fn)
+    end,
+    hold_key = hold_key_sec,
+    continues_right_click = continues_right_click,
+    continues_click = continues_click,
+    continues_click_until = continues_click_until,
+    wait_until = wait_until,
     cast_echo = function() return click_echo(nil, { time_out = 0 }) end,
     cast_liberation = function() return click_liberation(nil) end,
     cast_skill = function() return click_resonance(nil, { send_click = true }) end,
@@ -1301,8 +1700,17 @@ function M.build_context(cfg, stop_fn, state)
     is_done = is_done,
     -- 1:1 OK-WW BaseChar 原语
     box_highlighted = box_highlighted,
+    color_percent = color_percent,
+    ring_coverage = ring_coverage,
+    pixel_rgb = pixel_rgb,
+    find_one = find_one,
+    ocr_box = ocr_box,
+    current_resonance = function() return current_white("box_resonance") end,
+    current_echo = function() return current_white("box_echo") end,
+    current_liberation = function() return current_white("box_liberation") end,
     is_in_team = is_in_team,
     wait_in_team = wait_in_team,
+    in_liberation = function() return st.in_liberation end,
     has_cd = has_cd,
     available = available,
     resonance_available = resonance_available,
@@ -1311,6 +1719,58 @@ function M.build_context(cfg, stop_fn, state)
     get_current_con = get_current_con,
     is_con_full = is_con_full,
     is_forte_full = is_forte_full,
+    is_mouse_forte_full = is_mouse_forte_full,
+    is_e_forte_full = is_e_forte_full,
+    has_buff = function(char_obj) return has_buff(st, char_obj) end,
+    has_all_buff = function(char_obj)
+      if not char_obj or not char_obj.has_intro then return false end
+      local others = 0
+      for _, c in ipairs(st.chars) do
+        if c and c ~= char_obj then
+          others = others + 1
+          if c.buff_time <= 0 or not has_buff(st, c) then return false end
+        end
+      end
+      return others == 2
+    end,
+    check_outro = check_outro,
+    is_first_engage = function(char_obj)
+      if not char_obj then return false end
+      local d = (char_obj.last_perform or 0) - (st.combat_start or 0)
+      return d >= 0 and d < 0.4
+    end,
+    flying = flying,
+    f_break = f_break,
+    has_long_action = has_long_action,
+    has_long_action2 = function()
+      local b = resolve_box("target_box_long2")
+      if b == nil then return false end
+      return find_one("target_enemy_long_inner", { box = b, threshold = 0.6 }) ~= nil
+    end,
+    has_short_action = function()
+      local b = resolve_box("target_box_short")
+      if b == nil then return false end
+      return find_one("target_enemy_long_inner", { box = b, threshold = 0.6 }) ~= nil
+    end,
+    chars = function() return st.chars end,
+    get_current_char = function()
+      for _, c in ipairs(st.chars) do
+        if c and c.is_current_char then return c end
+      end
+      return st.chars[1]
+    end,
+    has_char = has_char,
+    char_config = function(_char_obj) return {} end,
+    cycle_start = function(char_obj)
+      if char_obj then char_obj.cycle_start_time = st.now_fn() end
+    end,
+    cycle_sleep = function(char_obj, duration_sec)
+      local dur = tonumber(duration_sec) or 0.1
+      local start_t = (char_obj and char_obj.cycle_start_time) or st.now_fn()
+      local remain = dur - (st.now_fn() - start_t)
+      f_break(char_obj, false, false)
+      if remain > 0 then sleep(math.floor(remain * 1000)) end
+    end,
     send_resonance_key = send_resonance_key,
     send_echo_key = send_echo_key,
     send_liberation_key = send_liberation_key,
@@ -1696,6 +2156,7 @@ function M.run_fight(opts)
         end
         ctx.switch_next_char(cur_char)
       else
+        cur_char.last_perform = st.now_fn()
         char_logic.perform(cur_char, ctx)
       end
     else

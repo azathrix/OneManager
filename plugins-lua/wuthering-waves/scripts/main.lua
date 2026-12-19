@@ -1,4 +1,4 @@
--- 鸣潮 Lua 自动化插件入口脚本（0.4.5）。
+-- 鸣潮 Lua 自动化插件入口脚本（对齐 OK-WW d555ad0）。
 
 local daily = require("daily")
 local benefits = require("benefits")
@@ -376,24 +376,28 @@ function resolve_launch_args(_install_dir, fs)
     local raw_manifest = fs.read_text("launcherDownloadConfig.json")
     local manifest = decode_json(raw_manifest)
     if type(manifest) == "table" and type(manifest.bundles) == "table" then
-      local rank = { ["-krqlv=sd"] = 1, ["-krqlv=hd"] = 2, ["-krqlv=uhd"] = 3 }
-      local best = nil
-      local best_rank = 0
+      -- 1:1 对齐 OK-WW game_launcher.py:44-51：仅当下载清单中唯一确定一个资源包时才采信。
+      local seen = {}
+      local count = 0
+      local single = nil
       for name, _ in pairs(manifest.bundles) do
         local arg = quality_arg(name)
-        if arg ~= nil and (rank[arg] or 0) > best_rank then
-          best = arg
-          best_rank = rank[arg]
+        if arg ~= nil and not seen[arg] then
+          seen[arg] = true
+          count = count + 1
+          single = arg
         end
       end
-      if best ~= nil then
-        return { best }
+      if count == 1 and single ~= nil then
+        return { single }
       end
     end
   end
 
-  -- 鸣潮直接启动 Wuthering Waves.exe 不带 -krqlv 参数会触发 kuro: Use launcher to start game! 报错，
-  -- 无法从启动器缓存确认时默认回退标准高清包参数。
+  -- 无法唯一确认资源包时明确告警并通知（对齐 OK-WW game_launcher.py:64-68），避免静默猜高画质启动报错。
+  if type(om) == "table" and type(om.notify) == "function" then
+    om.notify("warn", "启动参数检测", "未能读取唯一游戏资源包配置，已回退 -krqlv=hd 启动。")
+  end
   return { "-krqlv=hd" }
 end
 

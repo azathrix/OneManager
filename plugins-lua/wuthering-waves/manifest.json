@@ -3,7 +3,7 @@
   "gameId": "wuthering-waves",
   "name": "鸣潮",
   "version": "0.4.26",
-  "minEngineVersion": "0.4.1",
+  "minEngineVersion": "0.4.4",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
@@ -31,6 +31,17 @@
     "windowClass": "UnrealWindow",
     "publisher": "广州库洛科技有限公司",
     "requireSignature": true,
+    "aspectRatio": {
+      "width": 16,
+      "height": 9,
+      "tolerancePx": 4
+    },
+    "uidMaskRect": {
+      "x": 0.879,
+      "y": 0.976,
+      "w": 0.11676,
+      "h": 0.023856
+    },
     "discover": {
       "fixedDirs": [
         "C:\\Wuthering Waves\\Wuthering Waves Game",
@@ -79,8 +90,20 @@
           "skillKey",
           "liberationKey",
           "echoKey",
+          "toolKey",
+          "jumpKey",
+          "dodgeKey",
+          "wheelKey",
           "interactKey",
-          "bagKey"
+          "bagKey",
+          "mapKey",
+          "checkMonthlyCard",
+          "monthlyCardTime",
+          "useEchoBoxFallback",
+          "useLiberation",
+          "autoLock",
+          "checkLevitator",
+          "switchHealer"
         ]
       },
       {
@@ -234,6 +257,105 @@
         "default": "B",
         "group": "游戏热键",
         "help": "在大世界打开背包的快捷键。"
+      },
+      {
+        "key": "toolKey",
+        "label": "探索工具键",
+        "type": "hotkey",
+        "default": "T",
+        "group": "游戏热键",
+        "help": "施放探索工具（如钩索/翱翔翼）的快捷键。"
+      },
+      {
+        "key": "jumpKey",
+        "label": "跳跃键",
+        "type": "hotkey",
+        "default": "SPACE",
+        "group": "游戏热键",
+        "help": "角色跳跃按键。"
+      },
+      {
+        "key": "dodgeKey",
+        "label": "闪避键",
+        "type": "hotkey",
+        "default": "LSHIFT",
+        "group": "游戏热键",
+        "help": "角色闪避/疾跑按键。"
+      },
+      {
+        "key": "wheelKey",
+        "label": "探索轮盘键",
+        "type": "hotkey",
+        "default": "TAB",
+        "group": "游戏热键",
+        "help": "打开探索工具轮盘的快捷键。"
+      },
+      {
+        "key": "mapKey",
+        "label": "大地图快捷键",
+        "type": "hotkey",
+        "default": "M",
+        "group": "游戏热键",
+        "help": "打开大地图的快捷键。"
+      },
+      {
+        "key": "checkMonthlyCard",
+        "label": "检测月卡弹窗",
+        "type": "boolean",
+        "default": true,
+        "group": "月卡与战斗选项",
+        "help": "在每日刷新时刻前后自动等待并关闭月卡弹窗，避免中断任务。"
+      },
+      {
+        "key": "monthlyCardTime",
+        "label": "月卡刷新小时",
+        "type": "integer",
+        "default": 4,
+        "min": 1,
+        "max": 24,
+        "step": 1,
+        "group": "月卡与战斗选项",
+        "help": "本地时间月卡弹窗出现的小时（1-24）。"
+      },
+      {
+        "key": "useEchoBoxFallback",
+        "label": "活跃度不足时使用声骸箱",
+        "type": "boolean",
+        "default": false,
+        "group": "月卡与战斗选项",
+        "help": "日常活跃度低于 100 且符合条件时使用背包「特殊」页的声骸箱补分。"
+      },
+      {
+        "key": "useLiberation",
+        "label": "战斗中自动施放共鸣解放",
+        "type": "boolean",
+        "default": true,
+        "group": "月卡与战斗选项",
+        "help": "关闭后战斗中不主动按 R 施放共鸣解放。"
+      },
+      {
+        "key": "autoLock",
+        "label": "战斗中自动锁定目标",
+        "type": "boolean",
+        "default": true,
+        "group": "月卡与战斗选项",
+        "help": "关闭后自动战斗不主动按中键锁敌。"
+      },
+      {
+        "key": "checkLevitator",
+        "label": "检查浮游/翱翔工具",
+        "type": "boolean",
+        "default": true,
+        "group": "月卡与战斗选项",
+        "help": "进入战斗时检测是否装备浮游翼/翱翔翼。"
+      },
+      {
+        "key": "switchHealer",
+        "label": "进出战自动切奶妈",
+        "type": "boolean",
+        "default": true,
+        "group": "月卡与战斗选项",
+        "help": "自动战斗结束时是否优先切回治疗位。"
       },
       {
         "key": "team1Name",

@@ -1,6 +1,11 @@
--- 鸣潮画面识别、场景判定与活跃度解析辅助模块。
+-- 鸣潮画面识别、场景判定与活跃度解析辅助模块（对齐 OK-WW BaseWWTask / SkipBaseTask）。
+
+local Labels = require("labels")
+local pre = require("preprocess")
 
 local M = {}
+
+local WIDE_MODE_UI_SCALE = 0.75
 
 -- 危险/消费/无关弹窗关键词，命中时阻止领奖点击以防误触。
 local DANGER_KEYWORDS = {
@@ -21,7 +26,6 @@ local DANGER_KEYWORDS = {
 }
 
 local AUTH_REQUIRED_KEYWORDS = {
-  "+86",
   "验证码",
   "滑块",
   "扫码登录",
@@ -42,16 +46,13 @@ local RESTART_DIALOG_KEYWORDS = {
   "重新进入游戏",
 }
 
+-- 1:1 对齐 OK-WW BaseWWTask.py:28-29：禁止使用裸数字 "1020"/"4012" 避免误报。
 local CLOUD_DISCONNECT_KEYWORDS = {
-  "错误码1020",
-  "错误码4012",
-  "1020",
-  "4012",
-  "与服务器断开连接",
-  "與伺服器斷開連接",
-  "连接已断开",
-  "重新连接",
-  "网络异常",
+  "云服务错误",
+  "服务器断开",
+  "伺服器斷開",
+  "断开连接",
+  "斷開連接",
 }
 
 local LOGIN_SCREEN_KEYWORDS = {
@@ -328,7 +329,7 @@ function M.classify_scene(lines)
   end
 
   if M.has_any_text(lines, CLOUD_DISCONNECT_KEYWORDS, false)
-    and M.has_any_text(lines, { "确认", "确定", "確認", "重新连接", "重试" }, false)
+    and M.has_any_text(lines, { "退出游戏", "退出遊戲", "确定", "確定" }, true)
   then
     return "cloud_disconnect"
   end
@@ -506,17 +507,20 @@ function M.parse_activity(lines)
   return result
 end
 
-local CHAR_BADGE_NAMES = { "char_1_badge", "char_2_badge", "char_3_badge" }
+local CHAR_BADGE_NAMES = { "char_1_text", "char_2_text", "char_3_text" }
 local TEAM_HP_BAR_Y = {
-  char_1_badge = 0.2676,
-  char_2_badge = 0.3898,
-  char_3_badge = 0.5120,
+  char_1_text = 0.2676,
+  char_2_text = 0.3898,
+  char_3_text = 0.5120,
 }
 
 local HUD_BOX_ANCHORS = {
   box_char_1 = { "top", "right" },
   box_char_2 = { "top", "right" },
   box_char_3 = { "top", "right" },
+  char_1_text = { "top", "right" },
+  char_2_text = { "top", "right" },
+  char_3_text = { "top", "right" },
   char_1_badge = { "top", "right" },
   char_2_badge = { "top", "right" },
   char_3_badge = { "top", "right" },
@@ -761,6 +765,12 @@ local function find_feature_first(frame, names, opts)
     if pcall(om.asset.feature, name) then
       local q = { max_results = opts.max_results or 1 }
       if opts.threshold ~= nil then q.threshold = opts.threshold end
+      if opts.h_variance ~= nil then q.h_variance = opts.h_variance end
+      if opts.v_variance ~= nil then q.v_variance = opts.v_variance end
+      if opts.use_gray_scale ~= nil then q.use_gray_scale = opts.use_gray_scale end
+      if opts.preprocess ~= nil then q.preprocess = opts.preprocess end
+      if opts.scale ~= nil then q.scale = opts.scale end
+      if opts.target_height ~= nil then q.target_height = opts.target_height end
       local abox = opts.box or M.feature_box(name, frame)
       if abox ~= nil then q.box = abox end
       local ok, matched = pcall(om.vision.find_template, frame, name, q)
@@ -776,20 +786,17 @@ end
 
 --- 1:1 对应 OK-WW BaseWWTask.in_world 的地球图标判定（threshold=0.55）。
 function M.has_world_earth(frame)
-  return find_feature_first(frame, { "world_earth_icon" }, { threshold = 0.55 }) ~= nil
+  return find_feature_first(frame, { Labels.world_earth_icon }, { threshold = 0.55, preprocess = pre.CONVERT_BW }) ~= nil
 end
 
 --- 1:1 对应 OK-WW BaseWWTask.in_realm 的退出门图标判定（threshold=0.70）。
 function M.has_realm_exit(frame)
-  if find_feature_first(frame, { "illusive_realm_exit" }, { threshold = 0.70 }) ~= nil then
-    return true
-  end
-  return find_feature_first(frame, { "in_realm_exit" }) ~= nil
+  return find_feature_first(frame, { Labels.illusive_realm_exit }, { threshold = 0.70, preprocess = pre.CONVERT_BW }) ~= nil
 end
 
---- 1:1 对应 OK-WW BaseWWTask.find_monthly_card（threshold=0.75）。
+--- 1:1 对应 OK-WW BaseWWTask.find_monthly_card（threshold=0.75, h_var=0.05, v_var=0.05）。
 function M.has_monthly_card(frame)
-  return find_feature_first(frame, { "monthly_card" }, { threshold = 0.75 }) ~= nil
+  return find_feature_first(frame, { Labels.monthly_card }, { threshold = 0.75, h_variance = 0.05, v_variance = 0.05 }) ~= nil
 end
 
 --- 1:1 对应 OK-WW BaseWWTask.in_team（1~2 个非当前角色角标可见）。
@@ -879,23 +886,51 @@ function M.has_claim_stamina_sign(frame)
   return find_feature_first(frame, { "claim_stamina_sign" }) ~= nil
 end
 
---- 检测画面中央偏右是否出现白色 [F] 交互键模板（1:1 参考 OK-WW find_f_with_text）。
+--- 1:1 参考 OK-WW BaseWWTask.f_search_box。
+function M.f_search_box(frame)
+  local base = M.feature_box(Labels.pick_up_f_hcenter_vcenter, frame)
+  if base == nil then
+    return { x = 0.55, y = 0.25, w = 0.15, h = 0.45 }
+  end
+  local x = math.max(0.0, base.x - base.w * 0.3)
+  local y = math.max(0.0, base.y - base.h * 5.0)
+  local w = math.min(1.0 - x, base.w * 1.65)
+  local h = math.min(1.0 - y, base.h * 7.5)
+  return { x = x, y = y, w = w, h = h }
+end
+
+--- 检测画面右侧是否出现 [F] 交互键模板（1:1 参考 OK-WW pick_up_f_hcenter_vcenter）。
 function M.find_pick_up_f(frame)
   if frame == nil then
     return nil
   end
-  local ok_feat = pcall(om.asset.feature, "pick_up_f")
-  if not ok_feat then
-    return nil
-  end
-  local ok, matched = pcall(om.vision.find_template, frame, "pick_up_f", { max_results = 1 })
-  if ok and type(matched) == "table" and #matched > 0 then
-    return matched[1]
-  end
-  return nil
+  return find_feature_first(frame, { Labels.pick_up_f_hcenter_vcenter }, {
+    box = M.f_search_box(frame),
+    threshold = 0.8,
+  })
 end
 
---- 1:1 参考 OK-WW BaseWWTask.find_f_with_text：校验 [F] 白度并在其右侧局部框 OCR 校验交互文本（支持多交互项滚轮切换）。
+--- 1:1 参考 OK-WW BaseWWTask.is_pick_f：用 dialog_3_dots 排除对话气泡 F。
+function M.is_pick_f(frame)
+  local f = M.find_pick_up_f(frame)
+  if f == nil then
+    return false
+  end
+  local dx = math.max(0.0, f.x + f.w * 3.0)
+  local dy = math.max(0.0, f.y - f.h)
+  local dw = math.min(1.0 - dx, f.w * 2.8)
+  local dh = math.min(1.0 - dy, f.h * 3.0)
+  if dw <= 0.001 or dh <= 0.001 then
+    return false
+  end
+  return find_feature_first(frame, { Labels.dialog_3_dots }, {
+    box = { x = dx, y = dy, w = dw, h = dh },
+    threshold = 0.6,
+  }) ~= nil
+end
+
+--- 1:1 参考 OK-WW BaseWWTask.find_f_with_text：
+-- 白度 f_white_color (235-255) >= 0.5（允许在 1s 内轮询刷新帧等待高亮），滚轮方向 +1。
 function M.find_f_with_text(frame, target_keywords, opts)
   if frame == nil then
     return nil
@@ -905,27 +940,51 @@ function M.find_f_with_text(frame, target_keywords, opts)
   if hit == nil then
     return nil
   end
-  local white_range = { r = { 210, 255 }, g = { 210, 255 }, b = { 210, 255 } }
-  local ok_pct, ratio = pcall(om.vision.color_percent, frame, hit, white_range)
-  if ok_pct and type(ratio) == "number" and ratio < 0.25 then
-    return nil
-  end
   if type(target_keywords) ~= "table" or #target_keywords == 0 then
     return hit
   end
-  local rx = math.min(0.95, (hit.x or 0.5) + (hit.w or 0.02))
-  local ry = math.max(0.0, (hit.y or 0.5) - 0.02)
-  local rw = math.min(1.0 - rx, 0.26)
-  local rh = math.min(1.0 - ry, 0.18)
-  local ok_ocr, lines = pcall(om.vision.ocr, frame, { box = { x = rx, y = ry, w = rw, h = rh } })
+
+  local percent = 0.0
+  local cur_frame = frame
+  local owns_cur = false
+  local start_ms = om.task.monotonic_ms()
+  local poll_limit_ms = opts.no_poll and 0 or 1000
+  while true do
+    local ok_pct, ratio = pcall(om.vision.color_percent, cur_frame, hit, pre.F_WHITE_COLOR)
+    percent = (ok_pct and type(ratio) == "number") and ratio or 0.0
+    if percent > 0.5 or (om.task.monotonic_ms() - start_ms) >= poll_limit_ms then
+      break
+    end
+    if owns_cur and cur_frame ~= nil then
+      cur_frame:close()
+    end
+    cur_frame = om.window.capture()
+    owns_cur = true
+    om.task.sleep(30)
+  end
+
+  if percent < 0.5 then
+    if owns_cur and cur_frame ~= nil then
+      cur_frame:close()
+    end
+    return nil
+  end
+
+  local rx = math.min(0.98, hit.x + hit.w * 5.2)
+  local ry = math.max(0.0, hit.y - hit.h * 0.8)
+  local rw = math.min(1.0 - rx, hit.w * 7.0)
+  local rh = math.min(1.0 - ry, hit.h * 5.5)
+  local ok_ocr, lines = pcall(om.vision.ocr, cur_frame, { box = { x = rx, y = ry, w = rw, h = rh } })
+  if owns_cur and cur_frame ~= nil then
+    cur_frame:close()
+  end
   if not ok_ocr or type(lines) ~= "table" then
     return nil
   end
   local matched = M.find_text(lines, target_keywords, false)
   if matched ~= nil then
-    -- 若目标文本位于下方行且允许滚轮切换，向下滚动一次切换到选中行
-    if opts.scroll_if_below == true and (matched.y or 0) > (hit.y or 0) + (hit.h or 0.02) * 1.4 then
-      pcall(om.input.scroll, rx + 0.05, ry + 0.04, -1)
+    if opts.scroll_if_below ~= false and (matched.y or 0) > (ry + hit.h * 1.0) then
+      pcall(om.input.scroll, 0.5, 0.5, 1)
     end
     return matched, hit
   end
@@ -964,8 +1023,8 @@ function M.has_target_enemy_long(frame)
   return ok and type(matched) == "table" and #matched > 0
 end
 
---- 检测右侧已锁敌红/橙骷髅图标（兼容 4K / 1600x900 / 云游戏变体）。
-local HAS_TARGET_FEATURES = { "has_target", "has_target_1600x900", "has_target_cloud" }
+--- 检测右侧已锁敌红/橙骷髅图标（兼容 1600x900 与云游戏变体）。
+local HAS_TARGET_FEATURES = { Labels.has_target, Labels.has_target_169, Labels.has_target_cloud }
 function M.has_locked_target(frame)
   if frame == nil then
     return false
@@ -1001,18 +1060,65 @@ function M.has_revive_popup(frame)
   return ok and type(matched) == "table" and #matched > 0
 end
 
---- 1:1 参考 OK-WW SkipBaseTask.find_skip：通过左上角跳过图标模板快速定位剧情跳过按钮。
+--- 1:1 参考 OK-WW SkipBaseTask.find_skip：
+-- skip_dialog 使用灰度 + h_variance=0.02 + threshold=0.85；skip_dialog_new 使用 convert_dialog_icon + 0.75。
 function M.find_skip_dialog(frame)
-  return find_feature_first(frame, { "skip_dialog", "skip_dialog_new" }, { threshold = 0.76 })
+  local hit = find_feature_first(frame, { Labels.skip_dialog }, {
+    threshold = 0.85,
+    h_variance = 0.02,
+    use_gray_scale = true,
+  })
+  if hit ~= nil then
+    return hit
+  end
+  return find_feature_first(frame, { Labels.skip_dialog_new }, {
+    threshold = 0.75,
+    preprocess = pre.CONVERT_DIALOG_ICON,
+  })
 end
 
---- 1:1 参考 OK-WW SkipBaseTask.skip_confirm：定位跳过确认按钮模板。
+--- 1:1 参考 OK-WW SkipBaseTask.skip_confirm（threshold=0.8）。
 function M.find_skip_confirm(frame)
-  return find_feature_first(frame, { "skip_quest_confirm", "skip_quest_confirm_new" }, { threshold = 0.76 })
+  return find_feature_first(frame, { Labels.skip_quest_confirm, Labels.skip_quest_confirm_new }, { threshold = 0.8 })
 end
 
---- 检测右侧未锁敌白骷髅图标（兼容 1080p / 4K / 1600x900 / 云游戏变体）。
-local NO_TARGET_FEATURES = { "no_target", "no_target_4k", "no_target_1600x900", "no_target_cloud" }
+--- 1:1 参考 OK-WW BaseWWTask.click_skip_dialog_confirm（含 skip_dialog_check 与 0.75 宽屏缩放）。
+function M.click_skip_dialog_confirm(frame)
+  local owns = frame == nil
+  local f = owns and om.window.capture() or frame
+  local confirm = find_feature_first(f, {
+    Labels.confirm_btn_hcenter_vcenter,
+    Labels.confirm_btn_highlight_hcenter_vcenter,
+  }, { h_variance = 0.1, v_variance = 0.1 })
+  if confirm == nil then
+    if owns and f ~= nil then f:close() end
+    return false
+  end
+  local check = find_feature_first(f, { Labels.skip_dialog_check }, {
+    h_variance = 0.1,
+    v_variance = 0.1,
+  })
+  if check == nil then
+    check = find_feature_first(f, { Labels.skip_dialog_check }, {
+      box = { x = 0.35, y = 0.45, w = 0.20, h = 0.20 },
+      scale = WIDE_MODE_UI_SCALE,
+    })
+  end
+  if owns and f ~= nil then f:close() end
+  if check == nil then
+    return false
+  end
+  om.task.log("info", "检测到跳过对话不再提示确认框，勾选并点击确认")
+  om.task.sleep(500)
+  om.input.click_box(check)
+  om.task.sleep(500)
+  om.input.click_box(confirm)
+  om.task.sleep(200)
+  return true
+end
+
+--- 检测右侧未锁敌白骷髅图标（兼容 1080p / 1600x900 / 云游戏变体）。
+local NO_TARGET_FEATURES = { Labels.no_target, Labels.no_target_169, Labels.no_target_cloud }
 function M.has_no_target(frame)
   if frame == nil then
     return false
@@ -1033,7 +1139,8 @@ function M.has_no_target(frame)
   return ok and type(matched) == "table" and #matched > 0
 end
 
---- 基于右侧 1/2/3 白色数字徽标判定是否在队伍 HUD 中及当前场上角色槽位（鸣潮中场上角色隐藏数字徽标）。
+--- 基于右侧 1/2/3 白色数字标（char_1_text/char_2_text/char_3_text）判定是否在队伍 HUD 中及当前场上角色槽位。
+-- 修复 OK-WW Bug #4：仅 1 个标可见（2 人队或单标异常）时不再盲目假定最小缺失索引就是场上角色，返回 current_slot=nil 由调用方核验。
 -- 返回: in_team(boolean), current_slot(1..3 或 nil), team_count(0..3), badges(table)
 function M.is_in_team(frame)
   if frame == nil then
@@ -1045,7 +1152,7 @@ function M.is_in_team(frame)
     local name = CHAR_BADGE_NAMES[slot]
     local ok_feat = pcall(om.asset.feature, name)
     if ok_feat then
-      local q = { max_results = 1 }
+      local q = { max_results = 1, threshold = 0.8 }
       local abox = M.feature_box(name, frame)
       if abox ~= nil then q.box = abox end
       local ok, matched = pcall(om.vision.find_template, frame, name, q)
@@ -1055,26 +1162,16 @@ function M.is_in_team(frame)
       end
     end
   end
-  if hits == 0 then
-    return false, nil, 0, present
-  end
-  -- 3 人队伍中 2 个后台位显示数字徽标，缺失的那个槽位即为当前场上角色。
   if hits == 2 then
     for slot = 1, 3 do
       if not present[slot] then
         return true, slot, 3, present
       end
     end
+  elseif hits == 1 then
+    -- 2 人队只有一个后台角标，不能凭最小缺失索引猜场上角色（避免把 3 号位误认为当前角色）。
+    return true, nil, 2, present
   end
-  -- 2 人队（如某些试炼或单后台）仅显示 1 个徽标：推断缺失的较小槽位为当前角色。
-  if hits == 1 then
-    for slot = 1, 3 do
-      if not present[slot] then
-        return true, slot, 2, present
-      end
-    end
-  end
-  -- 鸣潮正常 2/3 人队伍中场上角色必隐藏数字徽标，hits == 3 说明处于误匹配或非大世界菜单。
   return false, nil, 0, present
 end
 

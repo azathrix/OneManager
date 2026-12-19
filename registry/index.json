@@ -3,20 +3,20 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.4.10",
-    "notes": "0.4.10 新增独立「运行日志」顶栏标签页（支持级别计数筛选、关键字过滤、自动跟随底部、复制与清空），精简「控制台」实时监视区为画面预览与变量；将本地调试桥接与免领奖开关持久化到后端 debug_bridge.json，重启与更新后自动恢复，无需重复勾选。",
-    "sha256": "45d74bae3906ad5c4f21580ca3ae300b7cbf284c657780c5a25c7d2294c6a603"
+    "version": "0.4.11",
+    "notes": "0.4.11 内嵌通用引擎 om-engine 升级至 0.4.4，补齐输入/视觉预处理/颜色与旋转匹配/分类/跨帧圆环裁切匹配（match_crop_in）/单调时钟/会话存储/通知/暂停等通用 API，支持运行鸣潮插件 0.4.27（minEngineVersion 0.4.4）。",
+    "sha256": "6a410938e81d424ee71cbc7c89469c005a30f07879d47287dc16b93484010919"
   },
   "plugins": [
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.26",
-      "notes": "0.4.25 修复无音区战斗 8.9s 因掉落物/特效误命中 pick_up_f 触发 reward_interact_f 早退的问题，严格对齐 OK-WW 仅认 treasure_icon / domain_settled 与脱战超时；将未知界面自动按 ESC 等待放宽至 8s 避免退本黑屏读条误按；1600x900 实机完整跑通退残留本 → 进无音区 → 33.3s 变奏轮换清场刷花（treasure_spawned） → 模板命中 gray_confirm_exit_button 退回大世界。",
+      "version": "0.4.27",
+      "notes": "0.4.27 完成 Batch 1~5 对 OK-WW d555ad0 的 1:1 移植：导入 313 张模板与 echo.onnx；全 58 角色状态机与战斗核心对齐并移除 chars.lua；清理全仓 is_fast_mode 与 os.clock()；修复上游 12 项已知 Bug；新增 enhance-echo / change-echo / five-to-one / farm-map / diagnosis 任务，merge-echo 对齐 1000 弃置弹窗与 100/100 满批规则，周常预设纳入冥歌海墟。",
       "kind": "lua-pack",
-      "minEngineVersion": "0.4.1",
+      "minEngineVersion": "0.4.4",
       "taskId": "lua-flow-v2",
-      "sha256": "8764d12486a1f31db36eaee3b12354abc3fb8cb9de261aa9e9589018fd1f8517",
+      "sha256": "27f970de90b57d5a729c4311ba809067ec14591f6388ea392f21f2101cfe8ad5",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     }

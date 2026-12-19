@@ -289,7 +289,7 @@ async function main() {
   const hasLuaPack = pluginEntries.some(entry => entry.kind === 'lua-pack')
   const index = {
     protocol: hasLuaPack ? 2 : 1,
-    app: (pluginsOnly || luaOnly) ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.10 新增独立「运行日志」顶栏标签页（支持级别计数筛选、关键字过滤、自动跟随底部、复制与清空），精简「控制台」实时监视区为画面预览与变量；将本地调试桥接与免领奖开关持久化到后端 debug_bridge.json，重启与更新后自动恢复，无需重复勾选。', 'onemanager.exe'),
+    app: (pluginsOnly || luaOnly) ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.11 内嵌通用引擎 om-engine 升级至 0.4.4，补齐输入/视觉预处理/颜色与旋转匹配/分类/跨帧圆环裁切匹配（match_crop_in）/单调时钟/会话存储/通知/暂停等通用 API，支持运行鸣潮插件 0.4.27（minEngineVersion 0.4.4）。', 'onemanager.exe'),
     plugins: pluginEntries,
   }
   writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

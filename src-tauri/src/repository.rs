@@ -157,28 +157,71 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn client(settings: &Settings) -> Result<Client, String> {
-    let mut seen = HashSet::new();
-    if settings.sources.first().map(String::as_str) != Some(PRIMARY)
-        || settings.sources.len() > 8
-        || settings.sources.iter().any(|source| {
-            source.len() > 160
-                || !seen.insert(source.to_ascii_lowercase())
-                || source.split('/').count() != 2
-                || source.split('/').any(|part| {
-                    part.is_empty()
-                        || part == "."
-                        || part == ".."
-                        || !part
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
-                })
+fn valid_repo_slug(source: &str) -> bool {
+    source.len() <= 160
+        && source.split('/').count() == 2
+        && source.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
         })
+}
+
+fn is_github_asset_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "github.com"
+            | "raw.githubusercontent.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+    )
+}
+
+fn validate_asset_url(raw: &str) -> Result<Url, String> {
+    let url = Url::parse(raw).map_err(|_| "资源下载链接格式无效。")?;
+    let host = url.host_str().ok_or("资源下载链接缺少主机名。")?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || !is_github_asset_host(host)
     {
-        return Err("请使用不重复的 owner/repo，保留首个官方仓库，最多 8 个仓库。".into());
+        return Err("资源下载链接仅允许使用 GitHub HTTPS 地址。".into());
+    }
+    Ok(url)
+}
+
+fn github_redirect_policy() -> Policy {
+    Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            attempt.error("重定向次数过多")
+        } else if attempt.url().scheme() != "https"
+            || !attempt.url().host_str().is_some_and(is_github_asset_host)
+        {
+            attempt.error("拒绝重定向到非 GitHub HTTPS 地址")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
+fn build_http_client(settings: &Settings, redirect: Policy) -> Result<Client, String> {
+    let mut seen = HashSet::new();
+    if settings.sources.is_empty()
+        || settings.sources.len() > 8
+        || settings
+            .sources
+            .iter()
+            .any(|source| !valid_repo_slug(source) || !seen.insert(source.to_ascii_lowercase()))
+    {
+        return Err("请至少保留 1 个、最多 8 个不重复的 owner/repo 仓库。".into());
     }
     let mut builder = Client::builder()
-        .redirect(Policy::none())
+        .redirect(redirect)
         .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(90))
         .user_agent(concat!("OneManager/", env!("CARGO_PKG_VERSION")));
@@ -204,6 +247,14 @@ fn client(settings: &Settings) -> Result<Client, String> {
         }
     }
     builder.build().map_err(err)
+}
+
+fn client(settings: &Settings) -> Result<Client, String> {
+    build_http_client(settings, Policy::none())
+}
+
+fn asset_client(settings: &Settings) -> Result<Client, String> {
+    build_http_client(settings, github_redirect_policy())
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
@@ -273,6 +324,14 @@ struct Entry {
     icon_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ui_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asset_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cover_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icon_url: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    official: bool,
     #[serde(default)]
     repo: String,
     #[serde(default)]
@@ -298,6 +357,12 @@ impl Entry {
                 .any(|hash| hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             return Err("仓库条目的标识、版本或 SHA-256 无效。".into());
+        }
+        for url in [&self.asset_url, &self.cover_url, &self.icon_url]
+            .into_iter()
+            .flatten()
+        {
+            validate_asset_url(url)?;
         }
         Ok(())
     }
@@ -347,11 +412,17 @@ impl Entry {
         self.package_dir().join("pack")
     }
 }
+const MAX_CHILD_REPOS: usize = 32;
+
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Index {
     protocol: u32,
     app: Option<Entry>,
+    #[serde(default)]
     plugins: Vec<Entry>,
+    #[serde(default)]
+    plugin_repos: Vec<String>,
 }
 #[derive(Serialize, Default, Clone)]
 pub struct Status {
@@ -364,6 +435,7 @@ pub struct Status {
 struct CatalogState {
     index: Status,
     current: Status,
+    allowed_repos: HashSet<String>,
 }
 #[derive(Serialize)]
 pub struct Catalog {
@@ -385,9 +457,26 @@ struct CatalogManifest {
 
 fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
     let mut index: Index = serde_json::from_slice(bytes).map_err(err)?;
-    if !matches!(index.protocol, 1 | 2) || index.plugins.len() > 128 {
+    if !matches!(index.protocol, 1 | 2)
+        || index.plugins.len() > 128
+        || index.plugin_repos.len() > MAX_CHILD_REPOS
+    {
         return Err("索引协议或游戏列表无效。".into());
     }
+    let mut seen_repos = HashSet::new();
+    let self_lower = repo.to_ascii_lowercase();
+    let mut normalized_repos = Vec::with_capacity(index.plugin_repos.len());
+    for child in index.plugin_repos.drain(..) {
+        let child = child.trim().to_owned();
+        if !valid_repo_slug(&child) {
+            return Err("注册表中的插件仓库标识无效。".into());
+        }
+        let lower = child.to_ascii_lowercase();
+        if lower != self_lower && seen_repos.insert(lower) {
+            normalized_repos.push(child);
+        }
+    }
+    index.plugin_repos = normalized_repos;
     if repo != PRIMARY {
         index.app = None;
     }
@@ -398,6 +487,7 @@ fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
             return Err("管理器更新标识无效。".into());
         }
         app.repo = repo.into();
+        app.official = repo == PRIMARY;
         app.installed_version = None;
         app.installed_repo = None;
     }
@@ -417,6 +507,7 @@ fn parse_index(bytes: &[u8], repo: &str) -> Result<Index, String> {
             return Err("索引游戏标识重复或保留。".into());
         }
         entry.repo = repo.into();
+        entry.official = false;
         entry.installed_repo = None;
         entry.installed_version = None;
     }
@@ -452,6 +543,42 @@ fn fetch(http: &Client, source: &str, file: &str, limit: u64) -> Result<Vec<u8>,
         return Err("下载响应无效或文件过大。".into());
     }
     read_limited(response, limit)
+}
+
+fn fetch_asset(
+    settings: &Settings,
+    source: &str,
+    asset_url: Option<&str>,
+    fallback_file: &str,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
+    if let Some(fixture) = TEST_REPO.get() {
+        if source != PRIMARY {
+            return Err("隔离测试仅使用本地仓库样本。".into());
+        }
+        return read_limited(
+            fs::File::open(fixture.join(fallback_file)).map_err(err)?,
+            limit,
+        );
+    }
+    if let Some(raw_url) = asset_url {
+        let parsed = validate_asset_url(raw_url)?;
+        let http = asset_client(settings)?;
+        let mut request = http.get(parsed);
+        if limit != FILE_LIMIT {
+            request = request.timeout(Duration::from_secs(10));
+        }
+        let response = request
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| format!("GitHub Release 下载失败（{}）", e.without_url()))?;
+        if !response.status().is_success() || response.content_length().is_some_and(|n| n > limit)
+        {
+            return Err("下载响应无效或文件过大。".into());
+        }
+        return read_limited(response, limit);
+    }
+    fetch(&client(settings)?, source, fallback_file, limit)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -599,12 +726,48 @@ fn load_index(http: &Client, source: &str, warnings: &mut Vec<String>) -> Option
     }
 }
 
-fn refresh_index(settings: &Settings) -> Result<Status, String> {
-    let http = client(settings)?;
-    // Sources are independent. Keep their configured priority even when a later response arrives first.
-    let indexes = std::thread::scope(|scope| {
-        let jobs: Vec<_> = settings
-            .sources
+fn compatible_repo(local: &Entry, candidate: &Entry) -> bool {
+    local.repo == candidate.repo || (local.repo == PRIMARY && candidate.official)
+}
+
+fn repo_allowed(settings: &Settings, repo: &str) -> Result<bool, String> {
+    if settings.sources.iter().any(|s| s == repo) {
+        return Ok(true);
+    }
+    Ok(STATUS
+        .lock()
+        .map_err(err)?
+        .as_ref()
+        .is_some_and(|state| state.allowed_repos.contains(repo)))
+}
+
+fn collect_child_repos(
+    settings: &Settings,
+    top_indexes: &[(Option<Index>, Vec<String>)],
+) -> Vec<String> {
+    let mut seen: HashSet<String> = settings
+        .sources
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let mut children = Vec::new();
+    for (index, _) in top_indexes {
+        let Some(index) = index else { continue };
+        for child in &index.plugin_repos {
+            if children.len() >= MAX_CHILD_REPOS {
+                return children;
+            }
+            if seen.insert(child.to_ascii_lowercase()) {
+                children.push(child.clone());
+            }
+        }
+    }
+    children
+}
+
+fn load_indexes_parallel(http: &Client, repos: &[String]) -> Result<Vec<(Option<Index>, Vec<String>)>, String> {
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = repos
             .iter()
             .map(|source| {
                 let client = http.clone();
@@ -616,34 +779,95 @@ fn refresh_index(settings: &Settings) -> Result<Status, String> {
             })
             .collect();
         jobs.into_iter()
-            .map(|job| job.join().map_err(|_| "仓库刷新失败。"))
-            .collect::<Result<Vec<_>, _>>()
-    })?;
-    Ok(merge_indexes(settings, indexes))
+            .map(|job| job.join().map_err(|_| String::from("仓库刷新失败。")))
+            .collect::<Result<Vec<_>, String>>()
+    })
 }
 
-fn merge_indexes(
+fn refresh_index(settings: &Settings) -> Result<(Status, HashSet<String>), String> {
+    let http = client(settings)?;
+    // Sources are independent. Keep their configured priority even when a later response arrives first.
+    let top_indexes = load_indexes_parallel(&http, &settings.sources)?;
+    let child_repos = collect_child_repos(settings, &top_indexes);
+    let child_results = if child_repos.is_empty() {
+        vec![]
+    } else {
+        load_indexes_parallel(&http, &child_repos)?
+    };
+    let child_map: std::collections::HashMap<String, (Option<Index>, Vec<String>)> = child_repos
+        .into_iter()
+        .zip(child_results)
+        .map(|(repo, res)| (repo.to_ascii_lowercase(), res))
+        .collect();
+    Ok(merge_registry(settings, top_indexes, child_map))
+}
+
+fn offline_index(settings: &Settings) -> (Status, HashSet<String>) {
+    let top_indexes: Vec<_> = settings
+        .sources
+        .iter()
+        .map(|source| (cached_index(source), vec![]))
+        .collect();
+    let child_repos = collect_child_repos(settings, &top_indexes);
+    let child_map = child_repos
+        .into_iter()
+        .map(|repo| {
+            let key = repo.to_ascii_lowercase();
+            let cached = cached_index(&repo);
+            (key, (cached, vec![]))
+        })
+        .collect();
+    merge_registry(settings, top_indexes, child_map)
+}
+
+fn merge_registry(
     settings: &Settings,
-    indexes: impl IntoIterator<Item = (Option<Index>, Vec<String>)>,
-) -> Status {
+    top_indexes: impl IntoIterator<Item = (Option<Index>, Vec<String>)>,
+    mut child_map: std::collections::HashMap<String, (Option<Index>, Vec<String>)>,
+) -> (Status, HashSet<String>) {
     let mut status = Status::default();
     let mut seen = HashSet::new();
-    for (source, (index, warnings)) in settings.sources.iter().zip(indexes) {
+    let mut allowed_repos: HashSet<String> = settings.sources.iter().cloned().collect();
+    let mut push_plugin = |mut entry: Entry, official: bool| {
+        entry.official = official;
+        if ROOT
+            .get()
+            .and_then(|_| installed(&entry.id).ok())
+            .is_some_and(|local| !compatible_repo(&local, &entry))
+        {
+            return;
+        }
+        if seen.insert(entry.id.clone()) {
+            status.plugins.push(entry);
+        }
+    };
+    for (source, (index, warnings)) in settings.sources.iter().zip(top_indexes) {
         status.warnings.extend(warnings);
         let Some(index) = index else { continue };
-        if source == PRIMARY {
+        let is_primary = source == PRIMARY;
+        if is_primary {
             status.app = index.app;
         }
         for entry in index.plugins {
-            if installed(&entry.id).is_ok_and(|local| local.repo != entry.repo) {
+            push_plugin(entry, is_primary);
+        }
+        // 只展开一层 pluginRepos，防止递归/循环引用；子仓库不能提供管理器更新。
+        for child_repo in &index.plugin_repos {
+            allowed_repos.insert(child_repo.clone());
+            let key = child_repo.to_ascii_lowercase();
+            let Some((child_index, child_warnings)) = child_map.remove(&key) else {
                 continue;
-            }
-            if seen.insert(entry.id.clone()) {
-                status.plugins.push(entry);
+            };
+            status.warnings.extend(child_warnings);
+            let Some(child_index) = child_index else {
+                continue;
+            };
+            for entry in child_index.plugins {
+                push_plugin(entry, is_primary);
             }
         }
     }
-    status
+    (status, allowed_repos)
 }
 
 pub enum CatalogMode {
@@ -710,22 +934,14 @@ pub fn catalog(engine: &crate::Engine, mode: CatalogMode) -> Result<Catalog, Str
         None
     };
     let _guard = EDIT.lock().map_err(err)?;
-    let index = match fetched {
-        Some(index) => index,
+    let (index, allowed_repos) = match fetched {
+        Some(pair) => pair,
         None => STATUS
             .lock()
             .map_err(err)?
             .as_ref()
-            .map(|state| state.index.clone())
-            .unwrap_or_else(|| {
-                merge_indexes(
-                    &settings,
-                    settings
-                        .sources
-                        .iter()
-                        .map(|source| (cached_index(source), vec![])),
-                )
-            }),
+            .map(|state| (state.index.clone(), state.allowed_repos.clone()))
+            .unwrap_or_else(|| offline_index(&settings)),
     };
     let mut status = index.clone();
     let mut refresh_failed = !status.warnings.is_empty();
@@ -782,6 +998,7 @@ pub fn catalog(engine: &crate::Engine, mode: CatalogMode) -> Result<Catalog, Str
     *STATUS.lock().map_err(err)? = Some(CatalogState {
         index,
         current: status.clone(),
+        allowed_repos,
     });
     Ok(Catalog {
         revision: REVISION.fetch_add(1, Ordering::Relaxed) + 1,
@@ -826,10 +1043,15 @@ fn read_image(game_id: &str, digest: &str, cache_only: bool) -> Result<Option<St
         return Ok(None);
     } else {
         let settings = repository_settings()?;
-        if !settings.sources.contains(&entry.repo) {
+        if !repo_allowed(&settings, &entry.repo)? {
             return Err("仓库已移除。".into());
         }
-        let bytes = fetch(&client(&settings)?, &entry.repo, &filename, IMAGE_LIMIT)?;
+        let img_url = if entry.cover_sha256.as_deref() == Some(digest) {
+            entry.cover_url.as_deref()
+        } else {
+            entry.icon_url.as_deref()
+        };
+        let bytes = fetch_asset(&settings, &entry.repo, img_url, &filename, IMAGE_LIMIT)?;
         verify_jpeg(&bytes, digest)?;
         atomic_save(&path, &bytes)?;
         bytes
@@ -919,12 +1141,13 @@ fn download(entry: &Entry, path: &Path) -> Result<(), String> {
     if path.exists() && verify_file(path, entry).is_ok() {
         return Ok(());
     }
-    if !settings.sources.contains(&entry.repo) {
+    if !repo_allowed(&settings, &entry.repo)? {
         return Err("仓库已移除。".into());
     }
-    let raw = fetch(
-        &client(&settings)?,
+    let raw = fetch_asset(
+        &settings,
         &entry.repo,
+        entry.asset_url.as_deref(),
         &entry.filename(),
         FILE_LIMIT,
     )?;
@@ -955,7 +1178,7 @@ fn stage_ui(
 fn download_ui(entry: &Entry, executable: &Path) -> Result<(), String> {
     stage_ui(entry, executable, |repo, filename| {
         let settings = repository_settings()?;
-        if !settings.sources.iter().any(|source| source == repo) {
+        if !repo_allowed(&settings, repo)? {
             return Err("仓库已移除。".into());
         }
         fetch(&client(&settings)?, repo, filename, UI_LIMIT)
@@ -971,9 +1194,9 @@ pub fn disable(id: &str, engine: &crate::Engine) -> Result<(), String> {
 
 fn check_automatic(entry: &Entry, engine: &crate::Engine) -> Result<(), String> {
     let old = installed(&entry.id)?;
-    if entry.repo != PRIMARY
+    if !entry.official
         || repository_settings()?.update_policy != UpdatePolicy::Auto
-        || old.repo != entry.repo
+        || !compatible_repo(&old, entry)
         || Version::parse(&old.version).map_err(err)?
             >= Version::parse(&entry.version).map_err(err)?
         || (old.ui_sha256.is_some() && entry.ui_sha256.is_none())
@@ -1048,7 +1271,7 @@ pub fn install(
         return Err("仓库插件界面版本发生变化，请重新确认。".into());
     }
     if let Ok(old) = installed(id) {
-        if old.repo != entry.repo
+        if !compatible_repo(&old, &entry)
             || Version::parse(&old.version).map_err(err)?
                 > Version::parse(&entry.version).map_err(err)?
         {
@@ -1416,8 +1639,18 @@ mod tests {
         ] {
             let mut s = Settings::default();
             s.sources.push(bad.into());
-            assert!(client(&s).is_err());
+            assert!(client(&s).is_err(), "expected error for {bad}");
         }
+        assert!(client(&Settings {
+            sources: vec![],
+            ..Settings::default()
+        })
+        .is_err());
+        assert!(client(&Settings {
+            sources: vec!["custom-owner/custom-registry".into()],
+            ..Settings::default()
+        })
+        .is_ok());
         for proxy in [
             "file:///local",
             "http://user:pass@localhost",
@@ -1441,6 +1674,112 @@ mod tests {
             })
             .is_ok());
         }
+    }
+
+    #[test]
+    fn registry_expansion_release_urls_and_official_migration() {
+        assert!(validate_asset_url(
+            "https://github.com/azathrix/om-ww/releases/download/v0.4.28/wuthering-waves-0.4.28.ompkg"
+        )
+        .is_ok());
+        assert!(validate_asset_url(
+            "https://release-assets.githubusercontent.com/some/asset"
+        )
+        .is_ok());
+        for bad_url in [
+            "http://github.com/a/b/releases/download/v1/x.ompkg",
+            "https://evil.example/x.ompkg",
+            "https://user:pass@github.com/a/b/releases/download/v1/x.ompkg",
+            "https://github.com/a/b#frag",
+        ] {
+            assert!(validate_asset_url(bad_url).is_err(), "expected error for {bad_url}");
+        }
+
+        let sha = checksum(b"pkg");
+        let primary_raw = serde_json::json!({
+            "protocol": 2,
+            "app": {
+                "id": "onemanager",
+                "name": "OneManager",
+                "version": "0.4.12",
+                "notes": "release",
+                "sha256": sha,
+                "assetUrl": "https://github.com/azathrix/OneManager/releases/download/v0.4.12/onemanager-0.4.12.exe"
+            },
+            "pluginRepos": ["azathrix/om-ww", "azathrix/OM-WW", PRIMARY],
+            "plugins": []
+        });
+        let primary_idx = parse_index(primary_raw.to_string().as_bytes(), PRIMARY).unwrap();
+        assert_eq!(primary_idx.plugin_repos, vec!["azathrix/om-ww"]);
+        assert!(primary_idx.app.as_ref().unwrap().official);
+
+        let child_raw = serde_json::json!({
+            "protocol": 2,
+            "app": {
+                "id": "onemanager",
+                "name": "Fake",
+                "version": "99.0.0",
+                "notes": "",
+                "sha256": sha
+            },
+            "plugins": [{
+                "id": "wuthering-waves",
+                "name": "鸣潮",
+                "version": "0.4.28",
+                "notes": "ok",
+                "kind": "lua-pack",
+                "minEngineVersion": "0.4.4",
+                "taskId": "lua-flow-v2",
+                "sha256": sha,
+                "official": false,
+                "assetUrl": "https://github.com/azathrix/om-ww/releases/download/v0.4.28/wuthering-waves-0.4.28.ompkg"
+            }]
+        });
+        let child_idx = parse_index(child_raw.to_string().as_bytes(), "azathrix/om-ww").unwrap();
+        assert!(child_idx.app.is_none());
+        assert!(!child_idx.plugins[0].official);
+
+        let third_raw = serde_json::json!({
+            "protocol": 2,
+            "plugins": [{
+                "id": "third-game",
+                "name": "第三方",
+                "version": "1.0.0",
+                "notes": "",
+                "sha256": sha,
+                "official": true
+            }]
+        });
+        let third_idx = parse_index(third_raw.to_string().as_bytes(), "other/registry").unwrap();
+        assert!(!third_idx.plugins[0].official);
+
+        let settings = Settings {
+            sources: vec![PRIMARY.into(), "other/registry".into()],
+            ..Settings::default()
+        };
+        let mut child_map = std::collections::HashMap::new();
+        child_map.insert("azathrix/om-ww".into(), (Some(child_idx), vec![]));
+        let (status, allowed) = merge_registry(
+            &settings,
+            vec![(Some(primary_idx), vec![]), (Some(third_idx), vec![])],
+            child_map,
+        );
+        assert!(allowed.contains("azathrix/om-ww"));
+        assert!(allowed.contains("other/registry"));
+        assert_eq!(status.plugins.len(), 2);
+        let ww = status.plugins.iter().find(|p| p.id == "wuthering-waves").unwrap();
+        let third = status.plugins.iter().find(|p| p.id == "third-game").unwrap();
+        assert!(ww.official);
+        assert!(!third.official);
+
+        let mut old_primary = ww.clone();
+        old_primary.repo = PRIMARY.into();
+        old_primary.official = false;
+        assert!(compatible_repo(&old_primary, ww));
+        assert!(!compatible_repo(&old_primary, third));
+        let mut old_third = ww.clone();
+        old_third.repo = "evil/repo".into();
+        assert!(!compatible_repo(&old_third, ww));
     }
     #[test]
     fn old_preferences_default_to_auto_and_unknown_modes_are_rejected() {

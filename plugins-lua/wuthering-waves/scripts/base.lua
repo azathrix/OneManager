@@ -1433,9 +1433,9 @@ function M.run_until(cond_fn, direction, time_out, raise_if_not_found, running, 
   return result
 end
 
---- 1:1 对齐 BaseWWTask.find_echos（使用 assets/echo_model/echo.onnx）。
+--- 1:1 对齐 BaseWWTask.find_echos（通过独立依赖 echo-model 加载 echo.onnx）。
 function M.find_echos(frame, threshold)
-  local ok, dets = pcall(om.vision.yolo_detect, frame, "echo_model/echo.onnx", {
+  local ok, dets = pcall(om.vision.yolo_detect, frame, "echo-model", {
     threshold = threshold or 0.3,
     class_id = 0,
     max_results = 20,

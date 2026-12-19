@@ -1425,7 +1425,7 @@ test('仓库设置校验应用内代理和来源，保存后按顺序刷新索�
   await expect(proxy).toHaveValue('');
   await expect(sources).toHaveCount(1);
   await expect(sources.first()).toHaveValue(official);
-  await expect(sources.first()).not.toBeEditable();
+  await expect(sources.first()).toBeEditable();
   if (process.env.ONEMANAGER_SCREENSHOTS) await page.screenshot({path:join(data,'repository.png'),animations:'disabled'});
   await expect(id('repository-plugin-row').filter({ hasText: '鸣潮' })).toContainText(official);
   await expect(id('repository-plugin-row').filter({ hasText: '绝区零' })).toContainText(official);
@@ -1458,7 +1458,7 @@ test('仓库设置校验应用内代理和来源，保存后按顺序刷新索�
   await id('settings-nav').click();
   await expect(proxy).toHaveValue(socks);
   await expect.poll(sourceValues).toEqual([official, first, second]);
-  await id('repository-source-remove').first().click();
+  await id('repository-source-remove').nth(1).click();
   await proxy.fill('direct');
   await save.click();
   await expect(warnings.filter({ hasText: first })).toHaveCount(0);

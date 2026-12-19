@@ -203,12 +203,17 @@ async function main() {
   const luaOnly = process.argv.includes('--lua-only')
   const noNativePlugins = luaOnly || process.argv.includes('--no-native-plugins')
   const includeExamples = process.argv.includes('--include-examples')
+  const releaseBaseArg = process.argv.find(a => a.startsWith('--release-base-url='))?.slice('--release-base-url='.length).replace(/\/+$/, '')
+  const releaseDirArg = process.argv.find(a => a.startsWith('--release-dir='))?.slice('--release-dir='.length)
+  const pluginRepos = process.argv.filter(a => a.startsWith('--plugin-repo=')).map(a => a.slice('--plugin-repo='.length).trim()).filter(Boolean)
+  const registryOnly = process.argv.includes('--registry-only')
   const previous = pluginsOnly || luaOnly || process.argv.includes('--reuse-plugins') ? readJson('registry/index.json') : null
   if ((pluginsOnly || luaOnly) && (previous.app?.id !== 'onemanager' || previous.app.version !== version ||
       createHash('sha256').update(readFileSync('registry/onemanager-' + version + '.exe')).digest('hex') !== previous.app.sha256)) {
     throw Error('现有管理器版本或摘要不匹配，无法单独更新插件')
   }
-  const activeNativePlugins = noNativePlugins ? [] : plugins
+  const activeNativePlugins = (noNativePlugins || registryOnly) ? [] : plugins
+  const activeLuaDirs = registryOnly ? [] : luaPluginDirs
   const ui = new Map()
   mkdirSync('registry', { recursive: true })
   for (const plugin of activeNativePlugins) {
@@ -237,13 +242,19 @@ async function main() {
   }
   if (!pluginsOnly && !luaOnly) execFileSync(process.execPath, ['node_modules/@tauri-apps/cli/tauri.js', 'build', '--no-bundle', '--', '--locked'], { stdio: 'inherit' })
 
-  function bundle(id, name, version, notes, path) {
+  function bundle(id, name, version, notes, path, options = {}) {
     const bytes = readFileSync(release + path)
     if (bytes.includes(homedir()) || bytes.includes(Buffer.from(homedir(), 'utf16le'))) throw new Error('构建文件包含用户目录 ' + path)
     if (bytes.readUInt16LE(0) !== 0x5a4d || bytes.length > 96 * 1024 * 1024) throw new Error('无效的 Windows 程序 ' + path)
     const sha256 = createHash('sha256').update(bytes).digest('hex')
-    writeFileSync('registry/' + id + '-' + version + '.exe', bytes)
-    return { id, name, version, notes, sha256 }
+    const filename = id + '-' + version + '.exe'
+    const outDir = options.outDir ?? 'registry'
+    mkdirSync(outDir, { recursive: true })
+    writeFileSync(join(outDir, filename), bytes)
+    return {
+      id, name, version, notes, sha256,
+      ...(options.assetUrl ? { assetUrl: options.assetUrl + '/' + filename } : {}),
+    }
   }
   function artwork(id, suffix) {
     const bytes = readFileSync('src/assets/games/' + id + suffix + '.jpg')
@@ -264,7 +275,7 @@ async function main() {
   }
 
   const pluginEntries = activeNativePlugins.map(pluginEntry)
-  for (const dir of luaPluginDirs) {
+  for (const dir of activeLuaDirs) {
     const packed = packLuaPlugin(dir, 'registry')
     const id = packed.entry.id
     const coverPath = 'src/assets/games/' + id + '.jpg'
@@ -286,10 +297,18 @@ async function main() {
     }
   }
 
-  const hasLuaPack = pluginEntries.some(entry => entry.kind === 'lua-pack')
+  const hasLuaPack = pluginEntries.some(entry => entry.kind === 'lua-pack') || pluginRepos.length > 0
   const index = {
     protocol: hasLuaPack ? 2 : 1,
-    app: (pluginsOnly || luaOnly) ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.11 内嵌通用引擎 om-engine 升级至 0.4.4，补齐输入/视觉预处理/颜色与旋转匹配/分类/跨帧圆环裁切匹配（match_crop_in）/单调时钟/会话存储/通知/暂停等通用 API，支持运行鸣潮插件 0.4.27（minEngineVersion 0.4.4）。', 'onemanager.exe'),
+    app: (pluginsOnly || luaOnly) ? previous.app : bundle(
+      'onemanager',
+      'OneManager',
+      version,
+      '0.4.12 升级为多仓库注册表 + GitHub Release 分发架构：官方索引改为指引独立插件仓库（pluginRepos），支持任意添加/修改注册表与插件仓库，并支持 Release HTTPS 重定向校验下载与声骸模型独立依赖。',
+      'onemanager.exe',
+      { outDir: releaseDirArg || 'registry', assetUrl: releaseBaseArg },
+    ),
+    ...(pluginRepos.length ? { pluginRepos } : {}),
     plugins: pluginEntries,
   }
   writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

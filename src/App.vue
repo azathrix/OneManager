@@ -99,7 +99,7 @@ async function installGame(id: string) {
     error.value = '此游戏还有未保存的更改，请先保存或取消再更新插件。'
     return false
   }
-  if (entry.repo !== 'azathrix/OneManager') {
+  if (!entry.official && entry.repo !== 'azathrix/OneManager') {
     thirdParty.value = entry
     await nextTick()
     trustDialog.value?.showModal()
@@ -229,7 +229,8 @@ const attemptedUpdates = reactive(new Set<string>())
 const nextPluginUpdate = computed(() => {
   if (!ready.value || active.value || busy.value || checkingUpdates.value || pluginsLoading.value ||
       applying.value || pending.value || thirdParty.value || updatingPlugin.value) return
-  return startupUpdates.value?.plugins.find(entry => entry.repo === 'azathrix/OneManager' && entry.installedVersion && entry.installedRepo === entry.repo &&
+  return startupUpdates.value?.plugins.find(entry => (entry.official || entry.repo === 'azathrix/OneManager') && entry.installedVersion &&
+    (entry.installedRepo === entry.repo || entry.installedRepo === 'azathrix/OneManager') &&
     isNewer(entry.version, entry.installedVersion) && !attemptedUpdates.has(entry.id) &&
     !pluginView.value?.isEditing(entry.id))
 })

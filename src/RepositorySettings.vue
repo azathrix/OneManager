@@ -102,7 +102,7 @@ function onDevToolsChange(event: Event) {
 }
 
 const official = 'azathrix/OneManager'
-const maxExtraSources = 7
+const maxSources = 8
 const localVersion = packageInfo.version
 const sources = ref<{ key: number; value: string }[]>([])
 const proxy = ref('')
@@ -139,11 +139,13 @@ async function loadEnvironment() {
 }
 
 const preferences = computed<RepositoryPreferences>(() => ({
-  sources: [official, ...sources.value.map(row => row.value.trim())], proxy: proxy.value.trim(), updatePolicy: updatePolicy.value,
+  sources: sources.value.map(row => row.value.trim()), proxy: proxy.value.trim(), updatePolicy: updatePolicy.value,
 }))
 const changed = computed(() => Boolean(original.value) && JSON.stringify(preferences.value) !== JSON.stringify(original.value))
+const hasOfficial = computed(() => sources.value.some(row => row.value.trim().toLowerCase() === official.toLowerCase()))
 const sourceError = computed(() => {
   const repos = preferences.value.sources
+  if (!repos.length) return '请至少保留 1 个注册表或插件仓库。'
   if (repos.some(repo => repo.length > 160 || !/^[a-z\d._-]+\/[a-z\d._-]+$/i.test(repo) || repo.split('/').some(part => part === '.' || part === '..'))) {
     return '请按 owner/repo 格式填写每个仓库。'
   }
@@ -169,11 +171,11 @@ const managerRelease = computed(() => props.status?.app)
 const managerUpdate = computed(() => Boolean(managerRelease.value && isNewer(managerRelease.value.version, localVersion)))
 
 function setPreferences(settings: RepositoryPreferences) {
-  const extras = settings.sources.filter(repo => repo.toLowerCase() !== official.toLowerCase())
-  sources.value = extras.map(value => ({ key: ++sourceKey, value }))
+  const list = settings.sources.length ? [...settings.sources] : [official]
+  sources.value = list.map(value => ({ key: ++sourceKey, value }))
   proxy.value = settings.proxy
   updatePolicy.value = settings.updatePolicy ?? 'auto'
-  original.value = { sources: [official, ...extras], proxy: settings.proxy, updatePolicy: updatePolicy.value }
+  original.value = { sources: list, proxy: settings.proxy, updatePolicy: updatePolicy.value }
 }
 
 async function load() {
@@ -192,6 +194,11 @@ async function addSource() {
   sources.value.push({ key: ++sourceKey, value: '' })
   await nextTick()
   sourceList.value?.querySelector<HTMLInputElement>('li:last-child input')?.focus()
+}
+
+function restoreOfficial() {
+  if (hasOfficial.value || sources.value.length >= maxSources) return
+  sources.value.unshift({ key: ++sourceKey, value: official })
 }
 
 async function save() {
@@ -258,24 +265,26 @@ onMounted(() => {
             <p v-if="proxyError" class="form-error">{{ proxyError }}</p>
 
             <div class="source-heading">
-              <h3>仓库顺序</h3>
-              <button type="button" class="text-action" data-testid="repository-source-add" :disabled="sources.length >= maxExtraSources" @click="addSource">
-                <Plus :size="15"/>添加仓库
-              </button>
+              <h3>注册表与插件仓库</h3>
+              <div class="flex">
+                <button v-if="!hasOfficial && sources.length < maxSources" type="button" class="text-action" data-testid="repository-source-restore" @click="restoreOfficial">
+                  恢复官方
+                </button>
+                <button type="button" class="text-action" data-testid="repository-source-add" :disabled="sources.length >= maxSources" @click="addSource">
+                  <Plus :size="15"/>添加仓库
+                </button>
+              </div>
             </div>
             <ul ref="sourceList" class="source-list">
-              <li class="source-row">
-                <input data-testid="repository-source" aria-label="官方仓库" :value="official" type="text" readonly>
-                <span class="official">官方</span>
-              </li>
               <li v-for="(source, index) in sources" :key="source.key" class="source-row">
-                <input v-model="source.value" data-testid="repository-source" :aria-label="`自定义仓库 ${index + 1}`" type="text"
+                <input v-model="source.value" data-testid="repository-source" :aria-label="source.value.trim().toLowerCase() === official.toLowerCase() ? '官方仓库' : `仓库 ${index + 1}`" type="text"
                   placeholder="owner/repo" spellcheck="false" autocomplete="off" maxlength="160">
+                <span v-if="source.value.trim().toLowerCase() === official.toLowerCase()" class="official">官方</span>
                 <button type="button" class="icon-btn remove" data-testid="repository-source-remove"
-                  :aria-label="`移除自定义仓库 ${index + 1}`" @click="sources.splice(index, 1)"><Trash2 :size="15"/></button>
+                  :disabled="sources.length <= 1" :aria-label="`移除仓库 ${index + 1}`" @click="sources.splice(index, 1)"><Trash2 :size="15"/></button>
               </li>
             </ul>
-            <p class="muted help">首次安装按列表顺序查找插件。已安装插件从原仓库更新。</p>
+            <p class="muted help">可自由修改注册表或插件仓库（owner/repo），注册表会自动指引其下属插件仓库。管理器本体更新仅来自官方仓库 {{ official }}。</p>
             <p v-if="sourceError" class="form-error">{{ sourceError }}</p>
           </fieldset>
           <p v-if="settingsError" class="form-error" role="alert">{{ settingsError }}</p>

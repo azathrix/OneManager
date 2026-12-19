@@ -10,6 +10,7 @@ import { isNewer, type RepositoryPreferences } from './updatePolicy'
 export interface FeedEntry {
   id: string; name: string; version: string; notes: string; repo: string; sha256: string
   uiSha256?: string; coverSha256?: string; iconSha256?: string
+  assetUrl?: string; coverUrl?: string; iconUrl?: string; official?: boolean
   installedVersion?: string | null; installedRepo?: string | null
 }
 interface Catalog {

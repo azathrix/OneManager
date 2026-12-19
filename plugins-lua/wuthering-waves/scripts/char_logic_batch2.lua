@@ -55,14 +55,20 @@ local function click_jump_with_click(ctx, delay_sec, init_click, early_stop_fn)
   end
 end
 
--- 原 Python 使用 OpenCV inRange + FFT 检测各段回路是否点亮；Lua 侧按分段色占比近似。
-local function count_forte_segments(ctx, box, color_range, num, from_right, threshold)
+--- 1:1 对齐 OK-WW calculate_forte_num（使用 ctx.dft_peak_count；修复 Phoebe.py:422 错用循环终值 i 的上游 bug）。
+local function count_forte_segments(ctx, box, color_range, num, from_right, min_freq, max_freq, min_amp)
   local step = box.w / num
-  local min_pct = threshold or 0.08
+  local f_lo = tonumber(min_freq) or 9
+  local f_hi = tonumber(max_freq) or 11
+  local amp_th = tonumber(min_amp) or 100
+  local function hit_seg(idx)
+    local sub = { x = box.x + (idx - 1) * step, y = box.y, w = step, h = box.h }
+    local freq, amp = ctx.dft_peak_count(sub, color_range, 1, nil, nil)
+    return (freq >= f_lo and freq <= f_hi) or (amp >= amp_th)
+  end
   if from_right then
     for idx = num, 1, -1 do
-      local sub = { x = box.x + (idx - 1) * step, y = box.y, w = step, h = box.h }
-      if ctx.color_percent(sub, color_range) >= min_pct then
+      if hit_seg(idx) then
         return idx
       end
     end
@@ -70,8 +76,7 @@ local function count_forte_segments(ctx, box, color_range, num, from_right, thre
   end
   local count = 0
   for idx = 1, num do
-    local sub = { x = box.x + (idx - 1) * step, y = box.y, w = step, h = box.h }
-    if ctx.color_percent(sub, color_range) >= min_pct then
+    if hit_seg(idx) then
       count = count + 1
     else
       break
@@ -98,18 +103,7 @@ local ZANI_BLAZES_BOX = norm_box(3840, 2160, 1627, 2014, 2176, 2017)
 
 local ZANI_BLAZES_COLOR = { r = { 231, 255 }, g = { 239, 255 }, b = { 171, 201 } }
 local ZANI_FORTE_COLOR = { r = { 239, 255 }, g = { 222, 255 }, b = { 156, 196 } }
--- zani_light_color RGB(245..255, 245..255, 205..225) 对应低饱和暖黄，环掩码 0.425..0.490
-local ZANI_LIGHT_RING_OPTS = {
-  hue = 30,
-  hue_tolerance = 12,
-  min_saturation = 20,
-  min_value = 230,
-  inner_ratio = 0.425,
-  outer_ratio = 0.490,
-  bins = 72,
-  min_pixels_per_bin = 1,
-  bridge_single_gap = false,
-}
+local ZANI_LIGHT_COLOR = { r = { 245, 255 }, g = { 245, 255 }, b = { 205, 225 } }
 
 local function round_up_2(v)
   return math.ceil((tonumber(v) or 0) * 100 - 1e-9) / 100
@@ -195,7 +189,7 @@ local function lingyang_perform_lion_cycle(self, ctx)
       break
     end
     if ctx.is_mouse_forte_full(self) then
-      if ctx.heavy_click_forte(self) then
+      if ctx.heavy_click_forte(self, function() return ctx.is_mouse_forte_full(self) end) then
         ctx.continues_normal_attack(self, 0.4)
       else
         ctx.sleep(40)
@@ -270,7 +264,7 @@ M.youhu = {
     ctx.click_echo(self, { time_out = 0 })
     ctx.click_liberation(self)
     if not ctx.click_resonance(self, { send_click = true }) then
-      ctx.heavy_click_forte(self)
+      ctx.heavy_click_forte(self, function() return ctx.is_mouse_forte_full(self) end)
     end
     ctx.switch_next_char(self)
   end,
@@ -342,9 +336,13 @@ local function roccia_plunge(self, ctx)
     if not ready then
       ctx.sleep(50)
     else
-      -- 原脚本同时按住 W + 鼠标左键；为避免卡键改为轻点 W 后执行定长安全重击
-      ctx.press("w", 20)
-      ctx.heavy_attack(self, airborne and 0.4 or 1.6)
+      -- 1:1 对齐 Roccia.py:53, 83-92：持续按住 W 叠加左键重击（pcall 兜底松开 W）
+      local ok_rc, err_rc = pcall(function()
+        ctx.key_down("w")
+        ctx.heavy_attack(self, airborne and 0.4 or 1.6)
+      end)
+      ctx.key_up("w")
+      if not ok_rc then error(err_rc) end
       ctx.sleep(80)
     end
   end
@@ -393,18 +391,7 @@ local PHOEBE_MIDDLE_STAR_BOX = norm_box(3840, 2160, 1890, 2010, 1915, 2030)
 local PHOEBE_FORTE_BOX = norm_box(3840, 2160, 1633, 2004, 2160, 2014)
 local PHOEBE_RESONANCE_BOX = norm_box(2560, 1440, 2110, 1236, 2217, 1343)
 
--- phoebe_blue_color RGB(124..134, 176..186, 250..255) 对应蓝环 HSV，掩码 0.425..0.490
-local PHOEBE_BLUE_RING_OPTS = {
-  hue = 107,
-  hue_tolerance = 8,
-  min_saturation = 95,
-  min_value = 210,
-  inner_ratio = 0.425,
-  outer_ratio = 0.490,
-  bins = 72,
-  min_pixels_per_bin = 1,
-  bridge_single_gap = false,
-}
+local PHOEBE_BLUE_COLOR = { r = { 124, 134 }, g = { 176, 186 }, b = { 250, 255 } }
 
 local PHOEBE_FORTE_LIGHT_COLOR = { r = { 240, 255 }, g = { 240, 255 }, b = { 165, 195 } }
 local PHOEBE_FORTE_BLUE_COLOR = { r = { 225, 255 }, g = { 225, 255 }, b = { 190, 225 } }
@@ -444,7 +431,7 @@ local function phoebe_is_forte_full(self, ctx)
 end
 
 local function phoebe_confession_ready(ctx)
-  return ctx.ring_coverage(PHOEBE_RESONANCE_BOX, PHOEBE_BLUE_RING_OPTS) > 0.15
+  return ctx.color_percent_ring(PHOEBE_RESONANCE_BOX, PHOEBE_BLUE_COLOR, 0.425, 0.490) > 0.15
 end
 
 local function phoebe_check_middle_star(self, ctx)
@@ -477,9 +464,9 @@ end
 
 local function phoebe_judge_forte(self, ctx)
   if self.attribute == 1 then
-    return count_forte_segments(ctx, PHOEBE_FORTE_BOX, PHOEBE_FORTE_LIGHT_COLOR, 4, false, 0.08)
+    return count_forte_segments(ctx, PHOEBE_FORTE_BOX, PHOEBE_FORTE_LIGHT_COLOR, 4, false, 9, 11, 25)
   end
-  return count_forte_segments(ctx, PHOEBE_FORTE_BOX, PHOEBE_FORTE_BLUE_COLOR, 2, false, 0.08)
+  return count_forte_segments(ctx, PHOEBE_FORTE_BOX, PHOEBE_FORTE_BLUE_COLOR, 2, false, 18, 20, 50)
 end
 
 local function phoebe_decide_teammate(self, ctx)
@@ -520,8 +507,15 @@ local function phoebe_absolution_or_confession(self, ctx)
         return (cond() or now < min_until) and (now - hold_start) <= 1.0
       end)
     else
-      -- 主 C 赦罪形态使用安全定长重击替代裸 mouse_down/mouse_up，防卡键
-      ctx.heavy_attack(self, 0.45)
+      -- 1:1 对齐 Phoebe.py:299-311：主 C 赦罪形态持续按住并在满足条件且 >=0.4s 后实时松手
+      local hold_start = ctx.now()
+      local min_until = hold_start + 0.4
+      ctx.heavy_attack(self, 1.0, {
+        check_fn = function()
+          local now = ctx.now()
+          return (cond() or now < min_until) and (now - hold_start) <= 1.0
+        end,
+      })
     end
     if ctx.flying(self) then
       ctx.wait_until(function() return not ctx.flying(self) end, 2.0, {
@@ -554,8 +548,20 @@ local function phoebe_perform_heavy_attack(self, ctx)
     if (ctx.now() - outer_start) > 2.0 then
       return false
     end
-    ctx.heavy_attack(self, 0.5)
-    if ctx.flying(self) then
+    local hit_fly = false
+    ctx.heavy_attack(self, 0.5, {
+      check_fn = function()
+        if ctx.flying(self) then
+          hit_fly = true
+          return false
+        end
+        return phoebe_is_forte_full(self, ctx)
+      end,
+    })
+    if not hit_fly and not phoebe_is_forte_full(self, ctx) then
+      return true
+    end
+    if hit_fly or ctx.flying(self) then
       ctx.wait_until(function() return not ctx.flying(self) end, 2.0, {
         post_action = function()
           ctx.click(0.1)
@@ -575,8 +581,8 @@ local function phoebe_starflash_combo(self, ctx)
   local cond = phoebe_get_prayer_condition(self, ctx)
   if not cond() and not phoebe_is_forte_full(self, ctx) then
     while not ctx.is_done() and not phoebe_is_forte_full(self, ctx) do
-      if ctx.flying(self) and find_teammate(ctx, "shorekeeper") then
-        ctx.dodge()
+      if ctx.flying(self) then
+        ctx.shorekeeper_auto_dodge(function() return ctx.flying(self) end)
       end
       ctx.click(0)
       if (ctx.now() - start_t) > 5.0 then
@@ -711,7 +717,7 @@ local function phoebe_zani_linkage(self, ctx)
   if self.char_zani and (self.char_zani.blazes or -1) >= 0.9 then
     if not ctx.resonance_available(self) then
       if result == 0 or zani_liberation_time_left(self.char_zani, ctx) > 3 then
-        ctx.continues_normal_attack(self, 1.0)
+        ctx.continues_normal_attack(self, 1.0, { interval = 0.15 })
       end
     elseif self.first_rotation_done and not phoebe_confession_ready(ctx) then
       -- 首轮跳过 E；告解就绪时不短按 E 避免打断协奏轴
@@ -884,7 +890,22 @@ local function brant_perform_in_outro(self, ctx)
     if (ctx.now() - start_t) > timeout then
       break
     end
-    -- ctx 未暴露浮空道具标志，按默认非悬浮器分支交替跳跃与普攻
+    -- 1:1 对齐 Brant.py:91-106：有悬浮器且不在空中时先 flick_resonance 再跳 A
+    if ctx.has_lavitator() and not ctx.flying(self) then
+      if ctx.resonance_available(self) then
+        ctx.wait_until(function() return ctx.current_resonance() > 0 end, 0.2, {
+          post_action = function() ctx.click(0.1) end,
+          interval = 0.05,
+        })
+      end
+      if ctx.current_resonance() > 0 and ctx.resonance_available(self) then
+        ctx.wait_until(function() return not ctx.resonance_available(self) end, 0.2, {
+          post_action = function() ctx.send_resonance_key(self) end,
+          interval = 0.05,
+        })
+      end
+      ctx.sleep(200)
+    end
     ctx.jump()
     ctx.click(0)
     ctx.sleep(40)
@@ -894,6 +915,7 @@ local function brant_perform_in_outro(self, ctx)
 end
 
 M.brant = {
+  check_f_on_switch = false,
   reset_state = function(self)
     self.perform_anchor = -1
     self.attribute = 0
@@ -988,8 +1010,8 @@ local function zani_check_liber(self, ctx)
 end
 
 local function zani_is_nightfall_ready(ctx, threshold)
-  local cov = ctx.ring_coverage(ZANI_ATTACK_BOX, ZANI_LIGHT_RING_OPTS)
-  return cov > (threshold or 0.15)
+  local pct = ctx.color_percent_ring(ZANI_ATTACK_BOX, ZANI_LIGHT_COLOR, 0.425, 0.490)
+  return pct > (threshold or 0.15)
 end
 
 local function zani_wait_until(ctx, cond_fn, cond2_fn, post_action, time_out, settle_time)
@@ -1095,24 +1117,30 @@ local function zani_click_liber2(self, ctx)
   local start_t = ctx.now()
   local abs_start = start_t
   local send_key = true
-  while not ctx.is_done() and not ctx.find_one("target_enemy_long_inner", { box = ZANI_NOT_LIBER_BOX, threshold = 0.75 }) do
-    if (ctx.now() - start_t) > 6.0 or (ctx.now() - abs_start) > 12.0 then
-      if not zani_check_liber(self, ctx) then
-        zani_update_blazes(self, ctx)
+  ctx.set_in_liberation(true)
+  local ok_z2, err_z2 = pcall(function()
+    while not ctx.is_done() and not ctx.find_one("target_enemy_long_inner", { box = ZANI_NOT_LIBER_BOX, threshold = 0.75 }) do
+      if (ctx.now() - start_t) > 6.0 or (ctx.now() - abs_start) > 12.0 then
+        if not zani_check_liber(self, ctx) then
+          zani_update_blazes(self, ctx)
+        end
+        return false
       end
-      return false
+      if ctx.current_resonance() == 0 then
+        start_t = ctx.now()
+      elseif (ctx.now() - start_t) > 1.5 then
+        send_key = false
+      end
+      if send_key then
+        ctx.send_liberation_key(self)
+      end
+      ctx.sleep(40)
     end
-    if ctx.current_resonance() == 0 then
-      start_t = ctx.now()
-    elseif (ctx.now() - start_t) > 1.5 then
-      send_key = false
-    end
-    if send_key then
-      ctx.send_liberation_key(self)
-    end
-    ctx.sleep(40)
-  end
-  if ctx.is_done() then
+    return true
+  end)
+  ctx.set_in_liberation(false)
+  if not ok_z2 then error(err_z2) end
+  if err_z2 ~= true or ctx.is_done() then
     return false
   end
   local current = ctx.now()
@@ -1202,8 +1230,24 @@ local function zani_basic_attack_breakthrough(self, ctx)
       if ctx.is_e_forte_full(self) then
         return ZANI_STATE.FORTE_FULL
       end
-      ctx.heavy_attack(self, 0.6)
-      if ctx.is_e_forte_full(self) then
+      local hit_full, hit_fly = false, false
+      ctx.heavy_attack(self, 0.6, {
+        check_fn = function()
+          if ctx.is_e_forte_full(self) then
+            hit_full = true
+            return false
+          end
+          if ctx.flying(self) then
+            hit_fly = true
+            return false
+          end
+          return true
+        end,
+      })
+      if hit_fly then
+        return ZANI_STATE.INTERRUPTED
+      end
+      if hit_full or ctx.is_e_forte_full(self) then
         return ZANI_STATE.FORTE_FULL
       end
       wait_chair = 1.15
@@ -1283,6 +1327,7 @@ local function zani_try_liberation(self, ctx, wait_crisis)
 end
 
 M.zani = {
+  check_f_on_switch = false,
   reset_state = function(self)
     self.intro_motion_freeze_duration = 1.42
     self.liberation_time = -1
@@ -1298,6 +1343,13 @@ M.zani = {
     self.dodge_time = -1
     self.attack_breakthrough_time = -1
     self.check_f_on_switch = false
+  end,
+  wait_switch = function(self, ctx)
+    local nf_left = ((self.nightfall_time or -1) > 0) and (2.2 - ctx.elapsed_freeze(self.nightfall_time, true)) or 0
+    if self.has_intro and nf_left > 0 and zani_liberation_time_left(self, ctx) >= 2 then
+      return true
+    end
+    return false
   end,
   get_switch_priority = function(self, ctx, _current_char, has_intro, _target_low_con)
     if self.in_liberation then
@@ -1407,7 +1459,7 @@ local function ciaccona_judge_forte(self, ctx)
   if ctx.is_mouse_forte_full(self) then
     return 3
   end
-  return count_forte_segments(ctx, CIACCONA_FORTE_BOX, CIACCONA_FORTE_COLOR, 3, true, 0.08)
+  return count_forte_segments(ctx, CIACCONA_FORTE_BOX, CIACCONA_FORTE_COLOR, 3, true, 12, 14, 100)
 end
 
 -- 原 Python 使用 hasattr(Cartethyia, 'is_cartethyia') 存在类属性误判；这里按实例小卡状态判定快切
@@ -1437,6 +1489,12 @@ M.ciaccona = {
     self.in_liberation = false
     self.cartethyia = nil
     self.outrotime = -1
+    self.recital_on_field = false
+  end,
+  skip_combat_check = function(self, ctx)
+    return elapsed_if_set(ctx, self.last_liberation, false) < 2.0
+  end,
+  switch_out = function(self, _ctx)
     self.recital_on_field = false
   end,
   get_switch_priority = function(self, ctx, _current_char, _has_intro, _target_low_con)
@@ -1499,16 +1557,15 @@ M.ciaccona = {
           end
         end
       end
-      ctx.heavy_click_forte(self)
+      ctx.heavy_click_forte(self, function() return ctx.is_mouse_forte_full(self) end)
       wait_flag = true
     end
     if ctx.liberation_available(self) then
       if wait_flag then
         ctx.sleep(400)
       end
-      -- 按下大招即标记留场演奏（即使动画检测超时也可能已放出）
-      self.recital_on_field = true
       if ctx.click_liberation(self) then
+        self.recital_on_field = true
         self.in_liberation = true
         if self.attribute == 2 then
           ctx.continues_click(self, "a", 0.6, 0.05)
@@ -1531,12 +1588,16 @@ local function cartethyia_set_form(self, is_small)
   self.intro_motion_freeze_duration = is_small and 0.6 or 0.78
 end
 
--- 未收录剑印模板时 find_one 返回 nil，保留形态跟踪值避免误判为常驻大卡
+local CARTETHYIA_TOP_HALF_CROP = { x = 0, y = 0, w = 1, h = 0.5 }
+
+-- 1:1 对齐 Cartethyia.py:189-194：sword3 模板只取上半 50% 匹配，未命中直接复位为大卡
 local function cartethyia_is_small(self, ctx)
-  if ctx.find_one("forte_cartethyia_sword3", { threshold = 0.5 }) then
-    cartethyia_set_form(self, true)
-  end
-  return self.is_cartethyia ~= false
+  local hit = ctx.find_one("forte_cartethyia_sword3", {
+    threshold = 0.5,
+    template_crop = CARTETHYIA_TOP_HALF_CROP,
+  })
+  cartethyia_set_form(self, hit ~= nil)
+  return self.is_cartethyia == true
 end
 
 local function cartethyia_is_lib_big_available(self, ctx)
@@ -1571,8 +1632,11 @@ local function cartethyia_is_mid_air_attack_available(self, ctx)
   if self.is_cartethyia == false then
     return false
   end
-  -- ctx 不提供灰度均值/标准差，改用亮白像素占比近似判定空格提示
-  return ctx.color_percent(CARTETHYIA_SPACE_BOX, char_db.FORTE_WHITE_COLOR) > 0.15
+  local st_gray = ctx.gray_stats(CARTETHYIA_SPACE_BOX)
+  if st_gray ~= nil then
+    return (st_gray.mean or 0) > 190 and (st_gray.std_dev or st_gray.std or 999) < 45
+  end
+  return false
 end
 
 local function cartethyia_try_mid_air_attack(self, ctx, timeout)
@@ -1620,12 +1684,18 @@ local function cartethyia_acquire_missing_buffs(self, ctx)
   end
   local has_perform_action = not (buffs.sword2 and buffs.sword3)
   if not buffs.sword2 then
-    local try_once = ctx.find_one("forte_cartethyia_sword2", { threshold = 0.85 }) ~= nil
+    local try_once = ctx.find_one("forte_cartethyia_sword2", {
+      threshold = 0.85,
+      template_crop = CARTETHYIA_TOP_HALF_CROP,
+    }) ~= nil
     local time_out = try_once and (ctx.is_first_engage(self) and 2.5 or 2.0) or 3.5
     local start_t = ctx.now()
     local interrupt_handled = false
     while not ctx.is_done() and (ctx.now() - start_t) < time_out do
-      if not try_once and ctx.find_one("forte_cartethyia_sword2", { threshold = 0.85 }) then
+      if not try_once and ctx.find_one("forte_cartethyia_sword2", {
+        threshold = 0.85,
+        template_crop = CARTETHYIA_TOP_HALF_CROP,
+      }) then
         break
       end
       if not interrupt_handled and ctx.flying(self) then
@@ -1653,8 +1723,11 @@ local function cartethyia_acquire_missing_buffs(self, ctx)
   end
   if not buffs.sword1 then
     if not ctx.find_one("forte_cartethyia_sword1", { threshold = 0.9 }) then
-      -- 安全定长重击替代裸 mouse_down/mouse_up，防蓄力中断或卡键
-      ctx.heavy_attack(self, 1.5)
+      ctx.heavy_attack(self, 1.5, {
+        check_fn = function()
+          return ctx.find_one("forte_cartethyia_sword1", { threshold = 0.9 }) == nil
+        end,
+      })
     end
   end
   if not buffs.sword1 and not buffs.sword2 and not buffs.sword3 then
@@ -1757,8 +1830,8 @@ M.cartethyia = {
       local key = ctx.keys["switch" .. tostring(next_idx)] or tostring(next_idx)
       local start_t = ctx.now()
       while not ctx.is_done() and (ctx.now() - start_t) < 6.0 do
-        local cur = ctx.get_current_char()
-        if cur and cur.id ~= self.id then
+        local in_team, cur_slot = ctx.is_in_team()
+        if in_team and cur_slot ~= self.index then
           break
         end
         ctx.press(key, 200)
@@ -1818,7 +1891,7 @@ local function lupa_judge_forte(self, ctx)
   if not ctx.is_forte_full(self) then
     return 0
   end
-  return count_forte_segments(ctx, LUPA_FORTE_BOX, LUPA_RED_COLOR, 2, true, 0.08)
+  return count_forte_segments(ctx, LUPA_FORTE_BOX, LUPA_RED_COLOR, 2, true, 19, 21, 400)
 end
 
 local function lupa_res_wolf(self, ctx, timeout)
@@ -1867,6 +1940,7 @@ local function lupa_consume_forte(self, ctx, in_outro)
 end
 
 M.lupa = {
+  check_f_on_switch = false,
   reset_state = function(self)
     self.wolf = false
     self.check_f_on_switch = false

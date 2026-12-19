@@ -12,17 +12,11 @@ local M = {}
 -- 通用 BaseChar.click_liberation 的默认 wait_if_cd_ready（combat.lua 默认为 0）
 local BASE_LIB_WAIT_CD = 0.1
 
--- 消耗重击型回路：优先走 mouse_forte 检测与 heavy_click_forte；若模板命中但通用 forte_full 未命中则补短重击
+-- 消耗重击型回路：1:1 对齐 BaseChar.heavy_click_forte(self.is_mouse_forte_full)
 local function heavy_click_mouse_forte(self, ctx)
-  if not ctx.is_mouse_forte_full(self) then
-    return false
-  end
-  if ctx.heavy_click_forte(self) then
-    return true
-  end
-  ctx.heavy_attack(self, 0.8)
-  ctx.sleep(50)
-  return true
+  return ctx.heavy_click_forte(self, function()
+    return ctx.is_mouse_forte_full(self)
+  end)
 end
 
 -- 通用 BaseChar.do_perform（供 Chixia / Calcharo 复用）
@@ -106,56 +100,40 @@ local YANGYANG_SP_RELEASE_DELAY_MS = 100
 
 M.yangyang_sp = {
   do_perform = function(self, ctx)
-    local base_dur = self.has_intro and YANGYANG_SP_INTRO_DURATION or YANGYANG_SP_PERFORM_DURATION
-    local duration = base_dur
-    local max_duration = base_dur + 4.0
+    local duration = self.has_intro and YANGYANG_SP_INTRO_DURATION or YANGYANG_SP_PERFORM_DURATION
     local start_t = ctx.now()
     local res_ready_at = 0
     local echo_used = false
-    local lib_extensions = 0
 
-    -- 用分段 ctx.heavy_attack 替代裸 mouse_down/mouse_up，避免取消或异常时卡键
-    while not ctx.is_done()
-      and ctx.elapsed_freeze(start_t) < duration
-      and (ctx.now() - start_t) < (max_duration + 12.0) do
-      if ctx.liberation_available(self) then
-        if ctx.click_liberation(self, { send_click = false, wait_if_cd_ready = 0 }) then
-          -- 限制延长次数，避免演练模式或误识别时无限拉长站场时间
-          if lib_extensions < 2 then
-            duration = math.min(max_duration, duration + 2.0)
-            lib_extensions = lib_extensions + 1
+    -- 1:1 对齐 YangYangSp.py:27-55：持续按住左键，R/E/Q 触发时才按需松开处理
+    local ok_yy, err_yy = pcall(function()
+      ctx.mouse_down("left")
+      while not ctx.is_done() and ctx.elapsed_freeze(start_t) < duration do
+        if ctx.liberation_available(self) then
+          if ctx.click_liberation(self, { send_click = false, wait_if_cd_ready = 0 }) then
+            duration = duration + 2.0
+            res_ready_at = 0
           end
+        elseif ctx.resonance_available(self) then
+          local now = ctx.now()
+          if res_ready_at == 0 then
+            res_ready_at = now
+          end
+          if (now - res_ready_at) > 0.2 then
+            ctx.click_resonance(self, { send_click = false, time_out = 1 })
+          end
+        elseif not echo_used then
+          res_ready_at = 0
+          echo_used = ctx.click_echo(self, { time_out = 0 })
+        else
           res_ready_at = 0
         end
-      elseif ctx.resonance_available(self) then
-        local now = ctx.now()
-        if res_ready_at == 0 then
-          res_ready_at = now
-        end
-        if (now - res_ready_at) > 0.2 then
-          ctx.click_resonance(self, { send_click = false, time_out = 1 })
-          res_ready_at = 0
-        end
-      elseif not echo_used then
-        res_ready_at = 0
-        echo_used = ctx.click_echo(self, { time_out = 0 })
-      else
-        res_ready_at = 0
-      end
-
-      local remain = duration - ctx.elapsed_freeze(start_t)
-      if remain <= 0 then
-        break
-      end
-      local hold_sec = math.min(remain, res_ready_at > 0 and 0.22 or 0.35)
-      if hold_sec >= 0.08 then
-        ctx.heavy_attack(self, hold_sec)
-      else
         ctx.sleep(50)
       end
-    end
+    end)
+    ctx.mouse_up("left")
+    if not ok_yy then error(err_yy) end
 
-    -- 松开长按后短暂停顿收招，避免后续角色误读共享长动作条
     ctx.sleep(YANGYANG_SP_RELEASE_DELAY_MS)
     ctx.switch_next_char(self)
   end,
@@ -225,11 +203,6 @@ local function suisui_perform_forte3_rotation(self, ctx)
       -- do_perform 统一负责切人，避免二次切人
       return
     end
-    -- 缺失 suisui_forte2/3 模板时，协奏已满则回退进入大招收尾阶段，避免空打满 26s
-    if not matched_forte and ctx.is_con_full(self) then
-      forte_ready = true
-      break
-    end
     ctx.click(0)
     ctx.cycle_sleep(self, SUISUI_ATTACK_INTERVAL)
   end
@@ -252,13 +225,8 @@ local function suisui_perform_forte3_rotation(self, ctx)
       end
     end
     if not skip_tick then
-      if ctx.is_con_full(self) then
-        if suisui_forte3_available(ctx) then
-          return
-        end
-        if not matched_forte and (liberation_clicked or ctx.elapsed_freeze(s2_start) >= 1.5) then
-          return
-        end
+      if ctx.is_con_full(self) and suisui_forte3_available(ctx) then
+        return
       end
       ctx.click(0.1)
     end
@@ -270,8 +238,13 @@ M.suisui = {
     self.last_forte3_switch = -1
     self.should_heavy = false
   end,
+  switch_out = function(self, _ctx)
+    local full_t = self.last_full_con_switch_time or -1
+    if full_t >= 0 and full_t > (self.last_forte3_switch or -1) then
+      self.last_forte3_switch = full_t
+    end
+  end,
   get_switch_priority = function(self, ctx, current_char, has_intro, _target_low_con)
-    -- 框架无 switch_out 钩子，回退读取满协奏切出时间戳
     local last_f3 = self.last_forte3_switch or -1
     if last_f3 < 0 then
       last_f3 = self.last_full_con_switch_time or -1
@@ -369,12 +342,12 @@ local function rover_short_electric_skill(self, ctx)
       return false
     end
     local start_t = ctx.now()
-    ctx.send_resonance_key(self)
+    ctx.send_resonance_key(self, 0.05)
     local consumed = ctx.wait_until(function()
       return ctx.elapsed_freeze(start_t) >= 1.5
         and (not ctx.is_forte_full(self))
         and (not ctx.is_e_forte_full(self))
-    end, 2.6, { interval = 0.2 })
+    end, 2.6, { settle_time = 0.2, interval = 0.06 })
     if consumed then
       self.last_res = ctx.now()
       return true
@@ -453,9 +426,9 @@ local function rover_perform_havoc(self, ctx)
 end
 
 local function rover_wind_flying(self, ctx)
-  -- ctx 未暴露 has_lavitator 且 edge_levitator 区域未收录时，回退用共鸣图标亮度判断滞空
-  if ctx.flying(self) then
-    return true
+  -- 1:1 对齐 Rover.py:214-226：有悬浮器时只信 ctx.flying()，不再用共鸣图标亮度误判滞空
+  if ctx.has_lavitator() then
+    return ctx.flying(self)
   end
   return ctx.current_resonance() > 0.15
 end
@@ -478,7 +451,7 @@ local function rover_wind_wait_down(self, ctx, check_forte_full)
     check_forte_full = true
   end
   if rover_wind_flying(self, ctx) then
-    if ctx.flying(self) then
+    if ctx.has_lavitator() then
       ctx.wait_down(self, true)
     else
       local last_click = -1

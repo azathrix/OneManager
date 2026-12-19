@@ -126,8 +126,7 @@ M.verina = {
         ctx.heavy_attack(self, VERINA_HEAVY_ATTACK_TIME)
         self.last_heavy = ctx.now()
       end
-      ctx.jump()
-      ctx.sleep(10)
+      ctx.jump(0.01)
       ctx.continues_normal_attack(self, VERINA_JUMP_ATTACK_TIME)
     end
 
@@ -155,11 +154,17 @@ local function shorekeeper_decide_teammate(self, ctx)
 end
 
 M.shorekeeper = {
+  check_f_on_switch = true,
+
   reset_state = function(self)
     self.outrotime = -1
     self.dodge_count = 0
     self.attribute = 0
     self.check_f_on_switch = true
+  end,
+
+  skip_combat_check = function(self, ctx)
+    return self.has_intro or ctx.flying(self)
   end,
 
   get_switch_priority = function(self, ctx, current_char, has_intro, _target_low_con)
@@ -172,16 +177,22 @@ M.shorekeeper = {
 
   do_perform = function(self, ctx)
     if self.has_intro then
-      ctx.sleep(100)
-      if not ctx.is_in_team() then
-        ctx.wait_in_team(4.0)
-      else
-        ctx.continues_normal_attack(self, 1.2)
-      end
+      ctx.set_skip_combat_check(true)
+      local ok, err = pcall(function()
+        ctx.sleep(100)
+        if not ctx.is_in_team() then
+          ctx.wait_in_team(4.0)
+        else
+          ctx.continues_normal_attack(self, 1.2)
+        end
+      end)
+      ctx.set_skip_combat_check(false)
+      if not ok then error(err) end
     end
 
     ctx.click_echo(self, { time_out = 0 })
     ctx.click_liberation(self, { wait_if_cd_ready = BASE_LIB_WAIT_CD })
+    -- 修复 OK-WW Bug #9：click_resonance 返回 bool（非恒真元组），未施放时才执行重击回路
     if not ctx.click_resonance(self, { send_click = true }) then
       heavy_click_mouse_forte(self, ctx)
     end
@@ -257,6 +268,7 @@ M.encore = {
       return
     end
 
+    -- 修复 OK-WW Bug #12：切出时不覆盖刚置位的 last_resonance，保留 can_resonance_step2(2s/4s) 判定
     if ctx.click_resonance(self, { send_click = true }) then
       if not encore_can_resonance_step2(self, ctx, 4.0) then
         self.last_resonance = ctx.now()
@@ -315,6 +327,8 @@ local function cantarella_resonance_available(self, ctx)
 end
 
 M.cantarella = {
+  check_f_on_switch = true,
+
   reset_state = function(self)
     self.last_heavy = -1
     self.check_f_on_switch = true
@@ -366,42 +380,50 @@ M.cantarella = {
       end
     end
 
-    -- 蜃境阶段：分段安全 heavy_attack 替代裸 mouse_down/mouse_up，防卡键
-    local loop_start = ctx.now()
-    local forte_delay = loop_start
+    -- 蜃境阶段：1:1 对齐 Cantarella.py:35-57，持续按住左键并按 1s 间隔松手复核（pcall 兜底抬起，配合引擎 HeldSet）
+    local forte_delay = ctx.now()
     local count = -0.1
-    while not ctx.is_done()
-      and elapsed_if_set(ctx, self.last_heavy) < 8.0
-      and (ctx.now() - loop_start) < 16.0
-      and not ctx.is_mouse_forte_full(self) do
-      local now = ctx.now()
-      if cantarella_resonance_available(self, ctx)
-        and ctx.click_resonance(self, { send_click = false, check_cd = true }) then
-        if not perform_under_outro then
-          ctx.switch_next_char(self)
-          return
+    local res_switched = false
+    local ok_m, err_m = pcall(function()
+      while not ctx.is_done()
+        and elapsed_if_set(ctx, self.last_heavy) < 8.0
+        and not ctx.is_mouse_forte_full(self) do
+        local now = ctx.now()
+        -- 修复 OK-WW Bug #9：click_resonance 返回 bool（非恒真元组）
+        if cantarella_resonance_available(self, ctx)
+          and ctx.click_resonance(self, { send_click = false }) then
+          if not perform_under_outro then
+            res_switched = true
+            break
+          end
         end
-      end
-      if not perform_under_outro
-        and ctx.need_fast_perform(self)
-        and elapsed_if_set(ctx, self.last_perform) > 1.1 then
-        break
-      end
-      if (now - forte_delay) > count then
-        ctx.sleep(200)
-        if ctx.is_done() then
+        if not perform_under_outro
+          and ctx.need_fast_perform(self)
+          and elapsed_if_set(ctx, self.last_perform) > 1.1 then
           break
         end
-        count = count + 1
+        if (now - forte_delay) > count then
+          ctx.mouse_up("left")
+          ctx.sleep(200)
+          if ctx.is_done() then
+            break
+          end
+          ctx.mouse_down("left")
+          count = count + 1
+        end
+        if cantarella_is_forte_full(self, ctx) then
+          forte_delay = ctx.now()
+        elseif (ctx.now() - forte_delay) > 0.5 then
+          break
+        end
+        ctx.sleep(50)
       end
-      ctx.heavy_attack(self, 0.45)
-      local after_now = ctx.now()
-      if cantarella_is_forte_full(self, ctx) then
-        forte_delay = after_now
-      elseif (after_now - forte_delay) > 0.5 then
-        break
-      end
-      ctx.sleep(50)
+    end)
+    ctx.mouse_up("left")
+    if not ok_m then error(err_m) end
+    if res_switched then
+      ctx.switch_next_char(self)
+      return
     end
 
     ctx.click_echo(self)
@@ -417,25 +439,28 @@ M.sanhua = {
     local sleep_time = 0.85
     ctx.sleep(20)
     local start_t = ctx.now()
-    ctx.wait_down(self, false)
-
-    -- 原版在 wait_down/大招/E 期间裸按 mouse_down 蓄力爆冰；改用安全 heavy_attack 替代
-    if ctx.click_liberation(self, { send_click = false, wait_if_cd_ready = BASE_LIB_WAIT_CD }) then
-      liber_clicked = true
-      sleep_time = sleep_time + 0.1
-      ctx.sleep(150)
-    elseif ctx.resonance_available(self) then
-      ctx.click_resonance(self, { send_click = false })
-      start_t = ctx.now()
-      ctx.sleep(100)
-    end
-
-    local rem = sleep_time - ctx.elapsed_freeze(start_t)
-    if rem > 0 then
-      ctx.heavy_attack(self, math.max(0.35, rem))
-    else
-      ctx.heavy_attack(self, 0.35)
-    end
+    -- 1:1 对齐 Sanhua.py:12-28：在 wait_down/大招/E 期间持续预蓄力左键（pcall 兜底抬起）
+    local ok_s, err_s = pcall(function()
+      ctx.mouse_down("left")
+      ctx.wait_down(self, false)
+      if ctx.click_liberation(self, { send_click = false, wait_if_cd_ready = BASE_LIB_WAIT_CD }) then
+        liber_clicked = true
+        sleep_time = sleep_time + 0.1
+        ctx.sleep(150)
+      elseif ctx.resonance_available(self) then
+        ctx.mouse_up("left")
+        ctx.click_resonance(self, { send_click = false })
+        start_t = ctx.now()
+        ctx.mouse_down("left")
+        ctx.sleep(100)
+      end
+      local rem = sleep_time - ctx.elapsed_freeze(start_t)
+      if rem > 0 then
+        ctx.sleep(math.floor(rem * 1000))
+      end
+    end)
+    ctx.mouse_up("left")
+    if not ok_s then error(err_s) end
 
     ctx.sleep(800)
     if liber_clicked then

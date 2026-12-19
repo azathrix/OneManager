@@ -18,13 +18,15 @@ local function make_box(ref_w, ref_h, x1, y1, x2, y2)
   }
 end
 
---- 分段色块测量（替代 OpenCV/FFT calculate_forte_num）：从右向左扫描 num 段，返回最右侧命中段序号（0..num）。
-local function measure_segmented_forte(ctx, color_range, box, num, min_pct)
+--- 1:1 对齐 OK-WW calculate_forte_num（使用 om.vision.color_projection + DFT 频谱峰值/振幅判据）。
+local function measure_segmented_forte(ctx, color_range, box, num, min_freq, max_freq, min_amp)
   if not ctx.is_real_mode then
     return 0
   end
-  local threshold = min_pct or 0.08
   local seg_w = box.w / num
+  local f_lo = tonumber(min_freq) or 9
+  local f_hi = tonumber(max_freq) or 11
+  local amp_th = tonumber(min_amp) or 100
   for i = num, 1, -1 do
     local seg_box = {
       x = box.x + (i - 1) * seg_w,
@@ -32,7 +34,8 @@ local function measure_segmented_forte(ctx, color_range, box, num, min_pct)
       w = seg_w,
       h = box.h,
     }
-    if ctx.color_percent(seg_box, color_range) >= threshold then
+    local freq, amp = ctx.dft_peak_count(seg_box, color_range, 1, nil, nil)
+    if (freq >= f_lo and freq <= f_hi) or (amp >= amp_th) then
       return i
     end
   end
@@ -115,33 +118,47 @@ local function hsin_lib(self, ctx, after_heavy)
 end
 
 local function hsin_heavy_wait_highlight_down(self, ctx, time_out, protect_animation)
-  if protect_animation then
-    self.h2_guard_until = ctx.now() + 4.0
-  end
   local hold_ms = math.max(120, math.floor((tonumber(time_out) or 1.2) * 1000))
   local confirmed = true
   if ctx.is_real_mode then
     local gone_since = nil
     local cleared = false
-    -- 1:1 对应 Hsin.py:211-225：安全长按左键，检测到 hsin_h1/h2 消失满 0.25s 立刻松开，不再盲按满 1.2s+0.45s
-    ctx.hold_attack(hold_ms, function()
-      if hsin_heavy_available(self, ctx) == 0 then
-        local now = ctx.now()
-        if gone_since == nil then
-          gone_since = now
-        end
-        if (now - gone_since) >= 0.25 then
-          cleared = true
-          return false
-        end
-      else
-        gone_since = nil
+    -- 1:1 对齐 Hsin.py:211-225：先 mouse_down 再置位 h2_guard_until，检测到消失满 0.25s 立刻松手
+    local ok_h, err_h = pcall(function()
+      ctx.mouse_down("left")
+      if protect_animation then
+        self.h2_guard_until = ctx.now() + 4.0
       end
-      return true
+      local start_h = ctx.now()
+      while not ctx.is_done() and (ctx.now() - start_h) < (hold_ms / 1000.0) do
+        if hsin_heavy_available(self, ctx) == 0 then
+          local now = ctx.now()
+          if gone_since == nil then
+            gone_since = now
+          end
+          if (now - gone_since) >= 0.25 then
+            cleared = true
+            break
+          end
+        else
+          gone_since = nil
+        end
+        ctx.sleep(50)
+      end
     end)
+    ctx.mouse_up("left")
+    if not ok_h then
+      self.h2_guard_until = 0.0
+      error(err_h)
+    end
     confirmed = cleared
   else
-    ctx.hold_attack(hold_ms)
+    ctx.mouse_down("left")
+    if protect_animation then
+      self.h2_guard_until = ctx.now() + 4.0
+    end
+    ctx.sleep(hold_ms)
+    ctx.mouse_up("left")
   end
   if not confirmed then
     self.h2_guard_until = 0.0
@@ -260,6 +277,12 @@ M.hsin = {
     self.h2_completed = false
     self.h2_guard_until = 0.0
   end,
+  skip_combat_check = function(self, ctx)
+    if (self.h2_guard_until or 0) > 0 and ctx.now() >= self.h2_guard_until then
+      self.h2_guard_until = 0.0
+    end
+    return (self.h2_guard_until or 0) > 0
+  end,
   do_perform = function(self, ctx)
     self.lib2_cast_this_turn = false
     self.finisher_start = nil
@@ -289,30 +312,35 @@ local function suoming_forte_available(self, ctx)
 end
 
 local function suoming_hold_forte_resonance(self, ctx)
+  local res_key = (ctx.keys and ctx.keys.skill) or "E"
   local start_t = ctx.now()
-  local held_once = false
-  -- 分段安全长按 E，每段 2s，直至回路消失或到达 6s 上限
-  while not ctx.is_done()
-    and ctx.elapsed_freeze(start_t) < SUOMING_RESONANCE_HOLD_TIMEOUT
-    and (ctx.now() - start_t) < 12.0
-    and suoming_forte_available(self, ctx) do
-    if held_once then
-      ctx.sleep(100)
-    end
-    held_once = true
-    ctx.hold_resonance(self, 2.0)
-  end
-  -- 持续按住 E 至少 3s，随后继续按住等待共鸣技能就绪（至多 8s）
-  if not ctx.is_done() then
-    local post_start = ctx.now()
-    ctx.hold_resonance(self, 3.0 + SUOMING_RESONANCE_READY_TIMEOUT, function()
-      local el = ctx.now() - post_start
-      if el < 3.0 then
-        return true
+  local down = false
+  -- 1:1 对齐 Suoming.py:51-71：持续按住 E（每 2s 松抬重按防丢），回路消失后继续按住 3s 再等待就绪
+  local ok_sm, err_sm = pcall(function()
+    while not ctx.is_done()
+      and ctx.elapsed_freeze(start_t) < SUOMING_RESONANCE_HOLD_TIMEOUT
+      and suoming_forte_available(self, ctx) do
+      if down then
+        ctx.key_up(res_key)
+        ctx.sleep(100)
       end
-      return not ctx.resonance_available(self)
-    end)
-  end
+      ctx.key_down(res_key)
+      down = true
+      ctx.sleep(2000)
+    end
+    if not ctx.is_done() then
+      if not down then
+        ctx.key_down(res_key)
+        down = true
+      end
+      ctx.sleep(3000)
+      ctx.wait_until(function()
+        return ctx.resonance_available(self)
+      end, SUOMING_RESONANCE_READY_TIMEOUT, { interval = 0.09 })
+    end
+  end)
+  ctx.key_up(res_key)
+  if not ok_sm then error(err_sm) end
   ctx.click_echo(self)
   ctx.sleep(10)
 end
@@ -343,7 +371,7 @@ M.suoming = {
         ctx.click_echo(self, { time_out = 0 })
       end
       if dps then
-        ctx.click_resonance(self, { send_click = true, time_out = 0 })
+        ctx.click_resonance(self, { send_click = false, time_out = 1 })
       end
       suoming_perform_forte(self, ctx)
     else
@@ -414,7 +442,7 @@ local function lily_build_forte(self, ctx)
     if ctx.is_mouse_forte_full(self) or ctx.is_forte_full(self) then
       return true
     end
-    local clicked_e = ctx.click_resonance(self, { send_click = true, time_out = 0 })
+    local clicked_e = ctx.click_resonance(self, { send_click = false, time_out = 0.8 })
     if not clicked_e then
       ctx.click(0.1)
     end
@@ -433,7 +461,7 @@ local function lily_fill_concerto(self, ctx, target)
     if ctx.get_current_con(self) >= goal then
       return true
     end
-    local clicked_e = ctx.click_resonance(self, { send_click = true, time_out = 0 })
+    local clicked_e = ctx.click_resonance(self, { send_click = false, time_out = 0.8 })
     if not clicked_e then
       ctx.click(0.1)
     end
@@ -449,14 +477,17 @@ local function lily_perform_heavy(self, ctx)
     return true
   end
 
+  local held = false
+  local mode = nil
+  local finished = false
+
   local function wait_heavy_start()
     local gone_since = nil
-    local detected_mode = nil
-    local consumed_at = nil
+    local detected = nil
     local t0 = ctx.now()
     while not ctx.is_done() and (ctx.now() - t0) < LILY_HEAVY_START_TIMEOUT do
       if lily_heavy_in_progress(self, ctx) then
-        detected_mode = "flower"
+        detected = "flower"
         break
       end
       if (not ctx.is_mouse_forte_full(self)) and lily_on_field(self, ctx) then
@@ -465,78 +496,75 @@ local function lily_perform_heavy(self, ctx)
           gone_since = now
         end
         if (now - gone_since) >= LILY_HEAVY_PROMPT_GONE_SETTLE then
-          detected_mode = "alt"
-          consumed_at = gone_since
+          detected = "alt"
           break
         end
       else
         gone_since = nil
       end
-      -- 用安全短重击持续输入，替代裸 mouse_down
-      ctx.heavy_attack(self, 0.35)
+      ctx.sleep(50)
     end
-    return detected_mode, consumed_at
+    return detected, gone_since
   end
 
-  -- 首次尝试启动重击引导
-  if ctx.is_forte_full(self) then
-    ctx.heavy_click_forte(self)
-  end
-  local mode, consumed_at = wait_heavy_start()
-
-  -- 若重击被前摇吞掉且回路仍满，间隔 50ms 后重试一次
-  if mode == nil and ctx.wait_until(function()
-    return lily_heavy_still_ready(self, ctx)
-  end, LILY_HEAVY_RETRY_CHECK, { interval = 0.06 }) then
-    ctx.sleep(LILY_HEAVY_RETRY_GAP_MS)
-    if ctx.is_forte_full(self) then
-      ctx.heavy_click_forte(self)
-    end
+  -- 1:1 对齐 Lily.py:175-249：全程持续按住左键，吞按时松抬 50ms 重试一次
+  local ok_l, err_l = pcall(function()
+    ctx.mouse_down("left")
+    held = true
+    local consumed_at
     mode, consumed_at = wait_heavy_start()
-  end
-
-  if mode == nil then
-    return false
-  end
-
-  local finished = false
-  if mode == "alt" then
-    local alt_start = consumed_at or ctx.now()
-    local t_alt = ctx.now()
-    while not ctx.is_done() and (ctx.now() - t_alt) < (LILY_HEAVY_ALT_HOLD + 0.5) do
-      if lily_heavy_in_progress(self, ctx) then
-        mode = "flower"
-        break
-      end
-      local remain = LILY_HEAVY_ALT_HOLD - (ctx.now() - alt_start)
-      if remain <= 0 then
-        finished = true
-        break
-      end
-      ctx.heavy_attack(self, math.min(0.6, remain))
+    if mode == nil and ctx.wait_until(function()
+      return lily_heavy_still_ready(self, ctx)
+    end, LILY_HEAVY_RETRY_CHECK, { interval = 0.06 }) then
+      ctx.mouse_up("left")
+      held = false
+      ctx.sleep(LILY_HEAVY_RETRY_GAP_MS)
+      ctx.mouse_down("left")
+      held = true
+      mode, consumed_at = wait_heavy_start()
     end
-  end
-
-  if mode == "flower" then
-    local t_fl = ctx.now()
-    local gone_since = nil
-    while not ctx.is_done() and (ctx.now() - t_fl) < LILY_HEAVY_TIMEOUT do
-      if not lily_heavy_in_progress(self, ctx) then
-        local now = ctx.now()
-        if gone_since == nil then
-          gone_since = now
+    if mode == nil then
+      return
+    end
+    if mode == "alt" then
+      local alt_start = consumed_at or ctx.now()
+      local t_alt = ctx.now()
+      while not ctx.is_done() and (ctx.now() - t_alt) < (LILY_HEAVY_ALT_HOLD + 0.5) do
+        if lily_heavy_in_progress(self, ctx) then
+          mode = "flower"
+          break
         end
-        if (now - gone_since) >= 0.15 then
+        if (ctx.now() - alt_start) >= LILY_HEAVY_ALT_HOLD then
           finished = true
           break
         end
         ctx.sleep(50)
-      else
-        gone_since = nil
-        ctx.heavy_attack(self, 0.45)
       end
     end
+    if mode == "flower" then
+      local t_fl = ctx.now()
+      local gone_since = nil
+      while not ctx.is_done() and (ctx.now() - t_fl) < LILY_HEAVY_TIMEOUT do
+        if not lily_heavy_in_progress(self, ctx) then
+          local now = ctx.now()
+          if gone_since == nil then
+            gone_since = now
+          end
+          if (now - gone_since) >= 0.15 then
+            finished = true
+            break
+          end
+        else
+          gone_since = nil
+        end
+        ctx.sleep(50)
+      end
+    end
+  end)
+  if held then
+    ctx.mouse_up("left")
   end
+  if not ok_l then error(err_l) end
 
   if finished then
     ctx.sleep(700)
@@ -548,6 +576,9 @@ M.lily = {
   reset_state = function(self)
     self.slumberland_start = 0.0
     self.slumberland_block = LILY_SLUMBERLAND_DURATION
+  end,
+  skip_combat_check = function(_self, ctx)
+    return lily_in_slumberland(ctx)
   end,
   get_switch_priority = function(self, ctx, _current_char, has_intro, _target_low_con)
     if lily_slumberland_block_active(self, ctx) and (
@@ -588,7 +619,16 @@ M.lily = {
     elseif not lily_slumberland_block_active(self, ctx) then
       lily_arm_slumberland_block(self, ctx, LILY_SLUMBERLAND_SIGHTING_BLOCK)
     end
-    ctx.switch_next_char(self)
+    if lily_slumberland_block_active(self, ctx) then
+      ctx.set_skip_combat_check(true)
+      local ok_sw, err_sw = pcall(function()
+        ctx.switch_next_char(self)
+      end)
+      ctx.set_skip_combat_check(false)
+      if not ok_sw then error(err_sw) end
+    else
+      ctx.switch_next_char(self)
+    end
   end,
 }
 
@@ -625,10 +665,7 @@ local function camellya_ephemeral_ready(ctx)
   if not ctx.is_real_mode then
     return false
   end
-  if ctx.ring_coverage(CAMELLYA_RES_BOX, CAMELLYA_EPHEMERAL_RING_OPTS) > 0.1 then
-    return true
-  end
-  return ctx.color_percent(CAMELLYA_RES_BOX, CAMELLYA_RED_COLOR) > 0.03
+  return ctx.ring_coverage(CAMELLYA_RES_BOX, CAMELLYA_EPHEMERAL_RING_OPTS) > 0.1
 end
 
 local function camellya_ephemeral_cast(self, ctx)
@@ -685,30 +722,35 @@ local function camellya_heavy_attack(self, ctx, duration, until_con_full)
   local freeze_forte_check = false
   local freeze_forte_time = 0
   local start_t = ctx.now()
-  while not ctx.is_done() and (ctx.now() - start_t) < duration do
-    local forte = camellya_get_forte(ctx, false)
-    if (until_con_full and ctx.is_con_full(self)) or (ctx.is_real_mode and forte >= 0 and forte <= 0.01) then
-      break
-    end
-    local remain = duration - (ctx.now() - start_t)
-    if remain <= 0 then
-      break
-    end
-    ctx.heavy_attack(self, math.min(0.6, remain), { until_con_full = until_con_full })
-    if freeze_forte_check and (ctx.now() - freeze_forte_time) >= 0.2 then
-      freeze_forte_check = false
-    end
-    if not freeze_forte_check then
-      local retry, err = camellya_should_retry_heavy(self, ctx, false)
-      if err then
-        freeze_forte_check = true
-        freeze_forte_time = ctx.now()
-      elseif retry then
-        ctx.sleep(100)
+  -- 1:1 对齐 Camellya.py:283-304：持续按住左键，回路停滞时主动松抬 100ms 再重按
+  local ok_ch, err_ch = pcall(function()
+    ctx.mouse_down("left")
+    while not ctx.is_done() and (ctx.now() - start_t) < duration do
+      local forte = camellya_get_forte(ctx, false)
+      if (until_con_full and ctx.is_con_full(self)) or (ctx.is_real_mode and forte >= 0 and forte <= 0.01) then
+        break
       end
+      if freeze_forte_check and (ctx.now() - freeze_forte_time) >= 0.2 then
+        freeze_forte_check = false
+      end
+      if not freeze_forte_check then
+        local retry, err = camellya_should_retry_heavy(self, ctx, false)
+        if err then
+          freeze_forte_check = true
+          freeze_forte_time = ctx.now()
+        elseif retry then
+          ctx.mouse_up("left")
+          ctx.sleep(100)
+          ctx.mouse_down("left")
+          ctx.sleep(100)
+        end
+      end
+      ctx.sleep(50)
     end
-  end
-  ctx.sleep(100)
+    ctx.sleep(100)
+  end)
+  ctx.mouse_up("left")
+  if not ok_ch then error(err_ch) end
   self.waiting_for_forte_drop = false
 end
 
@@ -751,62 +793,85 @@ M.camellya = {
     local overall_start = ctx.now()
     local budding_start_time = overall_start
     local budding = false
+    local heavy_att = false
+    local early_exit = false
     local freeze_forte_check = false
     local freeze_forte_time = 0
     self.last_forte = 0
     self.waiting_for_forte_drop = false
 
-    while not ctx.is_done()
-      and (ctx.now() - overall_start) < 16.0
-      and ((ctx.now() - budding_start_time) < loop_time
-        or ctx.find_one("camellya_budding", { threshold = 0.7 }) ~= nil) do
-      if not budding then
-        if camellya_ephemeral_ready(ctx) and ctx.is_con_full(self) then
-          camellya_ephemeral_cast(self, ctx)
-          budding = true
-        else
-          ctx.click(0.1)
-          local current_con = ctx.get_current_con(self)
-          if current_con < 0.82 then
-            if not ctx.is_con_full(self) then
-              camellya_click_echo(self, ctx)
-              ctx.switch_next_char(self)
-              return
-            elseif loop_time < 3.1 then
-              loop_time = loop_time + 1.0
+    local ok_cb, err_cb = pcall(function()
+      while not ctx.is_done()
+        and (ctx.now() - overall_start) < 16.0
+        and ((ctx.now() - budding_start_time) < loop_time
+          or ctx.find_one("camellya_budding", { threshold = 0.7 }) ~= nil) do
+        if not budding then
+          if camellya_ephemeral_ready(ctx) and ctx.is_con_full(self) then
+            camellya_ephemeral_cast(self, ctx)
+            budding = true
+          else
+            ctx.click(0.1)
+            local current_con = ctx.get_current_con(self)
+            if current_con < 0.82 then
+              if not ctx.is_con_full(self) then
+                early_exit = true
+                break
+              elseif loop_time < 3.1 then
+                loop_time = loop_time + 1.0
+              end
+            end
+          end
+          if budding then
+            budding_start_time = ctx.now()
+            loop_time = 5.1
+          end
+        end
+
+        if budding then
+          if not heavy_att then
+            heavy_att = true
+            ctx.mouse_down("left")
+          end
+          if (ctx.now() - budding_start_time) < 1.5 and ctx.liberation_available(self) then
+            if ctx.click_liberation(self, { wait_if_cd_ready = 0.1 }) and heavy_att then
+              ctx.mouse_up("left")
+              ctx.sleep(200)
+              ctx.mouse_down("left")
+            end
+          end
+          if freeze_forte_check and (ctx.now() - freeze_forte_time) >= 0.2 then
+            freeze_forte_check = false
+          end
+          if not freeze_forte_check and heavy_att then
+            local retry, err = camellya_should_retry_heavy(self, ctx, true)
+            if err then
+              freeze_forte_check = true
+              freeze_forte_time = ctx.now()
+            elseif retry then
+              ctx.mouse_up("left")
+              ctx.sleep(100)
+              ctx.mouse_down("left")
+              ctx.sleep(100)
             end
           end
         end
-        if budding then
-          budding_start_time = ctx.now()
-          loop_time = 5.1
-        end
+        ctx.sleep(50)
       end
-
-      if budding then
-        if (ctx.now() - budding_start_time) < 1.5 and ctx.liberation_available(self) then
-          if ctx.click_liberation(self) then
-            ctx.sleep(200)
-          end
-        end
-        ctx.heavy_attack(self, 0.55)
-        if freeze_forte_check and (ctx.now() - freeze_forte_time) >= 0.2 then
-          freeze_forte_check = false
-        end
-        if not freeze_forte_check then
-          local retry, err = camellya_should_retry_heavy(self, ctx, true)
-          if err then
-            freeze_forte_check = true
-            freeze_forte_time = ctx.now()
-          elseif retry then
-            ctx.sleep(100)
-          end
-        end
-      end
-      ctx.sleep(50)
+    end)
+    if heavy_att then
+      ctx.mouse_up("left")
     end
+    if not ok_cb then error(err_cb) end
 
     self.waiting_for_forte_drop = false
+    if early_exit then
+      camellya_click_echo(self, ctx)
+      ctx.switch_next_char(self)
+      return
+    end
+    if heavy_att then
+      ctx.sleep(100)
+    end
     if budding then
       ctx.click_resonance(self)
       ctx.sleep(100)
@@ -827,7 +892,7 @@ local function carlotta_get_forte(self, ctx)
     self.forte = 4
     return 4
   end
-  self.forte = measure_segmented_forte(ctx, CARLOTTA_FORTE_COLOR, CARLOTTA_FORTE_BOX, 4, 0.08)
+  self.forte = measure_segmented_forte(ctx, CARLOTTA_FORTE_COLOR, CARLOTTA_FORTE_BOX, 4, 9, 11, 100)
   return self.forte
 end
 
@@ -841,6 +906,11 @@ end
 
 local function carlotta_decide_teammate(self, ctx)
   self.press_w = 0
+  local tname = ctx.task_name()
+  if tname == "farm-echo" or tname == "🌀 Farm 4C Echo in Dungeon/World" then
+    self.press_w = 1
+    return
+  end
   local team = ctx.chars()
   if type(team) == "table" then
     for _, c in ipairs(team) do
@@ -859,7 +929,14 @@ end
 
 local function carlotta_click_liberation(self, ctx)
   if self.press_w == 1 then
-    ctx.hold_key("w", 0.25)
+    local clicked = false
+    local ok_w, err_w = pcall(function()
+      ctx.key_down("w")
+      clicked = ctx.click_liberation(self, { wait_if_cd_ready = 0, click_f = true }) == true
+    end)
+    ctx.key_up("w")
+    if not ok_w then error(err_w) end
+    return clicked
   end
   return ctx.click_liberation(self, { wait_if_cd_ready = 0, click_f = true }) == true
 end
@@ -1001,6 +1078,12 @@ M.carlotta = {
     end
     return P.NORMAL
   end,
+  wait_switch = function(self, ctx)
+    if self.has_intro and (self.switch_lock or -1) > 0 and ctx.elapsed_freeze(self.switch_lock, true) < 2.5 then
+      return true
+    end
+    return false
+  end,
   do_perform = function(self, ctx)
     if (self.press_w or -1) == -1 then
       carlotta_decide_teammate(self, ctx)
@@ -1052,7 +1135,7 @@ local function changli_judge_forte(self, ctx)
   if ctx.is_mouse_forte_full(self) then
     return 4
   end
-  return measure_segmented_forte(ctx, CHANGLI_RED_COLOR, CHANGLI_FORTE_BOX, 4, 0.08)
+  return measure_segmented_forte(ctx, CHANGLI_RED_COLOR, CHANGLI_FORTE_BOX, 4, 9, 11, 400)
 end
 
 local function changli_flick_resonance(self, ctx, time_out, send_click)
@@ -1082,23 +1165,67 @@ local function changli_liberation_and_heavy(self, ctx, con_less_than, send_click
   if con_less_than and con_less_than > 0 and ctx.get_current_con(self) > con_less_than then
     return false
   end
-  local clicked = ctx.click_liberation(self, {
-    con_less_than = con_less_than or -1,
-    send_click = send_click == true,
-    wait_if_cd_ready = wait_if_cd_ready or 0,
-  }) == true
-  if clicked then
-    -- 大招演出结束后立刻接满离火重击（焚身以火）
-    ctx.wait_until(function()
-      return ctx.is_in_team() and ctx.is_mouse_forte_full(self)
-    end, 0.6, { interval = 0.06 })
-    if not heavy_click_mouse_forte(self, ctx) then
-      ctx.heavy_attack(self, 0.65)
-    end
-    ctx.wait_until(function()
-      return ctx.is_in_team() and not ctx.is_mouse_forte_full(self)
-    end, 0.6, { interval = 0.06 })
+  local start_t = ctx.now()
+  local last_click = 0
+  local clicked = false
+  local wait_cd = wait_if_cd_ready or 0
+  while not ctx.is_done() and (ctx.now() - start_t) < wait_cd and not ctx.liberation_available(self) and not ctx.has_cd(self, "liberation") do
+    if send_click then ctx.click(0.1) else ctx.sleep(60) end
   end
+  while not ctx.is_done() and ctx.liberation_available(self) and ctx.is_in_team() do
+    local now = ctx.now()
+    if (now - last_click) > 0.1 then
+      ctx.send_liberation_key(self)
+      if not clicked then
+        clicked = true
+        self.last_liberation = now
+      end
+      last_click = now
+    end
+    if (now - start_t) > 5.0 then
+      return false
+    end
+    ctx.sleep(60)
+  end
+  if clicked then
+    if ctx.wait_until(function() return not ctx.is_in_team() end, 0.4, { interval = 0.05 }) then
+      ctx.set_in_liberation(true)
+    else
+      ctx.set_in_liberation(false)
+      return false
+    end
+  else
+    return false
+  end
+  -- 1:1 对齐 Changli.py:137-161：演出 >1.5s 提前按住左键蓄力满离火，结束后立刻衔接重击并松手
+  local anim_t = ctx.now()
+  local hold = false
+  local ok_cl, err_cl = pcall(function()
+    while not ctx.is_done() and not ctx.is_in_team() do
+      ctx.set_in_liberation(true)
+      if send_click then ctx.click(0.1) end
+      if (ctx.now() - anim_t) > 1.5 and not hold then
+        ctx.mouse_down("left")
+        hold = true
+      end
+      if (ctx.now() - anim_t) > 7.0 then
+        break
+      end
+      ctx.sleep(60)
+    end
+    local dur = ctx.now() - anim_t
+    ctx.add_freeze_duration(anim_t, dur)
+    ctx.set_in_liberation(false)
+    if clicked then
+      ctx.wait_until(function() return ctx.is_in_team() and ctx.is_mouse_forte_full(self) end, 0.6, { interval = 0.06 })
+      ctx.wait_until(function() return ctx.is_in_team() and not ctx.is_mouse_forte_full(self) end, 0.6, { interval = 0.06 })
+    end
+  end)
+  ctx.set_in_liberation(false)
+  if hold then
+    ctx.mouse_up("left")
+  end
+  if not ok_cl then error(err_cl) end
   return clicked
 end
 
@@ -1232,7 +1359,7 @@ local function zhezhi_resonance_available(self, ctx)
 end
 
 local function zhezhi_judge_forte(self, ctx)
-  self.forte = measure_segmented_forte(ctx, ZHEZHI_FORTE_COLOR, ZHEZHI_FORTE_BOX, 3, 0.08)
+  self.forte = measure_segmented_forte(ctx, ZHEZHI_FORTE_COLOR, ZHEZHI_FORTE_BOX, 3, 12, 14, 100)
   return self.forte
 end
 
@@ -1250,24 +1377,29 @@ local function zhezhi_resonance_until_not_blue(self, ctx)
     ctx.sleep(50)
   end
   local jump_interval = ctx.now() + 0.4
-  while not ctx.is_done()
-    and zhezhi_resonance_available(self, ctx)
-    and zhezhi_resonance_blue(ctx)
-    and (ctx.now() - start_t) <= 4.0 do
-    ctx.send_resonance_key(self)
-    if ctx.need_fast_perform(self) and (ctx.now() - start_t) > 1.1 then
-      break
+  -- 1:1 对齐 Zhezhi.py:51-65：全程持续按住左键并穿插 E 与 0.4s 跳跃
+  local ok_zz, err_zz = pcall(function()
+    ctx.mouse_down("left")
+    while not ctx.is_done()
+      and zhezhi_resonance_available(self, ctx)
+      and zhezhi_resonance_blue(ctx)
+      and (ctx.now() - start_t) <= 4.0 do
+      ctx.send_resonance_key(self)
+      if ctx.need_fast_perform(self) and (ctx.now() - start_t) > 1.1 then
+        break
+      end
+      if ctx.is_con_full(self) and (self.char_carlotta == nil or zhezhi_con_lock(self, ctx)) then
+        break
+      end
+      if ctx.now() > jump_interval then
+        ctx.jump(0.01)
+        jump_interval = jump_interval + 0.4
+      end
+      ctx.sleep(40)
     end
-    if ctx.is_con_full(self) and (self.char_carlotta == nil or zhezhi_con_lock(self, ctx)) then
-      break
-    end
-    if ctx.now() > jump_interval then
-      ctx.jump()
-      jump_interval = jump_interval + 0.4
-    end
-    ctx.heavy_attack(self, 0.22)
-    ctx.sleep(40)
-  end
+  end)
+  ctx.mouse_up("left")
+  if not ok_zz then error(err_zz) end
 end
 
 local function zhezhi_do_perform_interlock(self, ctx)
@@ -1373,25 +1505,31 @@ local function jinhsi_handle_incarnation(self, ctx)
   local start_t = ctx.now()
   local animation_start = 0
   local last_op = "resonance"
-  while not ctx.is_done() and (ctx.now() - start_t) <= 6.0 do
-    if ctx.is_in_team() then
-      if last_op == "resonance" then
-        ctx.click(0.1)
-        last_op = "click"
+  ctx.set_in_liberation(true)
+  local ok_jh, err_jh = pcall(function()
+    while not ctx.is_done() and (ctx.now() - start_t) <= 6.0 do
+      if ctx.is_in_team() then
+        if last_op == "resonance" then
+          ctx.click(0.1)
+          last_op = "click"
+        else
+          ctx.send_resonance_key(self)
+          last_op = "resonance"
+        end
+        if animation_start ~= 0 then
+          break
+        end
       else
-        ctx.send_resonance_key(self)
-        last_op = "resonance"
+        if animation_start == 0 then
+          animation_start = ctx.now()
+        end
+        ctx.set_in_liberation(true)
       end
-      if animation_start ~= 0 then
-        break
-      end
-    else
-      if animation_start == 0 then
-        animation_start = ctx.now()
-      end
+      ctx.sleep(60)
     end
-    ctx.sleep(60)
-  end
+  end)
+  ctx.set_in_liberation(false)
+  if not ok_jh then error(err_jh) end
   if not ctx.click_echo(self) then
     ctx.click(0)
   end
@@ -1402,7 +1540,7 @@ end
 
 local function jinhsi_handle_intro(self, ctx)
   local start_t = ctx.now()
-  while not ctx.is_done() and (ctx.now() - start_t) < 6.0 do
+  while not ctx.is_done() and (ctx.now() - start_t) < 15.0 do
     local elapsed = ctx.now() - start_t
     if ctx.has_cd(self, "resonance") then
       if elapsed > 0.3 and elapsed < 1.5 then

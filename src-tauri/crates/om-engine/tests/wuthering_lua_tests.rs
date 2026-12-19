@@ -204,6 +204,123 @@ fn make_request(
     }
 }
 
+struct HudDuringCombatCapture {
+    is_combat: Box<dyn Fn() -> bool + Send>,
+    combat_frame: Frame,
+    post_frame: Frame,
+    next_id: u64,
+}
+
+impl om_engine::capture::CaptureBackend for HudDuringCombatCapture {
+    fn id(&self) -> &'static str {
+        "virtual"
+    }
+    fn open(&mut self, _target: &WindowTarget) -> EngineResult<()> {
+        Ok(())
+    }
+    fn capture(&mut self, _target: &WindowTarget) -> EngineResult<Frame> {
+        let mut f = if (self.is_combat)() {
+            self.combat_frame.clone()
+        } else {
+            self.post_frame.clone()
+        };
+        self.next_id += 1;
+        f.frame_id = self.next_id;
+        Ok(f)
+    }
+    fn diagnose(&mut self, _target: &WindowTarget) -> EngineResult<String> {
+        Ok("ok".into())
+    }
+    fn close(&mut self) {}
+}
+
+fn make_hud_frame(res: bool, echo: bool, lib: bool) -> Frame {
+    let (w, h) = (1920u32, 1080u32);
+    let mut frame = Frame::solid(w, h, [40, 40, 40], 1);
+    let mut paint = |x: f32, y: f32, rw: f32, rh: f32| {
+        let x0 = (x * w as f32).floor().max(0.0) as u32;
+        let y0 = (y * h as f32).floor().max(0.0) as u32;
+        let x1 = ((x + rw) * w as f32).ceil().min(w as f32) as u32;
+        let y1 = ((y + rh) * h as f32).ceil().min(h as f32) as u32;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let idx = ((py * w + px) * 4) as usize;
+                frame.bgra[idx] = 255;
+                frame.bgra[idx + 1] = 255;
+                frame.bgra[idx + 2] = 255;
+                frame.bgra[idx + 3] = 255;
+            }
+        }
+    };
+    if res {
+        paint(0.831, 0.863, 0.032, 0.057);
+    }
+    if echo {
+        paint(0.882, 0.863, 0.032, 0.057);
+    }
+    if lib {
+        paint(0.932, 0.857, 0.036, 0.065);
+    }
+    // 贴上真实的 2/3 号位队标模板与存活血条高亮像素，让 ui.is_in_team() 为 (true, 1, 3) 且 dead_slots 为空。
+    paint(0.915, 0.386, 0.040, 0.008);
+    paint(0.915, 0.508, 0.040, 0.008);
+    let pack = wuthering_pack_dir();
+    for (rel, nx, ny) in [
+        ("assets/templates/chars/char_2_text.png", 0.905208f32, 0.319444f32),
+        ("assets/templates/chars/char_3_text.png", 0.904688f32, 0.441667f32),
+    ] {
+        let bytes = fs::read(pack.join(rel)).unwrap();
+        let tpl = decode_png_to_frame(&bytes).unwrap();
+        let dst_x = (nx * w as f32).round() as u32;
+        let dst_y = (ny * h as f32).round() as u32;
+        for ty in 0..tpl.height {
+            for tx in 0..tpl.width {
+                let px = dst_x + tx;
+                let py = dst_y + ty;
+                if px < w && py < h {
+                    let s = ((ty * tpl.width + tx) * 4) as usize;
+                    let d = ((py * w + px) * 4) as usize;
+                    frame.bgra[d..d + 4].copy_from_slice(&tpl.bgra[s..s + 4]);
+                }
+            }
+        }
+    }
+    frame
+}
+
+fn hud_capture_until(
+    input_log: Arc<Mutex<Vec<InputEvent>>>,
+    trigger_vks: Vec<u16>,
+    res: bool,
+    echo: bool,
+    lib: bool,
+) -> Box<dyn om_engine::capture::CaptureBackend> {
+    Box::new(HudDuringCombatCapture {
+        is_combat: Box::new(move || {
+            !input_log.lock().unwrap().iter().any(|ev| {
+                matches!(ev, InputEvent::Key { vk, down: false } if trigger_vks.contains(vk))
+            })
+        }),
+        combat_frame: make_hud_frame(res, echo, lib),
+        post_frame: Frame::solid(1920, 1080, [40, 40, 40], 2),
+        next_id: 1,
+    })
+}
+
+fn hud_capture_when(
+    pred: impl Fn() -> bool + Send + 'static,
+    res: bool,
+    echo: bool,
+    lib: bool,
+) -> Box<dyn om_engine::capture::CaptureBackend> {
+    Box::new(HudDuringCombatCapture {
+        is_combat: Box::new(pred),
+        combat_frame: make_hud_frame(res, echo, lib),
+        post_frame: Frame::solid(1920, 1080, [40, 40, 40], 2),
+        next_id: 1,
+    })
+}
+
 fn fast_settings() -> Value {
     json!({
         "sampleIntervalMs": 10,
@@ -1308,7 +1425,10 @@ impl OcrRecognizer for CombatSettleOcr {
         if triggered {
             Ok(vec![ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.06)])
         } else {
-            Ok(vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)])
+            Ok(vec![
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
+            ])
         }
     }
 }
@@ -1322,20 +1442,21 @@ fn wuthering_combat_smart_rotation_and_custom_axis() {
         let vinput = Arc::new(VirtualInput::new());
         let input_log = vinput.log();
         let sink = Arc::new(RecordingSink::default());
-        // encore 首步动作是 liberation ('R' = 0x52)
+        // encore 1:1 OK-WW 首步先释放共鸣技能 ('E' = 0x45)
         let ocr = Arc::new(CombatSettleOcr {
             input_log: Arc::clone(&input_log),
-            trigger_vk: 0x52,
+            trigger_vk: 0x45,
         });
         let settings = json!({
             "sampleIntervalMs": 10,
             "stepTimeoutMs": 500,
             "combatMode": "smart",
+            "switchHealer": false,
             "slot1": "encore",
             "slot2": "sanhua",
             "slot3": "verina"
         });
-        let req = make_request(
+        let mut req = make_request(
             "lua-flow-v2",
             json!({
                 "taskRows": [{
@@ -1351,6 +1472,7 @@ fn wuthering_combat_smart_rotation_and_custom_axis() {
             Arc::clone(&sink),
             false,
         );
+        req.capture = hud_capture_until(Arc::clone(&input_log), vec![0x45], true, false, true);
         let res = run_package_task(&pkg, req).unwrap();
         assert!(res.success, "智能轮换战斗应在挑战成功后停止，实际：{}", res.message);
         assert!(res.message.contains("挑战成功"), "实际：{}", res.message);
@@ -1368,12 +1490,8 @@ fn wuthering_combat_smart_rotation_and_custom_axis() {
             "应触发入场中键锁敌：{events:?}"
         );
         assert!(
-            events.iter().any(|e| matches!(e, InputEvent::Key { vk: 0x31, down: false })),
-            "应切到 1 号位安可：{events:?}"
-        );
-        assert!(
-            events.iter().any(|e| matches!(e, InputEvent::Key { vk: 0x52, down: false })),
-            "应施放安可共鸣解放 R：{events:?}"
+            events.iter().any(|e| matches!(e, InputEvent::Key { vk: 0x45, down: false })),
+            "应施放安可共鸣技能 E：{events:?}"
         );
     }
 
@@ -1540,7 +1658,10 @@ impl OcrRecognizer for SimulationReplayOcr {
                 ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
             ],
-            5 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            5 => vec![
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
+            ],
             6 => vec![
                 ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
@@ -2046,7 +2167,10 @@ impl OcrRecognizer for ForgeryReplayOcr {
                 ocr_line("160/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
             ],
-            5 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            5 => vec![
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
+            ],
             6 => vec![
                 ocr_line("160/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
@@ -2156,7 +2280,10 @@ impl OcrRecognizer for TacetDoubleClaimReplayOcr {
                 ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
             ],
-            5 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            5 => vec![
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
+            ],
             6 => vec![
                 ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
@@ -2430,7 +2557,10 @@ impl OcrRecognizer for CultivationFarmReplayOcr {
                 ocr_line("160/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
             ],
-            5 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            5 => vec![
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
+            ],
             6 => vec![
                 ocr_line("160/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
@@ -2588,6 +2718,7 @@ impl OcrRecognizer for NightmareReplayOcr {
             4 => vec![
                 ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
                 ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
             ],
             _ => vec![
                 ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
@@ -2672,6 +2803,7 @@ impl OcrRecognizer for Farm4cReplayOcr {
             4 => vec![
                 ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
                 ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
             ],
             5 => vec![
                 ocr_line("UID 100000001", 0.86, 0.96, 0.12, 0.03),
@@ -2701,7 +2833,7 @@ fn wuthering_farm_nightmare_and_4c_absorb_without_spending_stamina() {
         let ocr = Arc::new(NightmareReplayOcr {
             input_log: Arc::clone(&input_log),
         });
-        let req = make_request(
+        let mut req = make_request(
             "lua-flow-v2",
             json!({
                 "taskRows": [{
@@ -2713,10 +2845,12 @@ fn wuthering_farm_nightmare_and_4c_absorb_without_spending_stamina() {
             }),
             fast_settings(),
             vinput,
-            ocr,
+            Arc::clone(&ocr) as Arc<dyn OcrRecognizer>,
             Arc::clone(&sink),
             false,
         );
+        let ocr_cap = Arc::clone(&ocr);
+        req.capture = hud_capture_when(move || ocr_cap.current_stage() == 4, true, true, false);
         let res = run_package_task(&pkg, req).unwrap();
         assert!(res.success, "残象聚落应跳过已完成项并吸收声骸，实际：{}", res.message);
 
@@ -2776,7 +2910,7 @@ fn wuthering_farm_nightmare_and_4c_absorb_without_spending_stamina() {
 
         let vars = collect_watch_vars(&sink);
         assert_eq!(vars.get("echo_4c_runs"), Some(&json!(1)));
-        assert_eq!(vars.get("echo_absorbed"), Some(&json!(1)));
+        assert_eq!(vars.get("echo_absorbed"), Some(&json!(1)), "events={:?} logs={:?}", input_log.lock().unwrap(), sink.events.lock().unwrap());
 
         let events = input_log.lock().unwrap();
         let pressed_f = events
@@ -3290,7 +3424,10 @@ impl OcrRecognizer for CultivationOverflowTacetOcr {
                 ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("开启挑战", 0.58, 0.52, 0.12, 0.04),
             ],
-            6 => vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)],
+            6 => vec![
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
+            ],
             7 => vec![
                 ocr_line("180/240", 0.80, 0.04, 0.10, 0.04),
                 ocr_line("挑战成功", 0.42, 0.20, 0.16, 0.05),
@@ -3379,7 +3516,10 @@ impl OcrRecognizer for TeamPresetOverrideCombatOcr {
                 ocr_line("退出副本", 0.30, 0.84, 0.12, 0.05),
             ])
         } else {
-            Ok(vec![ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03)])
+            Ok(vec![
+                ocr_line("Lv.90", 0.44, 0.91, 0.05, 0.03),
+                ocr_line("02:30", 0.47, 0.04, 0.06, 0.03),
+            ])
         }
     }
 }
@@ -3394,7 +3534,7 @@ fn wuthering_combat_uses_team_preset_and_char_script_override() {
         input_log: Arc::clone(&input_log),
     });
 
-    let req = make_request(
+    let mut req = make_request(
         "lua-flow-v2",
         json!({
             "taskRows": [{
@@ -3415,6 +3555,7 @@ fn wuthering_combat_uses_team_preset_and_char_script_override() {
             "team2Slot3": "verina",
             "team2Mode": "smart",
             "team2AutoLock": false,
+            "switchHealer": false,
             "charScriptOverrides": "encore=R,Q,E"
         }),
         vinput,
@@ -3422,6 +3563,7 @@ fn wuthering_combat_uses_team_preset_and_char_script_override() {
         Arc::clone(&sink),
         false,
     );
+    req.capture = hud_capture_until(Arc::clone(&input_log), vec![0x45], true, true, true);
     let res = run_package_task(&pkg, req).unwrap();
     assert!(
         res.success,
@@ -3444,9 +3586,6 @@ fn wuthering_combat_uses_team_preset_and_char_script_override() {
         "team2AutoLock=false 时不应发送鼠标中键锁敌：{events:?}"
     );
 
-    let key_1 = events
-        .iter()
-        .position(|e| matches!(e, InputEvent::Key { vk: 0x31, down: false }));
     let key_r = events
         .iter()
         .position(|e| matches!(e, InputEvent::Key { vk: 0x52, down: false }));
@@ -3457,14 +3596,11 @@ fn wuthering_combat_uses_team_preset_and_char_script_override() {
         .iter()
         .position(|e| matches!(e, InputEvent::Key { vk: 0x45, down: false }));
 
-    assert!(key_1.is_some(), "应切换至 1 号位（encore）：{events:?}");
     assert!(key_r.is_some(), "应按自定义角色脚本施放 R：{events:?}");
     assert!(key_q.is_some(), "应按自定义角色脚本施放 Q：{events:?}");
     assert!(key_e.is_some(), "应按自定义角色脚本施放 E：{events:?}");
     assert!(
-        key_1.unwrap() < key_r.unwrap()
-            && key_r.unwrap() < key_q.unwrap()
-            && key_q.unwrap() < key_e.unwrap(),
+        key_r.unwrap() < key_q.unwrap() && key_q.unwrap() < key_e.unwrap(),
         "应严格按覆盖脚本 encore=R,Q,E 的顺序执行：{events:?}"
     );
 }
@@ -3817,10 +3953,19 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
               if k == "available" then return calls % 2 == 1 end
               if k == "has_cd" then return false end
               if k == "box_highlighted" then return false end
-              if k == "color_percent" then return 0.2 end
+              if k == "color_percent" or k == "color_percent_ring" then return 0.2 end
+              if k == "color_projection" then return {{}} end
+              if k == "dft_peak_count" then return 0, 0 end
               if k == "ring_coverage" then return 0.5 end
               if k == "pixel_rgb" then return 255, 255, 255 end
               if k == "find_one" then return nil end
+              if k == "find_features" then return {{}} end
+              if k == "gray_stats" then return nil end
+              if k == "has_lavitator" then return false end
+              if k == "task_name" then return "" end
+              if k == "set_in_liberation" or k == "set_skip_combat_check" then return end
+              if k == "mouse_down" or k == "mouse_up" or k == "key_down" or k == "key_up" then return true end
+              if k == "use_tool_box" then return true end
               if k == "ocr_box" then return {{}} end
               if k == "current_resonance" or k == "current_echo" or k == "current_liberation" then return 0.5 end
               if k == "get_current_con" then return (calls > 20) and 1.0 or 0.4 end
@@ -3878,9 +4023,39 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
         char_logic.perform(team[1], short_ctx)
       end
 
-      -- 校验 ui.has_no_target(nil) 安全返回 false、chars.list() 全 59 项同步及新增接口
-      local chars_mod = require("chars")
-      assert(#chars_mod.list() == 59, "chars.list() 应包含 generic + 全 58 名角色，实际 " .. tostring(#chars_mod.list()))
+      -- 校验已移除旧 chars.lua 双轨表、ui.has_no_target(nil) 安全返回 false 及新增接口
+      local char_db_mod = require("char_db")
+      assert(#char_db_mod.ENTRIES == 58, "char_db.ENTRIES 应包含全 58 名角色，实际 " .. tostring(#char_db_mod.ENTRIES))
+      assert(not pcall(require, "chars"), "旧 chars.lua 双轨表应已删除")
+      assert(char_logic.should_check_f_on_switch({{ id = "zani", is_healer = false }}) == false, "zani 切人应禁用 F 击破")
+      assert(char_logic.should_check_f_on_switch({{ id = "lupa", is_healer = false }}) == false, "lupa 切人应禁用 F 击破")
+      assert(char_logic.should_check_f_on_switch({{ id = "rebecca", is_healer = false }}) == false, "rebecca 切人应禁用 F 击破")
+      assert(char_logic.should_check_f_on_switch({{ id = "shorekeeper", is_healer = true }}) == true, "shorekeeper 切人应启用 F 击破")
+      assert(char_logic.should_check_f_on_switch({{ id = "cantarella", is_healer = true }}) == true, "cantarella 切人应启用 F 击破")
+      assert(char_logic.should_check_f_on_switch({{ id = "chisa", is_healer = true, check_f_on_switch = true }}) == true, "chisa 实例级 check_f_on_switch 应生效")
+      local is_real_low_timeout = combat.new_state({{ step_timeout_ms = 500 }})
+      assert(is_real_low_timeout.is_real_mode == true, "combat.new_state 不再依赖 step_timeout_ms >= 5000")
+      local buling_meta = char_db_mod.get_by_id("buling")
+      assert(buling_meta ~= nil and type(char_logic.get("phrolova").f_break) == "function")
+      assert(type(char_logic.get("phrolova").skip_combat_check) == "function")
+      assert(type(char_logic.get("hsin").skip_combat_check) == "function")
+      assert(type(char_logic.get("lily").skip_combat_check) == "function")
+      assert(type(char_logic.get("shorekeeper").skip_combat_check) == "function")
+      assert(type(char_logic.get("ciaccona").skip_combat_check) == "function")
+      assert(type(char_logic.get("ciaccona").switch_out) == "function")
+      assert(type(char_logic.get("suisui").switch_out) == "function")
+      assert(type(char_logic.get("hiyuki").switch_out) == "function")
+      assert(type(char_logic.get("carlotta").wait_switch) == "function")
+      assert(type(char_logic.get("zani").wait_switch) == "function")
+      -- 校验 Chisa / Suoming DPS 模式 buff_time = 14s
+      local dps_st = combat.new_state({{ step_timeout_ms = 12000, charConfig = {{ ["Chisa DPS"] = true, ["Suoming DPS"] = true }} }})
+      local dps_team = combat.load_chars(dps_st, nil, {{ "chisa", "suoming", "verina" }})
+      assert(dps_team[1].buff_time == 14, "Chisa DPS buff_time 应为 14，实际 " .. tostring(dps_team[1].buff_time))
+      assert(dps_team[2].buff_time == 14, "Suoming DPS buff_time 应为 14，实际 " .. tostring(dps_team[2].buff_time))
+      -- 校验 Encore Bug #12（切出不清零刚置位的 last_resonance）
+      local enc = {{ id = "encore", index = 1, last_heavy = 0, liberation_time = 0, last_resonance = 5.0 }}
+      char_logic.switch_out(enc, spy)
+      assert(enc.last_resonance == 5.0, "Encore switch_out 不应清零 last_resonance（修复 OK-WW Bug #12）")
       assert(ui.has_no_target(nil) == false)
       assert(ui.classify_scene({{ {{ text = "游戏即将重启", x = 0.4, y = 0.5, w = 0.2, h = 0.05 }} }}) == "restart_dialog")
       assert(ui.classify_scene({{ {{ text = "声骸图鉴", x = 0.05, y = 0.05, w = 0.12, h = 0.04 }} }}) == "menu")
@@ -3930,7 +4105,7 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     let mut req = make_request(
         "all-58-chars-unit",
         json!({}),
-        json!({}),
+        json!({ "charChisaDps": true, "charSuomingDps": true }),
         Arc::new(VirtualInput::new()),
         Arc::new(StaticOcr { lines: vec![] }),
         Arc::clone(&sink),

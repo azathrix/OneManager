@@ -40,58 +40,25 @@ local function parse_cd_value(text)
   return nil
 end
 
--- 通过 box_cd_liberation OCR 读取大招剩余 CD（秒）；无 CD 返回 0，识别失败返回 nil。
+-- 1:1 复用 combat.lua 的 get_cd（无 CD 返回 0，解析失败返回 1）。
 local function get_lib_cd(ctx, self)
   if not ctx.is_real_mode then
     return 0
   end
-  if not ctx.has_cd(self, "liberation") then
-    return 0
-  end
-  local lines = ctx.ocr_box("box_cd_liberation", { color_mask = char_db.CD_WHITE_MASK })
-  if type(lines) ~= "table" or #lines == 0 then
-    lines = ctx.ocr_box("box_cd_liberation", { color_mask = char_db.CD_DIM_MASK })
-  end
-  if type(lines) == "table" then
-    for _, line in ipairs(lines) do
-      if type(line) == "table" then
-        local cd = parse_cd_value(line.text)
-        if cd ~= nil then
-          return cd
-        end
-      end
-    end
-  end
-  return nil
+  return ctx.get_cd(self, "liberation")
 end
 
--- 按住普攻键直到 cond_fn 返回 false 或超时。
--- 鼠标键因 ctx.heavy_attack 不接受 cond_fn 回调，按 slice_sec（默认整段）长按避免提前松键断蓄力。
-local function hold_basic_while(ctx, self, timeout_sec, cond_fn, slice_sec)
-  local basic_key = (ctx.keys and ctx.keys.basic) or "LMB"
-  if not is_mouse_key(basic_key) then
-    ctx.hold_key(basic_key, timeout_sec, cond_fn)
-    return not cond_fn()
-  end
-  local start_t = ctx.now()
-  local step = slice_sec or timeout_sec
-  while not ctx.is_done() and cond_fn() and (ctx.now() - start_t) < timeout_sec do
-    local rem = timeout_sec - (ctx.now() - start_t)
-    if rem <= 0 then
-      break
-    end
-    ctx.heavy_attack(self, math.min(step, rem))
-  end
+-- 1:1 对齐：统一走 ctx.heavy_attack(self, timeout_sec, { check_fn = cond_fn }) 实时松手。
+local function hold_basic_while(ctx, self, timeout_sec, cond_fn)
+  ctx.heavy_attack(self, timeout_sec, { check_fn = cond_fn })
   return not cond_fn()
 end
 
--- 优先用 ctx.heavy_click_forte（自带 is_forte_full 回调），若仅鼠标强化图标亮则兜底长按。
+-- 1:1 对齐 BaseChar.heavy_click_forte(self.is_mouse_forte_full)。
 local function hold_mouse_forte(ctx, self)
-  if not ctx.heavy_click_forte(self) and ctx.is_mouse_forte_full(self) then
-    hold_basic_while(ctx, self, 1.2, function()
-      return ctx.is_mouse_forte_full(self)
-    end)
-  end
+  return ctx.heavy_click_forte(self, function()
+    return ctx.is_mouse_forte_full(self)
+  end)
 end
 
 -- ==================== 爱弥斯 Aemeath.py ====================
@@ -306,7 +273,7 @@ M.sigrika = {
     if self.has_intro then
       ctx.continues_normal_attack(self, 0.77)
     else
-      ctx.wait_down(self, false)
+      ctx.wait_down(self, true)
     end
     local loop_start = ctx.now()
     local start_t = loop_start
@@ -317,7 +284,7 @@ M.sigrika = {
     do
       ctx.click_echo(self, { time_out = 0 })
       if ctx.flying(self) then
-        -- 守岸人 auto_dodge 未在 char_logic.lua 暴露，此处安全跳过
+        ctx.shorekeeper_auto_dodge(function() return ctx.flying(self) end)
       end
       if sigrika_handle_heavy(self, ctx) then
         break
@@ -337,7 +304,7 @@ M.sigrika = {
 
 -- ==================== 卢赫西 Luhesi.py ====================
 local function luuk_lib_available(self, ctx)
-  return ctx.find_one("luhesi_lib", { threshold = 0.7 }) ~= nil
+  return ctx.box_highlighted("luhesi_lib")
     and not ctx.has_cd(self, "liberation")
 end
 
@@ -353,15 +320,12 @@ local function luuk_detect_elbow_strike(self, ctx, detect_ready)
   return detect_ready and not ctx.available("echo", self, true)
 end
 
--- 原代码在 target_box_long2 中匹配 ['has_target', 'no_target']；未收录该 box 时仅看 has_target / has_long_action2 以避免全屏误命中 no_target。
+-- 1:1 对齐 Luhesi.py:84-91：在 target_box_long2 中匹配 ['has_target', 'no_target']（阈值 0.6）。
 local function luuk_check_res(ctx)
   if not ctx.is_in_team() then
     return false
   end
-  if ctx.has_long_action2() then
-    return true
-  end
-  return ctx.find_one("has_target", { box = "target_box_long2", threshold = 0.6 }) ~= nil
+  return ctx.find_one({ "has_target", "no_target" }, { box = "target_box_long2", threshold = 0.6 }) ~= nil
 end
 
 local function luuk_handle_heavy(self, ctx, res_count)
@@ -508,7 +472,12 @@ local function hiyuki_hold_liberation(self, ctx)
   if not ok then
     return false
   end
-  ctx.wait_in_team(3.0)
+  ctx.set_in_liberation(true)
+  local ok_hl, err_hl = pcall(function()
+    ctx.wait_in_team(3.0)
+  end)
+  ctx.set_in_liberation(false)
+  if not ok_hl then error(err_hl) end
   ctx.add_freeze_duration(start_t, ctx.now() - start_t)
   return true
 end
@@ -577,9 +546,11 @@ local function hiyuki_perform_lib(self, ctx)
         break
       end
       if hiyuki_wait_locked(ctx, HIYUKI_WAIT_LOCK_TIME_OUT) then
-        hold_basic_while(ctx, self, 2.0, function()
-          return hiyuki_lib_heavy_available(ctx)
-        end, 1.0)
+        ctx.heavy_attack(self, 2.0, {
+          check_fn = function()
+            return hiyuki_lib_heavy_available(ctx)
+          end,
+        })
       end
       if ctx.wait_until(function()
         return ctx.liberation_available(self)
@@ -638,12 +609,15 @@ M.hiyuki = {
     end
     return P.NORMAL
   end,
+  switch_out = function(self, _ctx)
+    self.lib2_count = 0
+  end,
   do_perform = function(self, ctx)
     if self.has_intro then
       ctx.continues_normal_attack(self, HIYUKI_INTRO_NORMAL_ATTACK_TIME)
     end
     local lib_cd = get_lib_cd(ctx, self)
-    if ctx.has_long_action() and lib_cd ~= nil and lib_cd <= HIYUKI_STANDARD_LIB_CD_MAX then
+    if ctx.has_long_action() and lib_cd <= HIYUKI_STANDARD_LIB_CD_MAX then
       hiyuki_perform_standard(self, ctx)
     end
     if ctx.has_long_action2() then
@@ -705,13 +679,18 @@ end
 -- 变身期间技能栏隐藏会导致 click_liberation 的 in_team 等待误判，改为轮询图标消失。
 local function lucilla_perform_liberation(self, ctx)
   local start_t = ctx.now()
-  while not ctx.is_done() and ctx.liberation_available(self) and (ctx.now() - start_t) < 1.5 do
-    ctx.send_liberation_key(self)
-    ctx.sleep(100)
-  end
-  self.last_liberation = ctx.now()
-  ctx.sleep(math.floor(LUCILLA_LIBERATION_ANIMATION_TIME * 1000))
-  lucilla_pulse_heavy_attack(self, ctx, LUCILLA_LIBERATION_HEAVY_TIME)
+  ctx.set_in_liberation(true)
+  local ok_lu, err_lu = pcall(function()
+    while not ctx.is_done() and ctx.liberation_available(self) and (ctx.now() - start_t) < 1.5 do
+      ctx.send_liberation_key(self)
+      ctx.sleep(100)
+    end
+    self.last_liberation = ctx.now()
+    ctx.sleep(math.floor(LUCILLA_LIBERATION_ANIMATION_TIME * 1000))
+    lucilla_pulse_heavy_attack(self, ctx, LUCILLA_LIBERATION_HEAVY_TIME)
+  end)
+  ctx.set_in_liberation(false)
+  if not ok_lu then error(err_lu) end
 end
 
 local function lucilla_try_liberation(self, ctx)
@@ -755,7 +734,7 @@ M.lucilla = {
       end
       if not ctx.liberation_available(self) then
         local cd = get_lib_cd(ctx, self)
-        if cd ~= nil and cd > LUCILLA_LIBERATION_CD_SKIP then
+        if cd > LUCILLA_LIBERATION_CD_SKIP then
           break
         end
       end
@@ -876,7 +855,7 @@ M.lumi = {
     if self.has_intro then
       ctx.continues_normal_attack(self, 0.5)
     end
-    ctx.wait_down(self, false)
+    ctx.wait_down(self, true)
 
     local start_t = ctx.now()
     ctx.click_echo(self, { time_out = 0 })
@@ -985,6 +964,7 @@ local function rebecca_build_forte_sequence(self, ctx)
 end
 
 M.rebecca = {
+  check_f_on_switch = false,
   reset_state = function(self)
     self.check_f_on_switch = false
     self.last_liberation_at = -999.0
@@ -1035,11 +1015,11 @@ local function qingxiao_handle_heavy(self, ctx)
     return nil
   end
   local start_t = ctx.now()
+  -- 1:1 对齐 Qingxiao.py:75-92：鼠标/键盘统一单次长按并在图标熄灭满 0.25s 时实时松手。
+  local dark_since = nil
   local exited_confirm = false
-  local basic_key = (ctx.keys and ctx.keys.basic) or "LMB"
-  if not is_mouse_key(basic_key) then
-    local dark_since = nil
-    ctx.hold_key(basic_key, QINGXIAO_HEAVY_TIMEOUT, function()
+  ctx.heavy_attack(self, QINGXIAO_HEAVY_TIMEOUT, {
+    check_fn = function()
       if ctx.elapsed_freeze(start_t) >= QINGXIAO_HEAVY_TIMEOUT then
         return false
       end
@@ -1056,24 +1036,8 @@ local function qingxiao_handle_heavy(self, ctx)
         return false
       end
       return true
-    end)
-  else
-    -- 鼠标键无法向 ctx.heavy_attack 传入 cond_fn：按 1.0s 分段蓄力并在间隙做 0.25s 熄灭去抖复核。
-    while not ctx.is_done() and ctx.elapsed_freeze(start_t) < QINGXIAO_HEAVY_TIMEOUT do
-      local rem = QINGXIAO_HEAVY_TIMEOUT - ctx.elapsed_freeze(start_t)
-      if rem <= 0 then
-        break
-      end
-      ctx.heavy_attack(self, math.min(1.0, rem))
-      if qingxiao_heavy_available(ctx) == nil then
-        ctx.sleep(math.floor(QINGXIAO_HEAVY_CONFIRM * 1000))
-        if qingxiao_heavy_available(ctx) == nil then
-          exited_confirm = true
-          break
-        end
-      end
-    end
-  end
+    end,
+  })
   ctx.sleep(10)
   if exited_confirm then
     return heavy.name

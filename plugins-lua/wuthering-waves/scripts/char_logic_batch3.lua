@@ -46,18 +46,9 @@ local function read_char_config_flag(self, ctx, key)
   return type(cfg) == "table" and cfg[key] == true
 end
 
---- 通用带自定义谓词的重击释放回路（避免裸 mouse_down/mouse_up 卡键）。
+--- 通用带自定义谓词的重击释放回路（1:1 对齐 BaseChar.heavy_click_forte(check_fun)）。
 local function heavy_click_forte_with(self, ctx, check_fn, max_sec)
-  if not check_fn() then
-    return false
-  end
-  if ctx.is_forte_full(self) then
-    ctx.heavy_click_forte(self)
-    return not check_fn()
-  end
-  ctx.heavy_attack(self, max_sec or 2.0)
-  ctx.sleep(50)
-  return not check_fn()
+  return ctx.heavy_click_forte(self, check_fn, max_sec or 2.0)
 end
 
 --- 守岸人延奏后自动闪避联动（对应 Phrolova/Augusta/Galbrena/Qiuyuan.shorekeeper_auto_dodge）。
@@ -98,15 +89,26 @@ local function shorekeeper_auto_dodge(ctx, condition_fn)
   return clicked
 end
 
---- 检查目标长动作条状态（has_target 未收录时回退到 target_enemy_long_inner 判定）。
+--- 1:1 对齐 Galbrena.py:39-46：仅检查 box_target_enemy_long 中的 ['has_target', 'no_target']（阈值 0.6）。
 local function check_target_res_in_long_box(ctx)
   if not ctx.is_in_team() then
     return false
   end
+  return ctx.find_one({ "has_target", "no_target" }, { box = "box_target_enemy_long", threshold = 0.6 }) ~= nil
+end
+
+--- 1:1 对齐 Linnai.py:96-110：按 target_box_long2 -> box_target_enemy_long -> target_box_short 顺序检测。
+local function lynae_check_res(ctx)
+  if not ctx.is_in_team() then
+    return false
+  end
+  if ctx.find_one({ "has_target", "no_target" }, { box = "target_box_long2", threshold = 0.6 }) ~= nil then
+    return true
+  end
   if ctx.find_one({ "has_target", "no_target" }, { box = "box_target_enemy_long", threshold = 0.6 }) ~= nil then
     return true
   end
-  return ctx.has_long_action()
+  return ctx.find_one("target_box_short", { threshold = 0.6 }) ~= nil
 end
 
 -- ==================== 弗洛洛 Phrolova.py ====================
@@ -270,13 +272,7 @@ local function augusta_lib_available(self, ctx)
   if ctx.current_liberation() <= 0 then
     return false
   end
-  if ctx.find_one("Augusta_lib1", { threshold = 0.5 }) ~= nil then
-    return true
-  end
-  if ctx.find_one("Augusta_lib2", { threshold = 0.5 }) ~= nil then
-    return false
-  end
-  return false
+  return ctx.find_one("Augusta_lib1", { threshold = 0.5 }) ~= nil
 end
 
 local function augusta_check_prowess(ctx)
@@ -305,14 +301,20 @@ local function augusta_perform_majesty(self, ctx, time_out, wait_down)
   end)
   local start_t = ctx.now()
   if ctx.is_real_mode and ctx.is_in_team() then
+    ctx.set_in_liberation(false)
     return false
   end
   if ctx.is_real_mode then
-    ctx.wait_until(function()
-      return ctx.is_in_team()
-    end, 10.0, {
-      post_action = function() ctx.click() end,
-    })
+    ctx.set_in_liberation(true)
+    local ok_m, err_m = pcall(function()
+      ctx.wait_until(function()
+        return ctx.is_in_team()
+      end, 10.0, {
+        post_action = function() ctx.click() end,
+      })
+    end)
+    ctx.set_in_liberation(false)
+    if not ok_m then error(err_m) end
     ctx.add_freeze_duration(start_t, ctx.now() - start_t)
   end
   return true
@@ -466,7 +468,6 @@ local function iuno_do_everything(self, ctx, time_out)
       do
         jump_tries = jump_tries + 1
         ctx.jump()
-        ctx.sleep(100)
       end
       limit = limit + 3
       jumped = true
@@ -521,13 +522,22 @@ M.iuno = {
 M.galbrena = {
   do_perform = function(self, ctx)
     if self.has_intro then
-      -- 1.44s 蓄力拆成 1.0s + 0.44s 两段 safe heavy_attack，保留 need_fast_perform 提前切人
-      ctx.heavy_attack(self, 1.0)
-      if ctx.need_fast_perform(self) then
+      -- 1:1 对齐 Galbrena.py:11-17：单次连续 1.44s 按住蓄力，满 1.0s 后若 need_fast_perform 则实时松手切人
+      local h_start = ctx.now()
+      local aborted = false
+      ctx.heavy_attack(self, 1.44, {
+        check_fn = function()
+          if (ctx.now() - h_start) >= 1.0 and ctx.need_fast_perform(self) then
+            aborted = true
+            return false
+          end
+          return true
+        end,
+      })
+      if aborted then
         ctx.switch_next_char(self)
         return
       end
-      ctx.heavy_attack(self, 0.44)
       ctx.continues_right_click(self, 0.6)
     elseif ctx.flying(self) then
       ctx.wait_down(self)
@@ -786,6 +796,50 @@ local function buling_normal_attack_cycle(self, ctx, duration_sec)
   end
 end
 
+--- 1:1 对齐 Douling.py:73-88：channelMinTophat 9×9（已在 features.json 配置）多匹配卦象并按 x 去重排序。
+local function buling_gua(ctx)
+  local found = {}
+  local specs = {
+    { label = "douling_gen", kind = "G" },
+    { label = "douling_zhen", kind = "Z" },
+  }
+  for _, spec in ipairs(specs) do
+    local hits = ctx.find_features(spec.label, {
+      box = BULING_GUA_BOX,
+      threshold = 0.65,
+      max_results = 8,
+    })
+    for _, b in ipairs(hits) do
+      found[#found + 1] = { b = b, kind = spec.kind }
+    end
+  end
+  table.sort(found, function(a, b)
+    return (a.b.score or 0) > (b.b.score or 0)
+  end)
+  local kept = {}
+  for _, item in ipairs(found) do
+    local dup = false
+    local bw = item.b.w or 0.02
+    for _, k in ipairs(kept) do
+      if math.abs((item.b.x or 0) - (k.b.x or 0)) <= bw * 0.6 then
+        dup = true
+        break
+      end
+    end
+    if not dup then
+      kept[#kept + 1] = item
+    end
+  end
+  table.sort(kept, function(a, b)
+    return (a.b.x or 0) < (b.b.x or 0)
+  end)
+  local out = {}
+  for _, k in ipairs(kept) do
+    out[#out + 1] = k.kind
+  end
+  return table.concat(out)
+end
+
 local function buling_heavy_attack_hold(self, ctx, duration_sec)
   local retries = 3
   for _ = 1, retries do
@@ -798,12 +852,34 @@ local function buling_heavy_attack_hold(self, ctx, duration_sec)
         return
       end
     end
-    -- 注：ctx 暂缺 isolate_gua_strokes 与多命中 find_feature，无法区分单卦/重卦以避开鬼门占卦；
-    -- 此处安全探测卦象模板后回退为带浮空重试的 ctx.heavy_attack，避免卡键。
-    ctx.find_one({ "douling_gen", "douling_zhen" }, { box = BULING_GUA_BOX, threshold = 0.65 })
-    ctx.heavy_attack(self, duration_sec)
+    local gua = buling_gua(ctx)
+    if #gua == 1 then
+      -- 单卦长按会触发鬼门占卦（自伤），直接退出
+      return
+    end
+    local interrupted = false
+    local spent = 0
+    ctx.heavy_attack(self, duration_sec, {
+      check_fn = function()
+        if ctx.flying(self) then
+          interrupted = true
+          return false
+        end
+        if #gua > 0 then
+          if #buling_gua(ctx) < 2 then
+            spent = spent + 1
+          else
+            spent = 0
+          end
+          if spent >= 2 then
+            return false
+          end
+        end
+        return true
+      end,
+    })
     ctx.sleep(10)
-    if not ctx.flying(self) then
+    if not interrupted then
       return
     end
     ctx.wait_down(self)
@@ -837,8 +913,8 @@ local function buling_do_segment1(self, ctx)
 end
 
 local function buling_do_segment2(self, ctx)
-  ctx.jump()
-  ctx.sleep(60)
+  ctx.jump(0.01)
+  ctx.sleep(50)
   if ctx.flying(self) then
     ctx.click()
     ctx.sleep(50)
@@ -887,7 +963,7 @@ local function lynae_wait_after_resonance_kick(self, ctx)
 end
 
 local function lynae_wait_for_accelerate_ready(self, ctx)
-  if check_target_res_in_long_box(ctx) then
+  if lynae_check_res(ctx) then
     return true
   end
   local time_out = LYNAE_INTRO_RES_WAIT
@@ -895,7 +971,7 @@ local function lynae_wait_for_accelerate_ready(self, ctx)
     time_out = LYNAE_AEMEATH_INTRO_RES_WAIT
   end
   return ctx.wait_until(function()
-    return check_target_res_in_long_box(ctx)
+    return lynae_check_res(ctx)
   end, time_out, {
     post_action = function() ctx.click(0.1) end,
   })
@@ -962,23 +1038,13 @@ local function lynae_charge_heavy(self, ctx)
     post_action = function() ctx.click() end,
   })
 
-  local released = false
-  if ctx.is_forte_full(self) then
-    ctx.heavy_click_forte(self)
-    if not ctx.is_mouse_forte_full(self) then
-      released = true
-    else
-      ctx.heavy_attack(self, 3.0)
-      released = not ctx.is_mouse_forte_full(self)
-    end
-  else
-    ctx.heavy_attack(self, 2.0)
-    released = not ctx.is_mouse_forte_full(self)
-    if not released and ctx.is_real_mode then
-      ctx.heavy_attack(self, 3.0)
-      released = not ctx.is_mouse_forte_full(self)
-    end
-  end
+  -- 1:1 对齐 Linnai.py:33-39：单次持续按住最多 5.0s 直至 mouse_forte 耗尽
+  ctx.heavy_attack(self, 5.0, {
+    check_fn = function()
+      return ctx.is_mouse_forte_full(self)
+    end,
+  })
+  local released = not ctx.is_mouse_forte_full(self)
 
   if released then
     ctx.sleep(400)
@@ -1000,7 +1066,7 @@ M.lynae = {
   end,
 
   do_perform = function(self, ctx)
-    if self.has_intro and check_target_res_in_long_box(ctx) then
+    if self.has_intro and lynae_check_res(ctx) then
       ctx.continues_normal_attack(self, 1.33)
     else
       lynae_charge_heavy(self, ctx)

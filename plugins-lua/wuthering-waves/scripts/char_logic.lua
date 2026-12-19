@@ -100,4 +100,50 @@ function M.on_combat_end(char_obj, ctx, chars)
   end
 end
 
+function M.skip_combat_check(char_obj, ctx)
+  local logic = M.get(char_obj and char_obj.id)
+  if type(logic.skip_combat_check) == "function" then
+    return logic.skip_combat_check(char_obj, ctx) == true
+  end
+  return false
+end
+
+function M.should_check_f_on_switch(char_obj)
+  if char_obj == nil then
+    return true
+  end
+  if char_obj.check_f_on_switch ~= nil then
+    return char_obj.check_f_on_switch == true
+  end
+  local logic = M.get(char_obj.id)
+  if logic.check_f_on_switch ~= nil then
+    return logic.check_f_on_switch == true
+  end
+  return not char_obj.is_healer
+end
+
+function M.wait_switch(char_obj, ctx)
+  local logic = M.get(char_obj and char_obj.id)
+  if type(logic.wait_switch) == "function" then
+    return logic.wait_switch(char_obj, ctx)
+  end
+  return nil
+end
+
+function M.switch_out(char_obj, ctx)
+  local logic = M.get(char_obj and char_obj.id)
+  if type(logic.switch_out) == "function" then
+    return logic.switch_out(char_obj, ctx)
+  end
+  return nil
+end
+
+function M.f_break(char_obj, ctx, check_f_on_switch, force)
+  local logic = M.get(char_obj and char_obj.id)
+  if type(logic.f_break) == "function" then
+    return logic.f_break(char_obj, ctx, check_f_on_switch, force)
+  end
+  return nil
+end
+
 return M

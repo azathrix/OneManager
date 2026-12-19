@@ -586,16 +586,19 @@ local function find_treasure_icon(frame)
   return nil
 end
 
---- 1:1 参考 OK-WW walk_to_box / walk_to_treasure：朝 treasure_icon 移动直到命中 [F] 交互键。
+--- 1:1 参考 OK-WW walk_to_box / walk_to_treasure：先中键回正视角，按 Y 轴迟滞朝 treasure_icon 移动直到命中 [F]。
 local function walk_to_treasure(cfg)
   local fast = is_fast_mode(cfg)
   if fast then
     return false
   end
+  pcall(om.input.click, 0.5, 0.5, { button = "middle" })
+  om.task.sleep(160)
   local deadline = os.clock() + 18.0
   local has_treasure_feat = pcall(om.asset.feature, "treasure_icon")
   local sweep_dirs = { "W", "S", "A", "D", "W", "W" }
   local sweep_idx = 0
+  local last_y_dir = nil
 
   while os.clock() < deadline do
     om.task.check_cancelled()
@@ -617,12 +620,14 @@ local function walk_to_treasure(cfg)
         elseif cx > 0.56 then
           next_dir = "D"
           hold_ms = 260
-        elseif cy > 0.58 then
+        elseif cy > 0.60 or (last_y_dir == "S" and cy > 0.45) then
           next_dir = "S"
-          hold_ms = 360
+          last_y_dir = "S"
+          hold_ms = 340
         else
           next_dir = "W"
-          hold_ms = 480
+          last_y_dir = "W"
+          hold_ms = 460
         end
       end
     end
@@ -956,9 +961,17 @@ function M.run_domain_loop(opts, cfg)
       tostring(type(fight_res) == "table" and fight_res.reason or "未知"),
       (type(fight_res) == "table" and (tonumber(fight_res.elapsed_ms) or 0) or 0) / 1000))
     if type(fight_res) == "table" and fight_res.reason == "char_dead" then
-      om.task.log("warn", string.format("%s 第 %d 轮检测到角色倒下，关闭复苏弹窗并退本传送回血", label, round))
-      om.input.key_press(cfg.back_key)
-      wait_short(cfg, 600)
+      om.task.log("warn", string.format("%s 第 %d 轮检测到角色倒下，优先点击取消关闭复苏弹窗并退本传送回血", label, round))
+      local cancel_btn = ui.find_text(post_fight.lines, { "取消", "返回" }, false)
+      if cancel_btn ~= nil then
+        om.input.click_box(cancel_btn)
+        wait_short(cfg, 600)
+      end
+      local after_cancel = ui.capture_and_inspect()
+      if after_cancel.scene == "revive_dialog" then
+        om.input.key_press(cfg.back_key)
+        wait_short(cfg, 600)
+      end
       base.teleport_to_heal(cfg)
       error(string.format("%s 第 %d 轮角色倒下，已自动退本并传送至信标复活回血，本次刷取中止。", label, round))
     end
@@ -1020,7 +1033,18 @@ function M.run_domain_loop(opts, cfg)
         om.task.progress(string.format("%s 点击重新挑战", label))
         om.task.log("info", "点击「" .. tostring(rech_btn.text) .. "」继续下一轮")
         om.input.click_box(rech_btn)
-        wait_short(cfg, 1800)
+        wait_short(cfg, 1200)
+        -- 处理「重新挑战」可能弹出的非危险二次确认弹窗（如不再提醒/确认重新挑战）
+        if not is_fast_mode(cfg) then
+          local c_snap = ui.capture_and_inspect()
+          if ui.detect_danger_prompt(c_snap.lines) == nil then
+            local c_btn = ui.find_text(c_snap.lines, { "确认", "确定", "確認" }, true)
+            if c_btn ~= nil then
+              om.input.click_box(c_btn)
+              wait_short(cfg, 1000)
+            end
+          end
+        end
       else
         stop_reason = "未识别到重新挑战按钮，结束循环"
         om.task.log("warn", stop_reason)
@@ -1311,15 +1335,39 @@ end
 
 local function is_free_nest_entry(entry)
   local title = ui.compact(entry and entry.title or "")
+  if title:find("^产出") ~= nil or title:find("^產出") ~= nil then
+    return false
+  end
   return title:find("残象聚落", 1, true) ~= nil
     or title:find("殘象聚落", 1, true) ~= nil
+    or title:find("聚落$", 1, false) ~= nil
     or title:find("梦魇", 1, true) ~= nil
     or title:find("夢魘", 1, true) ~= nil
+    or title:find("梦魔", 1, true) ~= nil
+    or title:find("夢魔", 1, true) ~= nil
+end
+
+local function is_nest_cleared(entry)
+  local title = ui.compact(entry and entry.title or "")
+  local cur, total = title:match("已击败残象[:：]?(%d+)/(%d+)")
+  if cur == nil then
+    cur, total = title:match("(%d+)/(%d+)")
+  end
+  if cur ~= nil and total ~= nil then
+    local c, t = tonumber(cur), tonumber(total)
+    if c ~= nil and t ~= nil and t > 0 and c >= t then
+      return true
+    end
+  end
+  return false
 end
 
 local function entry_allowed_by_filters(entry, filters)
   if entry.weekly_exhausted then
     return false, "weekly_exhausted"
+  end
+  if is_free_nest_entry(entry) and is_nest_cleared(entry) then
+    return false, "nest_cleared"
   end
   local kind = entry.kind or classify_cultivation_entry(entry)
   if kind == "weekly_boss" and not filters.farm_weekly_boss then
@@ -1382,6 +1430,7 @@ local function run_cultivation_overflow(opts, cfg)
     domain_label = "模拟领域(" .. mapped .. ")"
   end
 
+  local is_tacet_ow = (mode == "tacet")
   local res = M.run_domain_loop({
     maxRuns = remain_runs,
     staminaLimit = opts.has_stamina_limit and remain_stamina_limit or 0,
@@ -1391,6 +1440,8 @@ local function run_cultivation_overflow(opts, cfg)
     returnToWorld = true,
     teamPreset = opts.team_preset,
     domainLabel = domain_label,
+    requireStartInteract = not is_tacet_ow,
+    isOpenWorld = is_tacet_ow,
   }, cfg)
   res.domain_label = domain_label
   return res
@@ -1514,28 +1565,35 @@ function M.run_cultivation(step_id, params)
       if remain_runs <= 0 then
         break
       end
+      local is_nest = is_free_nest_entry(item)
       local remain_stamina_limit = 0
-      if stamina_limit > 0 then
+      if not is_nest and stamina_limit > 0 then
         remain_stamina_limit = stamina_limit - total_stamina
         if remain_stamina_limit < 40 then
           break
         end
       end
 
-      -- 非首个目标需重新回到索拉指南培养目标页定位入口。
+      -- 非首个目标需重新回到索拉指南培养目标页按标题/类别精准定位入口（避免重复进第 1 项）。
       local target_btn = item.button
       if idx > 1 then
         local re_snap = M.open_material_category({ "培养目标", "培養目標", "养成指南" }, CATEGORY_FALLBACK_Y.cultivation, cfg)
         local fresh = parse_cultivation_entries(re_snap.lines)
         target_btn = nil
+        local fallback_btn = nil
         for _, f in ipairs(fresh) do
           f.kind = classify_cultivation_entry(f)
-          local ok_entry = entry_allowed_by_filters(f, filters)
-          if ok_entry then
-            target_btn = f.button
-            break
+          if entry_allowed_by_filters(f, filters) then
+            if f.title == item.title then
+              target_btn = f.button
+              break
+            end
+            if fallback_btn == nil and f.kind == item.kind then
+              fallback_btn = f.button
+            end
           end
         end
+        target_btn = target_btn or fallback_btn
         if target_btn == nil then
           break
         end
@@ -1547,16 +1605,21 @@ function M.run_cultivation(step_id, params)
       wait_short(cfg, 800)
       M.handle_travel_and_enter(cfg)
 
-      local item_cost = item.kind == "echo_set" and 60 or 40
+      -- 1:1 对齐 OK-WW CultivationTask.COST：讨伐强敌(ascension)/周本(weekly_boss)/无音区(echo_set) 为 60 波片，凝素/模拟为 40，免费聚落 0 消耗跳过领奖。
+      local item_cost = is_nest and 0
+        or ((item.kind == "ascension" or item.kind == "weekly_boss" or item.kind == "echo_set") and 60 or 40)
       local loop_res = M.run_domain_loop({
-        maxRuns = remain_runs,
-        staminaLimit = remain_stamina_limit,
-        reserveStamina = reserve_stamina,
+        maxRuns = is_nest and 1 or remain_runs,
+        staminaLimit = is_nest and 0 or remain_stamina_limit,
+        reserveStamina = is_nest and 0 or reserve_stamina,
         costPerRun = item_cost,
         doubleClaim = double_claim,
         returnToWorld = true,
         teamPreset = team_preset,
         domainLabel = "培养(" .. item.title .. ")",
+        skipClaim = is_nest,
+        requireStartInteract = not is_nest,
+        isOpenWorld = is_nest,
       }, cfg)
 
       if loop_res.status == "unknown" then

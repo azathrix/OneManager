@@ -221,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.15");
+    assert_eq!(pkg.manifest.version, "0.4.16");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 13);
@@ -3659,10 +3659,16 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     let manifest_json: Value =
         serde_json::from_str(&fs::read_to_string(pack_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest_json["version"], "0.4.15");
+    assert_eq!(manifest_json["version"], "0.4.16");
     let fields = manifest_json["settingsSchema"]["fields"]
         .as_array()
         .expect("settingsSchema.fields 应为数组");
+    for cfg_key in ["charIunoC6", "charRocciaC6", "charChisaDps", "charSuomingDps"] {
+        assert!(
+            fields.iter().any(|f| f["key"] == cfg_key),
+            "manifest.json 缺少角色专属配置项 {cfg_key}"
+        );
+    }
     let mut slot_count = 0usize;
     let mut manifest_char_ids: Vec<String> = Vec::new();
     for field in fields {
@@ -3829,8 +3835,17 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
         char_logic.perform(team[1], short_ctx)
       end
 
-      -- 校验 ui.has_no_target(nil) 安全返回 false
+      -- 校验 ui.has_no_target(nil) 安全返回 false、chars.list() 全 59 项同步及新增接口
+      local chars_mod = require("chars")
+      assert(#chars_mod.list() == 59, "chars.list() 应包含 generic + 全 58 名角色，实际 " .. tostring(#chars_mod.list()))
       assert(ui.has_no_target(nil) == false)
+      assert(ui.classify_scene({{ {{ text = "游戏即将重启", x = 0.4, y = 0.5, w = 0.2, h = 0.05 }} }}) == "restart_dialog")
+      assert(type(combat.detect_world_combat) == "function")
+      assert(type(combat.create_session) == "function" and type(combat.step_tick) == "function" and type(combat.end_session) == "function")
+      assert(type(combat.switch_healer) == "function")
+      local sess = combat.create_session({{ team = {{ "hsin", "suoming", "lily" }}, auto_lock = false }})
+      assert(combat.step_tick(sess, 400) == true)
+      combat.end_session(sess)
 
       return {{ success = true, message = "all-58-chars-verified" }}
     "#

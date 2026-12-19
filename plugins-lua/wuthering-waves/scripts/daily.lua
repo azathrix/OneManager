@@ -108,6 +108,7 @@ function M.run_auto_login(step_id, _params)
     base.require_input_ready(ready)
 
     base.ensure_main({ esc = true }, cfg)
+    M.leave_realm_after_login(cfg)
     summary = "已自动登录并进入大世界"
     om.task.log("info", summary)
   end)
@@ -118,14 +119,30 @@ function M.run_auto_login(step_id, _params)
   }
 end
 
---- 1:1 参考 OK-WW DailyTask.leave_realm_after_login：登录后若停留在副本内先安全退回大世界。
+--- 1:1 参考 OK-WW DailyTask.leave_realm_after_login：登录后若停留在副本内先安全退回大世界（含残留确认弹窗与轮询等待）。
 function M.leave_realm_after_login(cfg)
   cfg = cfg or base.read_settings()
-  local snap = ui.capture_and_inspect()
-  if snap.in_realm or snap.scene == "realm_exit_dialog" then
-    om.task.log("info", "登录后检测到位于副本内，先安全退出返回大世界")
-    base.ensure_main({ esc = true, allow_in_realm = false }, cfg)
-    return true
+  local fast = (tonumber(cfg.step_timeout_ms) or 12000) < 5000
+  local max_checks = fast and 1 or 4
+  for _ = 1, max_checks do
+    om.task.check_cancelled()
+    local snap = ui.capture_and_inspect()
+    if snap.in_realm or snap.scene == "realm_exit_dialog" then
+      om.task.log("info", "登录后检测到位于副本内，先安全退出返回大世界")
+      base.ensure_main({ esc = true, allow_in_realm = false }, cfg)
+      return true
+    end
+    if base.in_team_and_world(snap) then
+      return false
+    end
+    if ui.detect_danger_prompt(snap.lines) == nil then
+      local confirm_btn = ui.find_text(snap.lines, { "确认", "确定", "確認" }, true)
+      if confirm_btn ~= nil then
+        om.input.click_box(confirm_btn)
+      end
+    end
+    if fast then break end
+    om.task.sleep(math.min(cfg.sample_interval_ms or 500, 600))
   end
   return false
 end
@@ -171,9 +188,34 @@ function M.run_claim_daily(step_id, params)
     om.task.watch("activity", act.score or -1, "当前活跃度")
     om.task.watch("claimable", count_enabled_claimables(act, claim_tasks, claim_milestones), "可领数量")
 
-    -- 3. 无可领项时跳过。
+    -- 3. 无文字可领项时，若开启里程碑领取且活跃度 >= 20（实机底部常为图标宝箱），兜底点击右下角一键领取位 (0.930, 0.882) 复核。
     local initial_target = select_next_claim_target(act, claim_tasks, claim_milestones)
+    if initial_target == nil and claim_milestones and (act.score or 0) >= 20 and (tonumber(cfg.step_timeout_ms) or 12000) >= 5000 then
+      om.task.progress("复核右下角活跃度里程碑宝箱")
+      om.input.click(0.930, 0.882)
+      om.task.sleep(math.min(cfg.sample_interval_ms or 500, 700))
+      local m_snap = ui.capture_and_inspect()
+      if m_snap.scene == "reward_popup" then
+        dismiss_reward_popup(cfg)
+        om.task.sleep(cfg.sample_interval_ms or 500)
+        verify_snap = ui.capture_and_inspect()
+        act = verify_snap.activity or ui.parse_activity(verify_snap.lines)
+        if return_to_world then
+          base.ensure_main({ esc = true }, cfg)
+        end
+        return {
+          status = "success",
+          message = string.format("已领取底部活跃度里程碑宝箱（活跃度=%s）", tostring(act.score or "未知")),
+        }
+      end
+    end
     if initial_target == nil then
+      if return_to_world and (tonumber(cfg.step_timeout_ms) or 12000) >= 5000 then
+        local ok_ret, ret_err = pcall(base.ensure_main, { esc = true }, cfg)
+        if not ok_ret then
+          om.task.log("warn", "跳过领奖后返回大世界未确认：" .. tostring(ret_err))
+        end
+      end
       local reason = string.format(
         "当前无可领取项（活跃度=%s，已领=%d），已跳过",
         tostring(act.score or "未知"),

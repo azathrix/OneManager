@@ -409,6 +409,31 @@ local ROSTER = {
   },
 }
 
+-- 补齐 char_db 中其余角色至 ROSTER，确保全 58 名角色 + generic 与名册完全同步。
+local char_db = require("char_db")
+local DEFAULT_STEPS_BY_ROLE = {
+  healer = {
+    { op = "skill", after_ms = 260 },
+    { op = "echo", after_ms = 240 },
+    { op = "liberation", after_ms = 900 },
+    { op = "attack", times = 3, interval_ms = 170, after_ms = 120 },
+  },
+  sub_dps = {
+    { op = "skill", after_ms = 260 },
+    { op = "liberation", after_ms = 900 },
+    { op = "attack", times = 3, interval_ms = 170, after_ms = 100 },
+    { op = "heavy", ms = 650, after_ms = 140 },
+    { op = "echo", after_ms = 240 },
+  },
+  main_dps = {
+    { op = "echo", after_ms = 240 },
+    { op = "liberation", after_ms = 900 },
+    { op = "skill", after_ms = 280 },
+    { op = "attack", times = 4, interval_ms = 180, after_ms = 100 },
+    { op = "heavy", ms = 700, after_ms = 160 },
+  },
+}
+
 -- 构建快速查找索引（支持 ID 与中文名）。
 local BY_KEY = {}
 local GENERIC_PROFILE = nil
@@ -422,6 +447,27 @@ for _, entry in ipairs(ROSTER) do
   end
   if entry.id == "generic" then
     GENERIC_PROFILE = entry
+  end
+end
+
+for _, db_entry in ipairs(char_db.ENTRIES) do
+  if BY_KEY[normalize_key(db_entry.id)] == nil then
+    local role = (db_entry.char_type == char_db.CHAR_TYPE.HEALER and "healer")
+      or (db_entry.char_type == char_db.CHAR_TYPE.SUB_DPS and "sub_dps")
+      or "main_dps"
+    local synthesized = {
+      id = db_entry.id,
+      name = db_entry.name,
+      role = role,
+      aliases = { db_entry.id, db_entry.name, db_entry.canonical_template },
+      steps = DEFAULT_STEPS_BY_ROLE[role] or DEFAULT_STEPS_BY_ROLE.main_dps,
+    }
+    ROSTER[#ROSTER + 1] = synthesized
+    BY_KEY[normalize_key(synthesized.id)] = synthesized
+    BY_KEY[normalize_key(synthesized.name)] = synthesized
+    if db_entry.canonical_template then
+      BY_KEY[normalize_key(db_entry.canonical_template)] = synthesized
+    end
   end
 end
 

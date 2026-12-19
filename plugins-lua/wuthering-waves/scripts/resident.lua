@@ -111,10 +111,10 @@ local function find_safe_pickup_prompt(lines, blacklist)
   return nil
 end
 
---- 检测当前是否处于交战状态（优先使用 combat 模块判定，否则回退 HUD 特征启发式）。
+--- 检测当前是否处于大世界/副本交战状态（调用 combat.detect_world_combat 正向判定，避免逛街误触）。
 local function detect_in_combat(combat, snap)
-  if combat ~= nil and type(combat.is_in_combat) == "function" then
-    local ok, res = pcall(combat.is_in_combat, snap)
+  if combat ~= nil and type(combat.detect_world_combat) == "function" then
+    local ok, res = pcall(combat.detect_world_combat, snap)
     if ok then
       return res == true
     end
@@ -128,13 +128,22 @@ local function detect_in_combat(combat, snap)
   return false
 end
 
---- 执行单拍战斗动作，严格控制单次时长 <= 2.5s，确保调度抢占 8s 内释放输入。
-local function execute_combat_beat(combat, stop_flag_fn)
+--- 执行单拍战斗动作，复用持久化 combat session 保留 CD/Buff/冻结/治疗锁定状态，单拍 <= 2.2s 保证可随时取消。
+local function execute_combat_beat(combat, session_ref, opts)
   if combat == nil then
     return false
   end
-  if type(combat.step_tick) == "function" then
-    combat.step_tick()
+  if type(combat.create_session) == "function" and type(combat.step_tick) == "function" then
+    if session_ref.session == nil then
+      session_ref.session = combat.create_session(opts or {})
+    end
+    local ok_step = combat.step_tick(session_ref.session, 2200)
+    if not ok_step then
+      if type(combat.end_session) == "function" then
+        pcall(combat.end_session, session_ref.session)
+      end
+      session_ref.session = nil
+    end
     return true
   end
   if type(combat.run_fight) == "function" then
@@ -143,13 +152,7 @@ local function execute_combat_beat(combat, stop_flag_fn)
       max_duration_ms = 2200,
       auto_lock = false,
       stop_when = function()
-        if om.task.is_cancelled() then
-          return true
-        end
-        if type(stop_flag_fn) == "function" and stop_flag_fn() then
-          return true
-        end
-        return (os.clock() - started) >= 2.0
+        return om.task.is_cancelled() or (os.clock() - started) >= 2.0
       end,
     })
     return true
@@ -222,6 +225,18 @@ function M.run_resident(step_id, params)
     local last_pickup_at = -1
     local last_skip_at = -1
     local last_travel_at = -1
+    local combat_session_ref = { session = nil }
+    local use_liberation_ow = params.useLiberation ~= false
+    local auto_lock_ow = params.autoLock ~= false
+
+    local function close_combat_session()
+      if combat_session_ref.session ~= nil then
+        if combat ~= nil and type(combat.end_session) == "function" then
+          pcall(combat.end_session, combat_session_ref.session)
+        end
+        combat_session_ref.session = nil
+      end
+    end
 
     while not om.task.is_cancelled() do
       local snap = ui.capture_and_inspect()
@@ -281,14 +296,20 @@ function M.run_resident(step_id, params)
         end
       end
 
-      -- 5. 自动战斗单拍（可随时被取消中断）
+      -- 5. 自动战斗单拍（整场战斗复用持久化 session，脱战或离开队伍 HUD 后自动 end_session 重置）
       if not acted and auto_combat and detect_in_combat(combat, snap) then
         om.task.watch("resident_state", "combat", "常驻状态")
-        if execute_combat_beat(combat) then
+        if execute_combat_beat(combat, combat_session_ref, {
+          is_open_world = not snap.in_realm,
+          use_liberation = snap.in_realm or use_liberation_ow,
+          auto_lock = auto_lock_ow,
+        }) then
           counts.combat_beats = counts.combat_beats + 1
           total_actions = total_actions + 1
           acted = true
         end
+      elseif combat_session_ref.session ~= nil then
+        close_combat_session()
       end
 
       if not acted then
@@ -297,10 +318,12 @@ function M.run_resident(step_id, params)
       om.task.watch("resident_actions", total_actions, "累计触发次数")
 
       if om.task.is_cancelled() then
+        close_combat_session()
         break
       end
       om.task.sleep(poll_interval_ms)
     end
+    close_combat_session()
   end)
 
   local summary = string.format(

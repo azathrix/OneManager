@@ -11,12 +11,12 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.15",
-      "notes": "0.4.15 补齐剩余 42 名角色 1:1 OK-WW 专属状态机（全 58 角色覆盖），并模块化拆分为 char_logic_batch1..4；同步 manifest 配队下拉全部 58 名角色；新增 no_target 1600x900/4K/云游戏多分辨率变体；扩充 combat.lua ctx 安全原语（continues_right_click/hold_liberation/hold_resonance/has_buff/check_outro/current_*/flying/f_break 等）；所有 58 角色均通过单测冒烟验证。",
+      "version": "0.4.16",
+      "notes": "0.4.16 将首批 16 名核心角色（含心 / 锁明 / 莉莉 / 椿 / 珂莱塔 / 长离 / 折枝 / 今汐 / 守岸人 / 维里奈等）按 OK-WW 源码重写为完整 1:1 状态机；打通角色专属配置（尤诺 6 链 / 洛可可 6 链 / 千咲主 C / 锁明主 C）及 ctx.get_cd / ctx.shorekeeper_auto_dodge；同步 chars.lua 全部 58 名角色名册并补齐主任务审计缺口。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.1",
       "taskId": "lua-flow-v2",
-      "sha256": "07e7400ae03ca186b62b4e2e049a2479e96815f3aa3f0f532f75afe3032f1ccd",
+      "sha256": "5ace8b1e0f2fb1ef1ad846fdc768a5756d4b9df778d2835f087222875bd40303",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     }

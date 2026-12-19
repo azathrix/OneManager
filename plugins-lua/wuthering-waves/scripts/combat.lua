@@ -196,9 +196,30 @@ local function resolve_team(opt_team, preset)
   return team
 end
 
+--- 读取插件设置中的角色专属开关（1:1 对应 OK-WW config.py char_config_option）。
+local function read_char_config()
+  local settings = om.task.settings()
+  if type(settings) ~= "table" then
+    settings = {}
+  end
+  return {
+    ["Iuno C6"] = settings.charIunoC6 == true,
+    ["Roccia C6"] = settings.charRocciaC6 == true,
+    ["Chisa DPS"] = settings.charChisaDps == true,
+    ["Suoming DPS"] = settings.charSuomingDps == true,
+  }
+end
+
 --- 创建单角色运行时状态对象（1:1 对齐 OK-WW BaseChar 属性）。
 local function make_char_obj(index, id, meta, confidence)
+  local char_cfg = read_char_config()
   local char_type = (meta and meta.char_type) or char_db.CHAR_TYPE.MAIN_DPS
+  if (id == "iuno" and char_cfg["Iuno C6"])
+    or (id == "roccia" and char_cfg["Roccia C6"])
+    or (id == "chisa" and char_cfg["Chisa DPS"])
+    or (id == "suoming" and char_cfg["Suoming DPS"]) then
+    char_type = char_db.CHAR_TYPE.MAIN_DPS
+  end
   local profile = chars.get(id)
   local obj = {
     index = index,
@@ -306,12 +327,15 @@ function M.load_chars(state, frame, fallback_team)
   local any_tpl_hit = false
   local team_fallback = type(fallback_team) == "table" and fallback_team or DEFAULT_TEAM
 
-  local in_team, current_slot = false, 1
+  local in_team, current_slot, detected_count = false, 1, 3
   if frame ~= nil then
-    local ok_t, t_in, t_cur = pcall(ui.is_in_team, frame)
+    local ok_t, t_in, t_cur, t_cnt = pcall(ui.is_in_team, frame)
     if ok_t and t_in then
       in_team = true
       current_slot = t_cur or 1
+      if type(t_cnt) == "number" and t_cnt >= 1 and t_cnt <= 3 then
+        detected_count = t_cnt
+      end
     end
   end
 
@@ -329,7 +353,8 @@ function M.load_chars(state, frame, fallback_team)
     return available_tpls
   end
 
-  for slot = 1, 3 do
+  local slot_limit = in_team and detected_count or 3
+  for slot = 1, slot_limit do
     local meta = nil
     local char_id = team_fallback[slot] or DEFAULT_TEAM[slot]
     local confidence = 0
@@ -424,20 +449,34 @@ function M.measure_con_arc(state, frame, char_obj)
   return 0
 end
 
+-- 1:1 对齐 OK-WW cd_regex = r'\d{1,2}\.\d'：严格要求含小数位，拒绝把技能层数整数（如 "2"）误判为冷却。
 local function parse_cd_value(text)
   if type(text) ~= "string" then
     return nil
   end
   local cleaned = text:gsub("%s+", ""):gsub(",", ".")
-  local num = tonumber(cleaned)
-  if num ~= nil and num >= 0 and num < 100 then
-    return num
-  end
-  local m = cleaned:match("(%d+%.%d)")
+  local m = cleaned:match("(%d%d?%.%d)")
   if m ~= nil then
-    return tonumber(m)
+    local num = tonumber(m)
+    if num ~= nil and num >= 0 and num < 100 then
+      return num
+    end
   end
   return nil
+end
+
+--- 超宽屏（21:9/32:9）CD 槽位 X 边界换算（1:1 参考 OK-WW _cd_ocr_relative_x）。
+local function cd_boundary_x(frame, x16_9)
+  if frame == nil then
+    return x16_9
+  end
+  local w = tonumber(frame.width) or 0
+  local h = tonumber(frame.height) or 0
+  if w <= 0 or h <= 0 then
+    return x16_9
+  end
+  local ref_w = math.min(w, h * 16.0 / 9.0)
+  return 1.0 - (1.0 - x16_9) * (ref_w / w)
 end
 
 --- 1:1 移植 OK-WW BaseCombatTask.refresh_cd + _cd_ocr_text（白字优先，压暗半透明白回退）。
@@ -486,22 +525,26 @@ function M.refresh_cd(state, frame, char_index)
 
   local cds = { time = now, resonance = 0, echo = 0, liberation = 0 }
   local crossed = {}
+  local split_res_echo = cd_boundary_x(frame, 0.86)
+  local split_echo_lib = cd_boundary_x(frame, 0.91)
   for _, line in ipairs(lines) do
     if type(line) == "table" then
       local left = tonumber(line.x) or 0
       local right = left + (tonumber(line.w) or 0)
-      if (left < 0.86 and right > 0.86) or (left < 0.91 and right > 0.91) then
+      if (left < split_res_echo and right > split_res_echo) or (left < split_echo_lib and right > split_echo_lib) then
         for _, slot in ipairs(CD_SLOTS) do
-          if left < slot.x2 and right > slot.x1 then
+          local sx1 = cd_boundary_x(frame, slot.x1)
+          local sx2 = cd_boundary_x(frame, slot.x2)
+          if left < sx2 and right > sx1 then
             crossed[slot.name] = true
           end
         end
       else
         local cd = parse_cd_value(line.text)
         if cd ~= nil then
-          if left < 0.86 then
+          if left < split_res_echo then
             cds.resonance = cd
-          elseif left > 0.91 then
+          elseif left > split_echo_lib then
             cds.liberation = cd
           else
             cds.echo = cd
@@ -618,6 +661,9 @@ function M.choose_switch_target(state, ctx, current_char, has_intro, target_low_
         local ra = char_db.HEALER_FULL_CON_SWITCH_LOCKOUT - M.time_elapsed_accounting_for_freeze(state, a.last_full_con_switch_time, false)
         local rb = char_db.HEALER_FULL_CON_SWITCH_LOCKOUT - M.time_elapsed_accounting_for_freeze(state, b.last_full_con_switch_time, false)
         if ra ~= rb then return ra < rb end
+        if a.last_switch_in_time ~= b.last_switch_in_time then
+          return a.last_switch_in_time < b.last_switch_in_time
+        end
         return a.index < b.index
       end)
       return locked_healers[1]
@@ -638,18 +684,29 @@ function M.choose_switch_target(state, ctx, current_char, has_intro, target_low_
     end
   end
 
+  -- 参考 OK-WW _unbuffed_support_target：优先治疗再副 C
+  local function pick_unbuffed_support(list)
+    for _, role_flag in ipairs({ "is_healer", "is_sub_dps" }) do
+      local bucket = {}
+      for _, c in ipairs(list) do
+        if c[role_flag] and c.buff_time > 0 and not has_buff(state, c) then
+          bucket[#bucket + 1] = c
+        end
+      end
+      if #bucket > 0 then
+        return oldest_switch_target(bucket)
+      end
+    end
+    return nil
+  end
+
   if has_intro then
     if highest >= P.MUST then
       return oldest_switch_target(top) or current_char
     end
-    local unbuffed_supports = {}
-    for _, c in ipairs(top) do
-      if not c.is_main_dps and c.buff_time > 0 and not has_buff(state, c) then
-        unbuffed_supports[#unbuffed_supports + 1] = c
-      end
-    end
-    if #unbuffed_supports > 0 then
-      return oldest_switch_target(unbuffed_supports)
+    local unbuffed_sup = pick_unbuffed_support(top)
+    if unbuffed_sup ~= nil then
+      return unbuffed_sup
     end
     for _, role_flag in ipairs({ "is_main_dps", "is_sub_dps", "is_healer" }) do
       local bucket = {}
@@ -683,6 +740,9 @@ function M.choose_switch_target(state, ctx, current_char, has_intro, target_low_
       table.sort(buffers, function(a, b)
         local ra, rb = buff_remaining(state, a), buff_remaining(state, b)
         if ra ~= rb then return ra < rb end
+        if a.last_switch_in_time ~= b.last_switch_in_time then
+          return a.last_switch_in_time < b.last_switch_in_time
+        end
         return a.index < b.index
       end)
       return buffers[1]
@@ -702,14 +762,9 @@ function M.choose_switch_target(state, ctx, current_char, has_intro, target_low_
   end
 
   if not current_char.is_main_dps and current_char.buff_time > 0 then
-    local unbuffed = {}
-    for _, c in ipairs(top) do
-      if not c.is_main_dps and c.buff_time > 0 and not has_buff(state, c) then
-        unbuffed[#unbuffed + 1] = c
-      end
-    end
-    if #unbuffed > 0 then
-      return oldest_switch_target(unbuffed)
+    local unbuffed = pick_unbuffed_support(top)
+    if unbuffed ~= nil then
+      return unbuffed
     end
   end
 
@@ -723,10 +778,39 @@ function M.choose_switch_target(state, ctx, current_char, has_intro, target_low_
     end
   end
 
+  -- 规则 3 兜底：未上 Buff 辅助 -> 主 C -> 最久未切
+  local r3_sup = pick_unbuffed_support(top)
+  if r3_sup ~= nil then
+    return r3_sup
+  end
+  local r3_mains = {}
+  for _, c in ipairs(top) do
+    if c.is_main_dps then r3_mains[#r3_mains + 1] = c end
+  end
+  if #r3_mains > 0 then
+    return oldest_switch_target(r3_mains)
+  end
   return oldest_switch_target(top) or current_char
 end
 
---- 检测当前帧是否处于交战中（1:1 对齐 OK-WW：优先非战斗场景/结算 -> 锁敌红标 -> 挑战进行中 -> no_target）。
+--- 检测顶部中央是否存在副本/深塔/海墟倒计时（MM:SS 或 HH:MM:SS），用于波次间隙战斗保活。
+local function has_top_combat_timer(lines)
+  for _, line in ipairs(lines or {}) do
+    if type(line) == "table" then
+      local cx = (tonumber(line.x) or 0) + (tonumber(line.w) or 0) * 0.5
+      local cy = (tonumber(line.y) or 0) + (tonumber(line.h) or 0) * 0.5
+      if cx >= 0.35 and cx <= 0.65 and cy >= 0.02 and cy <= 0.22 then
+        local c = ui.compact(line.text)
+        if c:match("^%d%d:%d%d$") or c:match("^%d%d:%d%d:%d%d$") then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+--- 检测当前帧是否处于交战中（1:1 对齐 OK-WW：优先非战斗场景/结算 -> 锁敌红标 -> 挑战进行中 -> 顶部倒计时 -> no_target）。
 function M.in_combat(frame, lines)
   if lines == nil and frame ~= nil then
     lines = ui.ocr_lines(frame)
@@ -750,12 +834,45 @@ function M.in_combat(frame, lines)
     if ui.has_challenge_p(frame) then
       return true, "challenge_active"
     end
+    if has_top_combat_timer(lines) then
+      return true, "timer_active"
+    end
     if ui.has_no_target(frame) then
       return false, "no_target"
     end
   end
 
   return true, "in_combat"
+end
+
+--- 正向大世界/常驻进战判定（供 resident.lua 使用，避免无特征时把逛街误判为进战）。
+function M.detect_world_combat(snap_or_frame, lines)
+  local snap = (type(snap_or_frame) == "table" and snap_or_frame.scene ~= nil) and snap_or_frame or nil
+  local ocr = lines or (snap and snap.lines) or {}
+  if snap ~= nil then
+    if NON_COMBAT_SCENES[snap.scene] ~= nil then
+      return false
+    end
+    if not base.in_team_and_world(snap) then
+      return false
+    end
+  end
+  if ui.find_text(ocr, SETTLE_KEYWORDS, false) ~= nil then
+    return false
+  end
+  if has_top_combat_timer(ocr) then
+    return true
+  end
+  local frame <close> = om.window.capture()
+  if frame ~= nil then
+    if ui.has_target_enemy_long(frame) or ui.has_challenge_p(frame) then
+      return true
+    end
+    if ui.has_no_target(frame) then
+      return false
+    end
+  end
+  return false
 end
 
 --- 构造角色策略执行上下文 ctx（兼容旧版无参方法 + 完整 OK-WW BaseChar 原语）。
@@ -1354,6 +1471,14 @@ function M.build_context(cfg, stop_fn, state)
     local target_key = switch_keys[switch_to.index] or tostring(switch_to.index)
     local switched = false
 
+    -- 切人前检查 F 击破（参考 OK-WW BaseCombatTask.switch_next_char）
+    if st.is_real_mode and not current_char.is_healer then
+      local pre_f <close> = om.window.capture()
+      if ui.find_pick_up_f(pre_f) ~= nil then
+        press(keys.interact, 50)
+      end
+    end
+
     while (st.now_fn() - start_t) < 4.5 do
       if is_done() then
         break
@@ -1363,17 +1488,35 @@ function M.build_context(cfg, stop_fn, state)
         switched = true
         break
       end
+      -- 切人循环中若协奏补满，升级 has_intro 并按新条件重选切人目标
+      if not has_intro and is_con_full(current_char) then
+        has_intro = true
+        con = 1.0
+        local upgraded = M.choose_switch_target(st, st.ctx_ref, current_char, true, target_low_con)
+        if upgraded ~= nil and upgraded ~= current_char then
+          switch_to = upgraded
+          switch_to.has_intro = true
+          switch_to.has_sub_dps_intro = current_char.is_sub_dps
+          target_key = switch_keys[switch_to.index] or tostring(switch_to.index)
+        end
+      end
       local in_team, cur_slot = is_in_team()
       if in_team and cur_slot == switch_to.index then
         switched = true
         break
       end
-      press(target_key, 100)
-      press(keys.basic, 60)
+      -- 变奏演出动画期间队标短暂隐藏：暂停狂按切人+普攻，短睡等待恢复
+      if not in_team then
+        sleep(90)
+      else
+        press(target_key, 100)
+        press(keys.basic, 60)
+      end
     end
 
     if switched then
       local now = st.now_fn()
+      st.in_liberation = false
       current_char.is_current_char = false
       current_char.last_switch_time = now
       current_char.current_con = 0
@@ -1712,6 +1855,39 @@ function M.build_context(cfg, stop_fn, state)
     wait_in_team = wait_in_team,
     in_liberation = function() return st.in_liberation end,
     has_cd = has_cd,
+    get_cd = function(char_obj, box_name)
+      if not st.is_real_mode then return 0 end
+      local frame <close> = om.window.capture()
+      return M.get_cd(st, frame, box_name, char_obj and char_obj.index or 1)
+    end,
+    shorekeeper_auto_dodge = function(condition_fn)
+      if type(condition_fn) ~= "function" then return false end
+      local sk = nil
+      for _, c in ipairs(st.chars) do
+        if c and c.id == "shorekeeper" then
+          sk = c
+          break
+        end
+      end
+      if sk == nil then return false end
+      local outro_t = sk.outrotime or -1
+      local cnt = sk.dodge_count or 0
+      if outro_t < 0 or cnt <= 0 or M.time_elapsed_accounting_for_freeze(st, outro_t, false) >= 30 then
+        return false
+      end
+      local clicked = false
+      local t0 = st.now_fn()
+      while (st.now_fn() - t0) < 1.5 do
+        if is_done() or not condition_fn() then break end
+        continues_right_click(sk, 0.05)
+        sleep(50)
+        clicked = true
+      end
+      if clicked then
+        sk.dodge_count = math.max(0, cnt - 1)
+      end
+      return clicked
+    end,
     available = available,
     resonance_available = resonance_available,
     echo_available = echo_available,
@@ -1760,7 +1936,7 @@ function M.build_context(cfg, stop_fn, state)
       return st.chars[1]
     end,
     has_char = has_char,
-    char_config = function(_char_obj) return {} end,
+    char_config = function(_char_obj) return read_char_config() end,
     cycle_start = function(char_obj)
       if char_obj then char_obj.cycle_start_time = st.now_fn() end
     end,
@@ -2115,6 +2291,10 @@ function M.run_fight(opts)
     ctx.sleep(120)
   end
 
+  if st.is_real_mode and opts.switch_healer ~= false then
+    M.switch_healer(st, ctx)
+  end
+
   local switch_keys = { ctx.keys.switch1, ctx.keys.switch2, ctx.keys.switch3 }
   local round = 0
 
@@ -2190,6 +2370,15 @@ function M.run_fight(opts)
         break
       end
     end
+    -- 战后切回治疗位并重置全队角色状态（参考 OK-WW BaseCombatTask.combat_end / switch_healer）
+    if opts.switch_healer ~= false then
+      M.switch_healer(st, ctx)
+    end
+    for _, c in ipairs(st.chars) do
+      if c then
+        char_logic.reset_char(c)
+      end
+    end
   end
 
   local elapsed_ms = math.floor((os.clock() - start_clock) * 1000)
@@ -2202,6 +2391,112 @@ function M.run_fight(opts)
   end
 
   return { finished = true, reason = finished_reason or "done", elapsed_ms = elapsed_ms }
+end
+
+--- 切至队内可用的治疗位（1:1 参考 OK-WW BaseCombatTask.switch_healer）。
+function M.switch_healer(state, ctx)
+  if type(state) ~= "table" or type(state.chars) ~= "table" or #state.chars < 2 then
+    return false
+  end
+  local cur = nil
+  local healer = nil
+  for _, c in ipairs(state.chars) do
+    if c and c.is_current_char then cur = c end
+    if c and c.is_healer and healer == nil then healer = c end
+  end
+  if healer == nil or cur == healer then
+    return false
+  end
+  local pri = char_logic.switch_priority(healer, ctx, cur, false, false)
+  if pri <= P.NO then
+    return false
+  end
+  local switch_keys = { ctx.keys.switch1, ctx.keys.switch2, ctx.keys.switch3 }
+  local key = switch_keys[healer.index] or tostring(healer.index)
+  ctx.press(key, 150)
+  for _, c in ipairs(state.chars) do
+    if c then c.is_current_char = (c == healer) end
+  end
+  return true
+end
+
+--- 创建常驻自动战斗持久化会话（整场战斗保留 CD/Buff/冻结/治疗锁定状态，参考 OK-WW AutoCombatTask）。
+function M.create_session(opts)
+  opts = type(opts) == "table" and opts or {}
+  local cfg = base.read_settings()
+  local preset = M.resolve_team_preset(opts.team_preset)
+  local team = resolve_team(opts.team, preset)
+  local st = M.new_state(cfg, {
+    is_open_world = opts.is_open_world ~= false,
+    use_liberation = opts.use_liberation ~= false,
+  })
+  local deadline = 0
+  local ctx = M.build_context(cfg, function()
+    return om.task.is_cancelled() or (deadline > 0 and os.clock() >= deadline)
+  end, st)
+  if st.is_real_mode then
+    local f <close> = om.window.capture()
+    M.load_chars(st, f, team)
+  else
+    M.load_chars(st, nil, team)
+  end
+  if opts.auto_lock ~= false then
+    pcall(om.input.lock_target)
+    pcall(om.input.click, 0.5, 0.5, { button = "middle" })
+  end
+  return {
+    state = st,
+    ctx = ctx,
+    team = team,
+    set_deadline = function(d) deadline = d end,
+    round = 0,
+  }
+end
+
+--- 在持久化战斗会话中执行不超过 max_ms 的一拍状态机（供 resident.lua 调用）。
+function M.step_tick(session, max_ms)
+  if type(session) ~= "table" or session.state == nil or session.ctx == nil then
+    return false
+  end
+  local limit_sec = math.max(0.4, (tonumber(max_ms) or 2000) / 1000.0)
+  session.set_deadline(os.clock() + limit_sec)
+  session.round = (session.round or 0) + 1
+  local st = session.state
+  local cur_char = st.chars[1]
+  for _, c in ipairs(st.chars) do
+    if c and c.is_current_char then
+      cur_char = c
+      break
+    end
+  end
+  if cur_char == nil then
+    return false
+  end
+  cur_char.last_perform = st.now_fn()
+  char_logic.perform(cur_char, session.ctx)
+  return not om.task.is_cancelled()
+end
+
+--- 结束常驻战斗会话：执行当前角色 on_combat_end 并重置全队角色状态。
+function M.end_session(session)
+  if type(session) ~= "table" or session.state == nil then
+    return
+  end
+  local st = session.state
+  if session.ctx ~= nil then
+    session.set_deadline(os.clock() + 3.0)
+    for _, c in ipairs(st.chars) do
+      if c and c.is_current_char then
+        pcall(char_logic.on_combat_end, c, session.ctx, st.chars)
+        break
+      end
+    end
+  end
+  for _, c in ipairs(st.chars) do
+    if c then
+      pcall(char_logic.reset_char, c)
+    end
+  end
 end
 
 function M.run_combat_task(step_id, params)

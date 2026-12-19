@@ -107,17 +107,27 @@ function M.in_team_and_world(snap, frame)
   return type(snap) == "table" and snap.scene == "world"
 end
 
---- 处理月卡弹窗：点击空白关闭区并等待转场。
+--- 处理月卡弹窗：点击空白关闭区并轮询确认退出月卡/获得物品弹窗（参考 OK-WW BaseWWTask.handle_monthly_card）。
 function M.handle_monthly_card(snap, cfg)
   cfg = cfg or M.read_settings()
   if type(snap) ~= "table" or snap.scene ~= "monthly_card" then
     return false
   end
   om.task.progress("关闭月卡弹窗")
-  om.task.log("info", "检测到月卡弹窗，点击空白处关闭")
-  om.input.click_box(om.asset.box("blank_dismiss"))
-  local wait_ms = is_fast_mode(cfg) and cfg.sample_interval_ms or 1500
-  om.task.sleep(wait_ms)
+  om.task.log("info", "检测到月卡弹窗，点击空白处关闭并确认退出")
+  local wait_ms = is_fast_mode(cfg) and cfg.sample_interval_ms or 1200
+  local max_clicks = is_fast_mode(cfg) and 1 or 3
+  for _ = 1, max_clicks do
+    om.input.click_box(om.asset.box("blank_dismiss"))
+    om.task.sleep(wait_ms)
+    if is_fast_mode(cfg) then
+      break
+    end
+    local after = ui.capture_and_inspect()
+    if after.scene ~= "monthly_card" and after.scene ~= "reward_popup" then
+      break
+    end
+  end
   return true
 end
 
@@ -149,6 +159,21 @@ function M.handle_login_screen(snap, cfg, state)
     return false
   end
 
+  if snap.scene == "restart_dialog" then
+    local confirm_btn = ui.find_text(snap.lines, { "确认", "确定", "確認" }, false)
+    om.task.progress("检测到热更重启提示，点击确认并等待客户端重启")
+    om.task.log("info", "检测到「游戏即将重启」提示，点击确认等待重新加载")
+    if confirm_btn ~= nil then
+      om.input.click_box(confirm_btn)
+    else
+      om.input.click_box(om.asset.box("login_enter"))
+    end
+    om.task.sleep(is_fast_mode(cfg) and cfg.sample_interval_ms or 3000)
+    state.last_scene = "restart_dialog"
+    state.last_click_at = os.clock()
+    return true
+  end
+
   if snap.scene == "auth_required" then
     error("检测到登录验证或客户端更新弹窗，请手动处理。")
   end
@@ -176,8 +201,22 @@ function M.handle_login_screen(snap, cfg, state)
 
   local login_btn = find_login_button(snap.lines)
   if snap.scene == "login_screen" or login_btn ~= nil then
-    local cooldown = is_fast_mode(cfg) and (cfg.sample_interval_ms / 1000) or 2.5
     local now = os.clock()
+    -- 参考 OK-WW wait_login (#1356)：非快速模式下首次看到登录页先静置 3.5s，避免打断游戏自动登录。
+    if not is_fast_mode(cfg) then
+      if state.login_first_seen_at == nil or state.last_scene ~= "login_screen" then
+        state.login_first_seen_at = now
+        state.last_scene = "login_screen"
+        om.task.progress("检测到登录界面，静置等待自动登录确认")
+        om.task.sleep(500)
+        return true
+      end
+      if (now - state.login_first_seen_at) < 3.5 then
+        om.task.sleep(500)
+        return true
+      end
+    end
+    local cooldown = is_fast_mode(cfg) and (cfg.sample_interval_ms / 1000) or 2.5
     if state.last_scene ~= "login_screen" or state.last_click_at < 0 or (now - state.last_click_at) >= cooldown then
       om.task.progress("检测到登录界面，点击进入游戏")
       if login_btn then
@@ -605,10 +644,10 @@ function M.teleport_to_heal(cfg)
     snap = ui.capture_and_inspect()
   end
 
-  -- 在地图上寻找「快速旅行 / 传送」按钮；若尚未选中传送点则先点地图中枢信标/传送点。
+  -- 在地图上寻找「快速旅行 / 传送」按钮；按距离遍历候选信标，遇重叠图标列表点左侧空白关闭后试下一个（参考 OK-WW _travel_to_nearest_waypoint）。
   local travel_btn = ui.find_text(snap.lines, { "快速旅行", "传送", "傳送" }, false)
   if travel_btn == nil then
-    local clicked_wp = false
+    local candidates = {}
     local ok_feat = pcall(om.asset.feature, "map_way_point")
     if ok_feat then
       local frame <close> = om.window.capture()
@@ -619,16 +658,27 @@ function M.teleport_to_heal(cfg)
           local db = ((b.x or 0) - 0.5) ^ 2 + ((b.y or 0) - 0.5) ^ 2
           return da < db
         end)
-        om.input.click_box(hits[1])
-        clicked_wp = true
+        candidates = hits
       end
     end
-    if not clicked_wp then
-      om.input.click(0.50, 0.50)
+    if #candidates == 0 then
+      candidates = { { x = 0.48, y = 0.48, w = 0.04, h = 0.04 } }
     end
-    om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 900)
-    snap = ui.capture_and_inspect()
-    travel_btn = ui.find_text(snap.lines, { "快速旅行", "传送", "傳送" }, false)
+    local wait_ms = cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 1200
+    for idx, wp in ipairs(candidates) do
+      om.input.click_box(wp)
+      om.task.sleep(wait_ms)
+      snap = ui.capture_and_inspect()
+      travel_btn = ui.find_text(snap.lines, { "快速旅行", "传送", "傳送" }, false)
+      if travel_btn ~= nil then
+        break
+      end
+      if idx < #candidates then
+        -- 关闭可能弹出的重叠图标列表再试下一个信标
+        om.input.click(0.06, 0.50)
+        om.task.sleep(cfg.step_timeout_ms < 5000 and cfg.sample_interval_ms or 500)
+      end
+    end
   end
 
   if travel_btn ~= nil then

@@ -31,9 +31,15 @@ local AUTH_REQUIRED_KEYWORDS = {
   "立即更新",
   "重新启动",
   "重启游戏",
-  "游戏即将重启",
   "需要更新",
   "实名认证",
+}
+
+local RESTART_DIALOG_KEYWORDS = {
+  "游戏即将重启",
+  "遊戲即將重啟",
+  "更新完成",
+  "重新进入游戏",
 }
 
 local LOGIN_SCREEN_KEYWORDS = {
@@ -280,6 +286,10 @@ end
 function M.classify_scene(lines)
   if type(lines) ~= "table" or #lines == 0 then
     return "unknown"
+  end
+
+  if M.has_any_text(lines, RESTART_DIALOG_KEYWORDS, false) then
+    return "restart_dialog"
   end
 
   if M.has_any_text(lines, AUTH_REQUIRED_KEYWORDS, false) then
@@ -616,7 +626,8 @@ function M.is_in_team(frame)
       end
     end
   end
-  return true, 1, 3, present
+  -- 鸣潮正常 2/3 人队伍中场上角色必隐藏数字徽标，hits == 3 说明处于误匹配或非大世界菜单。
+  return false, nil, 0, present
 end
 
 --- 1:1 参考 OK-WW BaseChar.is_forte_full：检测共鸣回路指示条白色占比。
@@ -645,7 +656,7 @@ function M.capture_and_inspect(box_name)
   local pick_up_f_box = (badge_hits >= 1 or in_realm) and M.find_pick_up_f(frame) or nil
   local lines = M.ocr_lines(frame, box_name)
   local scene = M.classify_scene(lines)
-  if scene == "unknown" and badge_hits >= 1 then
+  if scene == "unknown" and badge_hits >= 1 and badge_hits <= 2 then
     scene = "world"
   end
   local activity = nil

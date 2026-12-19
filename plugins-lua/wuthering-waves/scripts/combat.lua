@@ -591,7 +591,7 @@ function M.refresh_cd(state, frame, char_index)
     return {}
   end
   local now = state.now_fn()
-  if state.cd_cache_time >= 0 and (now - state.cd_cache_time) < 0.08 and state.cds[char_index] ~= nil then
+  if state.cd_cache_time >= 0 and (now - state.cd_cache_time) < 0.35 and state.cds[char_index] ~= nil then
     return state.cds[char_index]
   end
   local box = ui.hud_box("box_cd_ocr", frame)
@@ -1245,20 +1245,31 @@ function M.build_context(cfg, stop_fn, state)
     return ui.is_forte_full(frame)
   end
 
+  local function mark_cd_stale()
+    -- 仅在距上次 CD OCR 超过 0.25s 时清空缓存，避免连按重试时把 Windows OCR 打满造成战斗卡顿。
+    local now = st.now_fn()
+    if st.cd_cache_time < 0 or (now - st.cd_cache_time) >= 0.25 then
+      st.cd_cache_time = -1
+    end
+  end
+
   local function send_resonance_key(char_obj, down_time_sec)
     if char_obj then char_obj.resonance_ready_cached = false end
+    mark_cd_stale()
     local ms = down_time_sec and math.max(10, math.floor(down_time_sec * 1000)) or 40
     return press(keys.skill, ms)
   end
 
   local function send_echo_key(char_obj, down_time_sec)
     if char_obj then char_obj.echo_ready_cached = false end
+    mark_cd_stale()
     local ms = down_time_sec and math.max(10, math.floor(down_time_sec * 1000)) or 40
     return press(keys.echo, ms)
   end
 
   local function send_liberation_key(char_obj, down_time_sec)
     if char_obj then char_obj.liberation_ready_cached = false end
+    mark_cd_stale()
     local ms = down_time_sec and math.max(10, math.floor(down_time_sec * 1000)) or 40
     return press(keys.liberation, ms)
   end
@@ -1692,7 +1703,7 @@ function M.build_context(cfg, stop_fn, state)
     if st.is_real_mode and char_logic.should_check_f_on_switch(current_char) then
       local custom_fb = char_logic.f_break(current_char, st.ctx_ref, true, false)
       if custom_fb == nil then
-        combat_check.f_break(st.check_state, keys.interact)
+        combat_check.f_break(st.check_state, keys.interact, M.get_frame(st))
       end
     end
 
@@ -1741,6 +1752,7 @@ function M.build_context(cfg, stop_fn, state)
     if switched then
       local now = st.now_fn()
       st.in_liberation = false
+      st.cd_cache_time = -1
       current_char.is_current_char = false
       current_char.last_switch_time = now
       current_char.has_intro = false
@@ -2089,7 +2101,7 @@ function M.build_context(cfg, stop_fn, state)
       end
     end
     if not st.is_real_mode then return false end
-    return combat_check.f_break(st.check_state, keys.interact)
+    return combat_check.f_break(st.check_state, keys.interact, M.get_frame(st))
   end
 
   local function has_long_action()

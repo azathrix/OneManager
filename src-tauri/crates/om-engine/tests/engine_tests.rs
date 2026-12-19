@@ -2651,3 +2651,68 @@ fn template_matcher_supports_gray_crop_rotation_and_best_score() {
     assert_eq!(dyn_hits.len(), 1);
     assert!(dyn_best > 0.98);
 }
+
+#[test]
+fn target_height_downscales_frame_roi_instead_of_blowing_up_template() {
+    let fw = 1920u32;
+    let fh = 1200u32;
+    let mut frame = Frame::solid(fw, fh, [24, 24, 30], 1);
+    let tw = 36u32;
+    let th = 43u32;
+    let mut tpl_rgba = Vec::with_capacity((tw * th * 4) as usize);
+    let px_x = 900u32;
+    let px_y = 600u32;
+    for dy in 0..th {
+        for dx in 0..tw {
+            // 平滑双色圆环图案（贴近真实 UI 图标，避免 2.4px 锯齿棋盘格亚像素混叠）。
+            let fx = (dx as f32 - tw as f32 * 0.5) / (tw as f32 * 0.5);
+            let fy = (dy as f32 - th as f32 * 0.5) / (th as f32 * 0.5);
+            let d = (fx * fx + fy * fy).sqrt();
+            let ring = (1.0 - ((d - 0.6).abs() * 3.0)).clamp(0.0, 1.0);
+            let color = [
+                (40.0 + 200.0 * ring) as u8,
+                (60.0 + 160.0 * (1.0 - fx.abs()).clamp(0.0, 1.0)) as u8,
+                (210.0 - 150.0 * ring) as u8,
+            ];
+            let idx = (((px_y + dy) * fw + (px_x + dx)) * 4) as usize;
+            frame.bgra[idx..idx + 4].copy_from_slice(&[color[2], color[1], color[0], 255]);
+            tpl_rgba.extend_from_slice(&[color[0], color[1], color[2], 255]);
+        }
+    }
+    let tpl = TemplateImage::from_rgba(tw, th, tpl_rgba, fw, fh).unwrap();
+    let matcher = PureRustTemplateMatcher::new();
+    let t0 = std::time::Instant::now();
+    let (hits, best) = matcher
+        .match_with_options_best(
+            &frame,
+            &tpl,
+            &om_engine::vision::TemplateMatchOptions {
+                region: Some(NormRect::new(0.2, 0.2, 0.55, 0.6).unwrap()),
+                threshold: 0.75,
+                max_results: 1,
+                target_height: Some(720),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(hits.len(), 1, "应精准命中缩小后的 36x43 模板，best={best}");
+    assert!(best > 0.85, "降采样后置信度应 > 0.85，实际 {best}");
+    assert!(
+        (hits[0].rect.x - px_x as f32 / fw as f32).abs() < 0.01,
+        "横坐标应精确映射回原帧：{}",
+        hits[0].rect.x
+    );
+    assert!(
+        (hits[0].rect.y - px_y as f32 / fh as f32).abs() < 0.01,
+        "纵坐标应精确映射回原帧：{}",
+        hits[0].rect.y
+    );
+    assert!(
+        (hits[0].rect.w - tw as f32 / fw as f32).abs() < 0.01,
+        "宽度应精确映射回原帧：{}",
+        hits[0].rect.w
+    );
+    assert!(elapsed_ms < 2000.0, "target_height=720 不应退化为放大模板全扫，耗时 {elapsed_ms:.1}ms");
+}

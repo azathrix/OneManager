@@ -1,7 +1,7 @@
 [package]
 name = "om-engine"
 # 引擎版本独立于管理器版本号，供插件清单的 minEngineVersion 比较。
-version = "0.4.4"
+version = "0.4.5"
 edition = "2021"
 publish = false
 

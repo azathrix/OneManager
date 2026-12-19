@@ -269,10 +269,15 @@ function M.check_f_break(st, frame)
   return false
 end
 
-function M.f_break(st, interact_key)
+function M.f_break(st, interact_key, existing_frame)
   interact_key = interact_key or "F"
-  local f0 <close> = om.window.capture()
-  if not (st.can_break or M.check_f_break(st, f0)) then
+  local owns = existing_frame == nil
+  local f0 = owns and om.window.capture() or existing_frame
+  local matched = st.can_break or M.check_f_break(st, f0)
+  if owns and f0 ~= nil then
+    f0:close()
+  end
+  if not matched then
     return false
   end
   local start = now_sec()

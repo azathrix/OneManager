@@ -158,11 +158,8 @@ impl TemplateImage {
         frame_w: u32,
         frame_h: u32,
         explicit_scale: Option<f32>,
-        target_height: Option<u32>,
     ) -> (u32, u32) {
-        let scale = if let Some(th) = target_height.filter(|h| *h > 0) {
-            th as f64 / self.height.max(1) as f64
-        } else if let Some(s) = explicit_scale.filter(|s| s.is_finite() && *s > 0.0) {
+        let scale = if let Some(s) = explicit_scale.filter(|s| s.is_finite() && *s > 0.0) {
             s as f64
         } else {
             (frame_w as f64 / self.ref_width as f64)
@@ -295,14 +292,34 @@ impl PureRustTemplateMatcher {
             return Ok((Vec::new(), 0.0));
         }
 
-        // 仅提取并预处理一次搜索 ROI。
-        let roi_rgb = extract_roi_rgb_with_preprocess(
+        // 仅提取并预处理一次搜索 ROI；当 target_height < frame.height 时按帧高比例等比缩小
+        // 搜索 ROI 与模板坐标空间（而非把小模板放大到 target_height 像素）。
+        let raw_roi_rgb = extract_roi_rgb_with_preprocess(
             frame,
             roi_px,
             opts.frame_preprocess.as_ref(),
         );
-        let roi_w = roi_px.w as usize;
-        let roi_h = roi_px.h as usize;
+        let (eff_frame_w, eff_frame_h, roi_rgb, roi_w, roi_h) =
+            if let Some(th) = opts.target_height.filter(|h| *h > 0 && *h < frame.height) {
+                let down = th as f64 / frame.height as f64;
+                let efw = (frame.width as f64 * down).round().max(1.0) as u32;
+                let dw = (roi_px.w as f64 * down).round().max(1.0) as u32;
+                let dh = (roi_px.h as f64 * down).round().max(1.0) as u32;
+                let scaled = if dw == roi_px.w && dh == roi_px.h {
+                    raw_roi_rgb
+                } else {
+                    resize_bilinear_rgb(&raw_roi_rgb, roi_px.w, roi_px.h, dw, dh)
+                };
+                (efw, th, scaled, dw as usize, dh as usize)
+            } else {
+                (
+                    frame.width,
+                    frame.height,
+                    raw_roi_rgb,
+                    roi_px.w as usize,
+                    roi_px.h as usize,
+                )
+            };
         let roi_luma = if opts.use_gray_scale {
             Some(rgb_to_luma(&roi_rgb))
         } else {
@@ -318,7 +335,8 @@ impl PureRustTemplateMatcher {
         let mut best_overall = 0.0f32;
 
         for angle in angle_list {
-            let cached = self.get_or_prepare_template(template, frame.width, frame.height, opts, angle, use_cache)?;
+            let cached =
+                self.get_or_prepare_template(template, eff_frame_w, eff_frame_h, opts, angle, use_cache)?;
             if cached.width > roi_w || cached.height > roi_h {
                 continue;
             }
@@ -357,15 +375,17 @@ impl PureRustTemplateMatcher {
         }
 
         let suppressed = apply_nms_ex(all_hits, opts.max_results);
+        let inv_x = roi_px.w as f64 / roi_w as f64;
+        let inv_y = roi_px.h as f64 / roi_h as f64;
         let mut out = Vec::with_capacity(suppressed.len());
         for (rx, ry, w, h, score, angle) in suppressed {
-            let abs_x = roi_px.x as f64 + rx as f64;
-            let abs_y = roi_px.y as f64 + ry as f64;
+            let abs_x = roi_px.x as f64 + rx as f64 * inv_x;
+            let abs_y = roi_px.y as f64 + ry as f64 * inv_y;
             let rect = NormRect::from_ref(
                 abs_x,
                 abs_y,
-                w as f64,
-                h as f64,
+                w as f64 * inv_x,
+                h as f64 * inv_y,
                 frame.width as f64,
                 frame.height as f64,
             )?;
@@ -471,7 +491,6 @@ impl PureRustTemplateMatcher {
             frame_w,
             frame_h,
             opts.scale,
-            opts.target_height,
         );
         let preprocess_key = opts
             .template_preprocess
@@ -1307,6 +1326,52 @@ fn resize_bilinear_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u
             let w11 = fx * fy;
 
             for c in 0..4 {
+                let v = src[i00 + c] as f32 * w00
+                    + src[i01 + c] as f32 * w01
+                    + src[i10 + c] as f32 * w10
+                    + src[i11 + c] as f32 * w11;
+                dst.push(v.round().clamp(0.0, 255.0) as u8);
+            }
+        }
+    }
+    dst
+}
+
+/// 双线性插值缩放 RGB 图像（用于 `target_height` 帧坐标空间降采样）。
+fn resize_bilinear_rgb(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let sw_f = sw as f32;
+    let sh_f = sh as f32;
+    let dw_f = dw as f32;
+    let dh_f = dh as f32;
+    let max_x = (sw - 1) as f32;
+    let max_y = (sh - 1) as f32;
+    let mut dst = Vec::with_capacity(dw as usize * dh as usize * 3);
+
+    for dy in 0..dh {
+        let sy = (((dy as f32 + 0.5) * sh_f / dh_f) - 0.5).clamp(0.0, max_y);
+        let y0 = sy.floor() as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let fy = sy - y0 as f32;
+        let iy = 1.0 - fy;
+
+        for dx in 0..dw {
+            let sx = (((dx as f32 + 0.5) * sw_f / dw_f) - 0.5).clamp(0.0, max_x);
+            let x0 = sx.floor() as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let fx = sx - x0 as f32;
+            let ix = 1.0 - fx;
+
+            let i00 = (y0 as usize * sw as usize + x0 as usize) * 3;
+            let i01 = (y0 as usize * sw as usize + x1 as usize) * 3;
+            let i10 = (y1 as usize * sw as usize + x0 as usize) * 3;
+            let i11 = (y1 as usize * sw as usize + x1 as usize) * 3;
+
+            let w00 = ix * iy;
+            let w01 = fx * iy;
+            let w10 = ix * fy;
+            let w11 = fx * fy;
+
+            for c in 0..3 {
                 let v = src[i00 + c] as f32 * w00
                     + src[i01 + c] as f32 * w01
                     + src[i10 + c] as f32 * w10

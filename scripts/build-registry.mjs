@@ -304,7 +304,7 @@ async function main() {
       'onemanager',
       'OneManager',
       version,
-      '0.4.12 升级为多仓库注册表 + GitHub Release 分发架构：官方索引改为指引独立插件仓库（pluginRepos），支持任意添加/修改注册表与插件仓库，并支持 Release HTTPS 重定向校验下载与声骸模型独立依赖。',
+      '0.4.13 内嵌 om-engine 升至 0.4.5，修复模板匹配 target_height 误将小模板放大至 target_height 像素导致的战斗与搜花严重卡顿（改为按帧高比例等比缩小搜索 ROI 与模板坐标空间），适配 om-ww 0.4.31。',
       'onemanager.exe',
       { outDir: releaseDirArg || 'registry', assetUrl: releaseBaseArg },
     ),

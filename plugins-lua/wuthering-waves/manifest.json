@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.30",
-  "minEngineVersion": "0.4.4",
+  "version": "0.4.31",
+  "minEngineVersion": "0.4.5",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
   "description": "鸣潮单账号 Lua 自动化插件。",
-  "releaseNotes": "0.4.30 精简插件与任务说明文案；包含 0.4.29 修复无音区战斗开战瞬间「画面帧已关闭，不能继续访问」报错（combat.pin_frame 借用保护）。",
+  "releaseNotes": "0.4.31 修复战斗极度卡顿（需配合管理器 0.4.13 / om-engine 0.4.5）：修复 target_height=720 将 36x43 小模板误放大至 603x720 导致的秒级卡顿；复用缓存帧消除 combat_check.f_break 每拍多余抓帧；CD OCR 缓存放宽至 0.35s 并在释放技能/切人时按节流刷新。",
   "capabilities": {
     "capture": [
       "wgc",

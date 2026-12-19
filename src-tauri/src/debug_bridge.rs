@@ -86,6 +86,17 @@ pub struct DebugBridgeStatus {
     pub engine_version: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct PersistedDebugBridgeConfig {
+    enabled: bool,
+    port: u16,
+    skip_claim_debug: bool,
+    pack_dir_overrides: HashMap<String, String>,
+}
+
+type UiEventSink = Arc<dyn Fn(String, LiveEvent) + Send + Sync>;
+
 struct BridgeState {
     enabled: AtomicBool,
     running: AtomicBool,
@@ -96,6 +107,8 @@ struct BridgeState {
     next_seq: AtomicU64,
     active_control: Mutex<Option<ExecutionControl>>,
     server_gen: AtomicU64,
+    config_path: Mutex<Option<PathBuf>>,
+    ui_sink: Mutex<Option<UiEventSink>>,
 }
 
 fn state() -> &'static Arc<BridgeState> {
@@ -111,6 +124,8 @@ fn state() -> &'static Arc<BridgeState> {
             next_seq: AtomicU64::new(1),
             active_control: Mutex::new(None),
             server_gen: AtomicU64::new(0),
+            config_path: Mutex::new(None),
+            ui_sink: Mutex::new(None),
         })
     })
 }
@@ -164,7 +179,85 @@ pub fn skip_claim_debug() -> bool {
     state().skip_claim_debug.load(Ordering::Acquire)
 }
 
-/// 若设置了 `ONEMANAGER_DEBUG_BRIDGE=1` 环境变量，启动时自动开启本地桥接（供自动化脚本使用）。
+/// 注册前端事件转发器，使外部 MCP 调试运行的实时日志与变量也能同步显示在前端「运行日志」标签页。
+pub fn set_ui_event_sink(sink: UiEventSink) {
+    *state().ui_sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
+}
+
+fn emit_to_ui(run_id: &str, event: &LiveEvent) {
+    let sink = state()
+        .ui_sink
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(cb) = sink {
+        cb(run_id.to_string(), event.clone());
+    }
+}
+
+fn save_persisted_config() {
+    let st = state();
+    let Some(path) = st
+        .config_path
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    else {
+        return;
+    };
+    let cfg = PersistedDebugBridgeConfig {
+        enabled: st.enabled.load(Ordering::Acquire),
+        port: st.port.load(Ordering::Acquire),
+        skip_claim_debug: st.skip_claim_debug.load(Ordering::Acquire),
+        pack_dir_overrides: st
+            .pack_dir_overrides
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+    };
+    if let Ok(bytes) = serde_json::to_vec_pretty(&cfg) {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, &bytes).is_ok() {
+            let _ = fs::rename(&tmp, &path).or_else(|_| fs::write(&path, &bytes));
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
+/// 从应用数据目录恢复持久化的调试桥接与免领奖开关（桌面自动化测试环境下跳过文件持久化以防端口冲突）。
+pub fn initialize(data_dir: &Path, testing: bool) {
+    if testing {
+        return;
+    }
+    let path = data_dir.join("debug_bridge.json");
+    *state()
+        .config_path
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
+    let Ok(bytes) = fs::read(&path) else {
+        return;
+    };
+    let Ok(cfg) = serde_json::from_slice::<PersistedDebugBridgeConfig>(&bytes) else {
+        return;
+    };
+    let port = if cfg.port >= 1024 {
+        cfg.port
+    } else {
+        DEFAULT_DEBUG_PORT
+    };
+    let _ = configure_bridge_inner(
+        cfg.enabled,
+        Some(port),
+        Some(cfg.skip_claim_debug),
+        Some(cfg.pack_dir_overrides),
+        false,
+    );
+}
+
+///若设置了 `ONEMANAGER_DEBUG_BRIDGE=1` 环境变量，启动时自动开启本地桥接（供自动化脚本使用）。
 pub fn maybe_autostart_from_env() {
     let flag = std::env::var("ONEMANAGER_DEBUG_BRIDGE").unwrap_or_default();
     if flag == "1" || flag.eq_ignore_ascii_case("true") {
@@ -172,7 +265,7 @@ pub fn maybe_autostart_from_env() {
             .ok()
             .and_then(|s| s.parse::<u16>().ok())
             .unwrap_or(DEFAULT_DEBUG_PORT);
-        let _ = configure_bridge(true, Some(port), None, None);
+        let _ = configure_bridge_inner(true, Some(port), None, None, false);
     }
 }
 
@@ -208,6 +301,16 @@ fn configure_bridge(
     skip_claim_debug: Option<bool>,
     pack_dir_overrides: Option<HashMap<String, String>>,
 ) -> Result<DebugBridgeStatus, String> {
+    configure_bridge_inner(enabled, port, skip_claim_debug, pack_dir_overrides, true)
+}
+
+fn configure_bridge_inner(
+    enabled: bool,
+    port: Option<u16>,
+    skip_claim_debug: Option<bool>,
+    pack_dir_overrides: Option<HashMap<String, String>>,
+    persist: bool,
+) -> Result<DebugBridgeStatus, String> {
     let st = state();
     if let Some(skip) = skip_claim_debug {
         st.skip_claim_debug.store(skip, Ordering::Release);
@@ -233,12 +336,19 @@ fn configure_bridge(
 
     if !enabled {
         st.enabled.store(false, Ordering::Release);
+        st.port.store(target_port, Ordering::Release);
         st.server_gen.fetch_add(1, Ordering::AcqRel);
         st.running.store(false, Ordering::Release);
+        if persist {
+            save_persisted_config();
+        }
         return Ok(current_status());
     }
 
     if was_enabled && old_port == target_port && st.running.load(Ordering::Acquire) {
+        if persist {
+            save_persisted_config();
+        }
         return Ok(current_status());
     }
 
@@ -282,7 +392,30 @@ fn configure_bridge(
         })
         .map_err(|e| format!("启动调试监听线程失败：{e}"))?;
 
+    if persist {
+        save_persisted_config();
+    }
     Ok(current_status())
+}
+
+#[tauri::command]
+pub fn dev_debug_bridge_logs(limit: Option<usize>) -> Vec<BridgeLogEntry> {
+    let max_items = limit.unwrap_or(MAX_RECENT_LOGS).min(MAX_RECENT_LOGS);
+    let logs = state()
+        .recent_logs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let start = logs.len().saturating_sub(max_items);
+    logs.iter().skip(start).cloned().collect()
+}
+
+#[tauri::command]
+pub fn dev_clear_debug_bridge_logs() {
+    state()
+        .recent_logs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 #[tauri::command]
@@ -784,6 +917,7 @@ fn rpc_set_override(params: Value) -> Result<Value, String> {
             }
         }
     }
+    save_persisted_config();
     serde_json::to_value(current_status()).map_err(|e| e.to_string())
 }
 
@@ -861,15 +995,14 @@ impl EventSink for BridgeSink {
                 StepStatus::Unknown | StepStatus::Cancelled | StepStatus::Interrupted => "warn",
                 _ => "info",
             };
-            record_live_event(
-                &self.run_id,
-                &LiveEvent::Log {
-                    ts_ms: now_ms(),
-                    level: level.to_string(),
-                    target: format!("step:{id}"),
-                    message: message.clone(),
-                },
-            );
+            let log_event = LiveEvent::Log {
+                ts_ms: now_ms(),
+                level: level.to_string(),
+                target: format!("step:{id}"),
+                message: message.clone(),
+            };
+            record_live_event(&self.run_id, &log_event);
+            emit_to_ui(&self.run_id, &log_event);
             self.steps
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -879,6 +1012,7 @@ impl EventSink for BridgeSink {
 
     fn event(&self, event: LiveEvent) {
         record_live_event(&self.run_id, &event);
+        emit_to_ui(&self.run_id, &event);
         match event {
             LiveEvent::Log {
                 ts_ms,

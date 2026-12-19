@@ -422,10 +422,24 @@ function M.handle_travel_and_enter(cfg, opts)
   return result
 end
 
+local BOOK_SCROLL_X = 0.973
+local BOOK_SCROLL_TOP = 0.230
+local BOOK_SCROLL_BOTTOM = 0.8806
+
 local function scroll_material_list(detents)
   pcall(om.input.move, 0.45, 0.35)
   om.task.sleep(40)
   pcall(om.input.scroll, 0.45, 0.35, detents)
+end
+
+--- 1:1 参考 OK-WW BaseWWTask.click_on_book_target：点击索拉指南右侧滚动条轨道定位，后台/虚拟桌面下不依赖物理光标位置。
+local function jump_book_scrollbar(ratio, cfg)
+  local r = math.max(0.0, math.min(1.0, tonumber(ratio) or 0.0))
+  local y = BOOK_SCROLL_TOP + (BOOK_SCROLL_BOTTOM - BOOK_SCROLL_TOP) * r
+  pcall(om.input.move, BOOK_SCROLL_X, y)
+  om.task.sleep(is_fast_mode(cfg) and 10 or 35)
+  om.input.click(BOOK_SCROLL_X, y)
+  wait_short(cfg, 850)
 end
 
 --- 先移动光标悬停再点击，确保虚幻引擎 UMG 按钮在后台窗口消息下正确触发 OnClicked。
@@ -440,11 +454,26 @@ end
 
 --- 在右侧列表中按目标名称翻页查找并点击同行「直接挑战」或「前往」，随后完成传送/进本。
 -- target_name: 留空或 nil 时选择当前列表首项
--- max_scrolls: 最大翻页次数（默认 6）
+-- max_scrolls: 最大翻页次数（默认 8）
 function M.find_and_enter_target(target_name, max_scrolls, cfg)
   cfg = cfg or base.read_settings()
-  local scrolls = base.clamp_int(max_scrolls, 6, 0, 20)
+  local scrolls = base.clamp_int(max_scrolls, 8, 0, 20)
   local want = type(target_name) == "string" and ui.compact(target_name) or ""
+  if want ~= "" and not is_fast_mode(cfg) and scrolls < 8 then
+    scrolls = 8
+  end
+
+  local function find_matching_row(lines)
+    for _, line in ipairs(lines or {}) do
+      if type(line) == "table" and box_center_x(line) >= 0.34 and box_center_y(line) >= 0.16 then
+        local c = ui.compact(line.text)
+        if c:find(want, 1, true) ~= nil then
+          return line
+        end
+      end
+    end
+    return nil
+  end
 
   for page = 0, scrolls do
     om.task.check_cancelled()
@@ -466,46 +495,70 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
       if first_btn ~= nil then
         om.task.progress("选择首项目标进入")
         om.task.log("info", "点击首项操作按钮「" .. tostring(first_btn.text) .. "」")
-        om.input.click_box(first_btn)
+        hover_click_box(first_btn, cfg)
       else
-        om.task.log("info", "未识别到首项按钮文字，回退点击右侧首行操作位 (0.935, 0.300)")
-        om.input.click(0.935, 0.300)
+        om.task.log("info", "未识别到首项按钮文字，回退点击右侧首行操作位 (0.915, 0.310)")
+        om.input.click(0.915, 0.310)
       end
-      wait_short(cfg, 800)
+      wait_short(cfg, 850)
       return M.handle_travel_and_enter(cfg)
     end
 
     -- 在右侧列表区域（x >= 0.34, y >= 0.16）查找目标名称。
-    local matched_row = nil
-    for _, line in ipairs(snap.lines or {}) do
-      if type(line) == "table" and box_center_x(line) >= 0.34 and box_center_y(line) >= 0.16 then
-        local c = ui.compact(line.text)
-        if c:find(want, 1, true) ~= nil then
-          matched_row = line
-          break
-        end
-      end
-    end
+    local matched_row = find_matching_row(snap.lines)
 
     if matched_row ~= nil then
       local row_y = box_center_y(matched_row)
       local proceed_btn = find_row_proceed_button(snap.lines, row_y)
-      om.task.progress("进入目标：" .. tostring(matched_row.text))
-      if proceed_btn ~= nil then
-        om.task.log("info", string.format("命中目标「%s」，点击同行「%s」", matched_row.text, proceed_btn.text))
-        om.input.click_box(proceed_btn)
-      else
-        om.task.log("info", string.format("命中目标「%s」，回退点击同行右侧操作位 (0.935, %.3f)", matched_row.text, row_y))
-        om.input.click(0.935, row_y)
+      -- 若目标行贴近列表底部导致右侧按钮被裁切，微调滚动条将其完整露出来。
+      if proceed_btn == nil and not is_fast_mode(cfg) and row_y > 0.80 and scrolls > 0 then
+        jump_book_scrollbar(math.min(1.0, (page / scrolls) + 0.12), cfg)
+        snap = ui.capture_and_inspect()
+        check_danger(snap.lines)
+        matched_row = find_matching_row(snap.lines) or matched_row
+        row_y = box_center_y(matched_row)
+        proceed_btn = find_row_proceed_button(snap.lines, row_y)
       end
-      wait_short(cfg, 800)
+
+      om.task.progress("进入目标：" .. tostring(matched_row.text))
+      local function click_entry(btn, ry)
+        if btn ~= nil then
+          om.task.log("info", string.format("命中目标「%s」，点击同行「%s」", matched_row.text, btn.text))
+          hover_click_box(btn, cfg)
+        else
+          local click_y = math.min(0.875, ry + 0.025)
+          om.task.log("info", string.format("命中目标「%s」，回退点击同行右侧操作位 (0.915, %.3f)", matched_row.text, click_y))
+          pcall(om.input.move, 0.915, click_y)
+          om.task.sleep(is_fast_mode(cfg) and 10 or 50)
+          om.input.click(0.915, click_y)
+        end
+      end
+
+      click_entry(proceed_btn, row_y)
+      wait_short(cfg, 850)
+      if not is_fast_mode(cfg) then
+        local chk = ui.capture_and_inspect()
+        if chk.scene == "guide_menu" and ui.has_any_text(chk.lines, { "素材获取", "无音清剿", "凝素领域", "模拟领域", "讨伐强敌", "战歌重奏" }, false) then
+          local retry_row = find_matching_row(chk.lines) or matched_row
+          local retry_y = box_center_y(retry_row)
+          local retry_btn = find_row_proceed_button(chk.lines, retry_y) or proceed_btn
+          om.task.log("info", "首次点击未离开索拉指南，补点一次目标入口")
+          click_entry(retry_btn, retry_y)
+          wait_short(cfg, 850)
+        end
+      end
       return M.handle_travel_and_enter(cfg)
     end
 
     if page < scrolls then
-      om.task.progress(string.format("翻页查找目标（%d/%d）", page + 1, scrolls))
-      scroll_material_list(-5)
-      wait_short(cfg, 650)
+      local next_page = page + 1
+      om.task.progress(string.format("翻页查找目标（%d/%d）", next_page, scrolls))
+      if is_fast_mode(cfg) then
+        scroll_material_list(-5)
+        wait_short(cfg, 650)
+      else
+        jump_book_scrollbar(next_page / scrolls, cfg)
+      end
     end
   end
 
@@ -974,9 +1027,10 @@ function M.run_domain_loop(opts, cfg)
       end
     end
 
-    -- 2. 开战前准备：副本内必须触发 [F] 开启挑战；无音区等大世界场地则先尝试触发 [F]，未出现也直接接敌。
-    local require_start_f = opts.requireStartInteract ~= false
-    local is_open_world_fight = opts.isOpenWorld == true
+    -- 2. 开战前准备：副本场地（含「直接挑战」进入的无音区实例，in_realm=true）必须向前走并触发 [F] 开启挑战；大世界场地先尝试触发 [F]，未出现再直接接敌。
+    local actually_in_realm = pre_snap.in_realm == true
+    local require_start_f = (opts.requireStartInteract ~= false) or actually_in_realm
+    local is_open_world_fight = (opts.isOpenWorld == true) and (not actually_in_realm)
     om.task.progress(string.format("%s 第 %d/%d 轮：准备开战", label, round, max_runs))
     if require_start_f then
       local triggered = try_trigger_challenge_start(cfg)
@@ -1164,7 +1218,7 @@ function M.run_domain_loop(opts, cfg)
       om.input.click_box(exit_btn)
       wait_short(cfg, 1200)
     elseif (opts.skipClaim == true or (type(om.task.settings()) == "table" and om.task.settings().debugSkipClaim == true))
-      and not is_open_world
+      and (end_snap.in_realm == true or opts.isOpenWorld ~= true)
     then
       om.task.progress("按 ESC 退出副本")
       om.input.key_press(cfg.back_key)
@@ -1630,27 +1684,22 @@ function M.run_cultivation(step_id, params)
       end
     end
 
-    -- 非只读实机模式下先将右侧列表滚回顶部，并等待虚幻引擎 ScrollBox 弹性回弹彻底静止。
+    -- 非只读实机模式下先点击滚动条顶端将右侧列表归位到顶部。
     if not preview_only and not is_fast_mode(cfg) then
-      for _top = 1, 4 do
-        scroll_material_list(5)
-        wait_short(cfg, 80)
-      end
-      wait_short(cfg, 950)
+      jump_book_scrollbar(0.0, cfg)
       snap = ui.capture_and_inspect()
       check_danger(snap.lines)
     end
 
     local entries = parse_cultivation_entries(snap.lines)
-    -- 实机非只读模式下若开启声骸/免费聚落刷取，向下滚轮扫描最多 3 次以收录下方声骸条目（参考 OK-WW CultivationTask.find_echo_row）。
+    -- 实机非只读模式下若开启声骸/免费聚落刷取，沿滚动条向下扫描最多 3 段以收录下方声骸条目（参考 OK-WW CultivationTask.find_echo_row）。
     local did_scroll = false
     if not preview_only and not is_fast_mode(cfg) and (filters.farm_echo_set or filters.claim_free_nests_first) then
       local seen_titles = {}
       for _, e in ipairs(entries) do seen_titles[e.title] = true end
       for _scroll = 1, 3 do
-        scroll_material_list(-5)
+        jump_book_scrollbar(_scroll / 3, cfg)
         did_scroll = true
-        wait_short(cfg, 550)
         local s_snap = ui.capture_and_inspect()
         local more = parse_cultivation_entries(s_snap.lines)
         local added = 0
@@ -1661,14 +1710,9 @@ function M.run_cultivation(step_id, params)
             added = added + 1
           end
         end
-        if added == 0 then break end
+        if added == 0 and _scroll >= 2 then break end
       end
-      -- 在标题列 (0.45, 0.35) 滚回顶部，等待 950ms 让 UMG ScrollBox 弹性过冲彻底回弹静止。
-      for _back = 1, 5 do
-        scroll_material_list(5)
-        wait_short(cfg, 80)
-      end
-      wait_short(cfg, 950)
+      jump_book_scrollbar(0.0, cfg)
     end
     local cur_stamina = M.read_stamina(snap.lines)
     local backup_stamina = M.read_backup_stamina(snap.lines)
@@ -1781,8 +1825,7 @@ function M.run_cultivation(step_id, params)
         local matched_btn, fallback_btn = match_live_entry(re_snap.lines)
         if matched_btn == nil and not is_fast_mode(cfg) then
           for _s = 1, 3 do
-            scroll_material_list(-5)
-            wait_short(cfg, 450)
+            jump_book_scrollbar(_s / 3, cfg)
             local s_snap = ui.capture_and_inspect()
             matched_btn = match_live_entry(s_snap.lines)
             if matched_btn ~= nil then break end

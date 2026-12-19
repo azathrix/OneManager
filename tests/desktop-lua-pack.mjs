@@ -114,7 +114,12 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     await id('live-monitor').locator('summary').click();
     await expect(id('live-vars')).toContainText('当前计数', { timeout: 10_000 });
     await expect(id('live-vars')).toContainText('累计运行');
+
+    // 验证独立「运行日志」标签页实时显示日志流
+    await id('open-logs-tab').click();
+    await expect(id('logs-view')).toBeVisible();
     await expect(id('live-logs')).toContainText('计数进度', { timeout: 10_000 });
+    await id('dashboard-nav').click();
 
     await id('live-pause').click();
     await expect(id('live-paused')).toBeVisible({ timeout: 5_000 });
@@ -122,10 +127,12 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     await id('live-pause').click();
     await expect(id('live-paused')).toHaveCount(0, { timeout: 5_000 });
 
-    // 运行结束后控制台保留日志便于排查，暂停按钮隐藏，点击清空控制台后关闭。
+    // 运行结束后运行日志标签页保留完整日志，控制台暂停按钮隐藏，点击清空监视后关闭。
     await expect(id('live-pause')).toHaveCount(0, { timeout: 25_000 });
     await expect(id('live-clear')).toBeVisible({ timeout: 5_000 });
+    await id('logs-nav').click();
     await expect(id('live-logs')).toContainText('计数进度');
+    await id('dashboard-nav').click();
     await id('live-clear').click();
     await expect(id('live-monitor')).toHaveCount(0, { timeout: 5_000 });
     await expect(id('run-status').first()).toContainText('已完成', { timeout: 10_000 });
@@ -158,8 +165,9 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     await id('run-profile').click();
     await id('confirm-live').click();
     await expect(id('cancel-run')).toBeVisible({ timeout: 10_000 });
-    await id('live-monitor').locator('summary').click();
+    await id('logs-nav').click();
     await expect(id('live-logs')).toContainText('开始长按按键', { timeout: 10_000 });
+    await id('dashboard-nav').click();
     await id('cancel-run').click();
     await expect(id('live-monitor')).toHaveCount(0, { timeout: 10_000 });
     await expect(id('run-status').first()).toContainText('已取消', { timeout: 10_000 });
@@ -520,9 +528,10 @@ export function registerLuaPackTests({ root, expect, desktopData, launchDesktop,
     await expect(id('profile-name')).toHaveValue('日常领奖');
     await expect(id('task-row')).toHaveCount(1);
 
-    // 5. 验证游戏设置页：版本 0.4.18、路径保留及采集/输入方式可选
+    // 5. 验证游戏设置页：当前插件版本、路径保留及采集/输入方式可选
+    const wutheringManifest = JSON.parse(await readFile(join(wutheringSource, 'manifest.json'), 'utf8'));
     await id('game-settings-tab').click();
-    await expect(id('plugin-version')).toHaveText('v0.4.18');
+    await expect(id('plugin-version')).toHaveText('v' + wutheringManifest.version);
     await expect(id('field-gamePath')).toHaveValue(savedPath);
     await expect(id('field-captureBackend')).toHaveValue('');
     await expect(id('field-captureBackend')).toContainText('WGC');

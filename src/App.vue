@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { CircleAlert, Settings, Clock3, LayoutGrid, SquareTerminal, X, LoaderCircle, Download, Wrench } from '@lucide/vue'
+import { CircleAlert, Settings, Clock3, LayoutGrid, SquareTerminal, ScrollText, X, LoaderCircle, Download, Wrench } from '@lucide/vue'
 import { attemptIndex, game, isActive, profileItem, resolveGroup, stepRows, weekdays, type Group, type InstallImpact, type Item, type Profile } from './model'
 import { useScheduler, type FeedEntry } from './useScheduler'
 import ScheduleCenter from './ScheduleCenter.vue'
@@ -9,6 +9,7 @@ import RepositorySettings from './RepositorySettings.vue'
 import DevWorkbench from './DevWorkbench.vue'
 import packageInfo from '../package.json'
 import Dashboard from './Dashboard.vue'
+import LogsView from './LogsView.vue'
 import PluginView from './PluginView.vue'
 import RunPlan from './RunPlan.vue'
 import ArchiveConfirm from './plugins/ArchiveConfirm.vue'
@@ -23,6 +24,7 @@ const pages = [
   { id: 'dashboard', name: '控制台', icon: SquareTerminal },
   { id: 'plugins', name: '游戏中心', icon: LayoutGrid },
   { id: 'groups', name: '调度中心', icon: Clock3 },
+  { id: 'logs', name: '运行日志', icon: ScrollText },
   { id: 'settings', name: '设置', icon: Settings },
 ] as const
 type PageId = typeof pages[number]['id'] | 'devtools'
@@ -51,6 +53,10 @@ const missing = computed(() => settings.value.filter(s => !installed.value.some(
   .map(s => plugins.value.find(p => p.gameId === s.gameId)?.name || game(s.gameId).title))
 const groups = computed(() => data.value.groups)
 const active = computed(() => data.value.runs.find(r => r.status === 'running') ?? data.value.runs.find(isActive))
+const liveErrorCount = computed(() => live.value.logs.filter(item => {
+  const lv = item.level.toLowerCase()
+  return lv.startsWith('err') || lv === 'fatal'
+}).length)
 const activeTitle = computed(() => {
   const r = active.value
   if (!r) return ''
@@ -167,14 +173,20 @@ onMounted(async () => {
     startupWarning.value = String(error)
   }
   try {
-    const wantBridge = localStorage.getItem('om_debug_bridge_enabled') === 'true'
-    const wantSkipClaim = localStorage.getItem('om_debug_skip_claim') === 'true'
-    if (wantBridge || wantSkipClaim) {
-      await invoke('dev_set_debug_bridge', {
-        enabled: wantBridge,
-        port: 17420,
-        skipClaimDebug: wantSkipClaim,
-      })
+    const status = await invoke<{ enabled: boolean; port: number; skipClaimDebug: boolean }>('dev_debug_bridge_status')
+    if (!status.enabled && !status.skipClaimDebug) {
+      const wantBridge = localStorage.getItem('om_debug_bridge_enabled') === 'true'
+      const wantSkipClaim = localStorage.getItem('om_debug_skip_claim') === 'true'
+      if (wantBridge || wantSkipClaim) {
+        await invoke('dev_set_debug_bridge', {
+          enabled: wantBridge,
+          port: status.port || 17420,
+          skipClaimDebug: wantSkipClaim,
+        })
+      }
+    } else {
+      localStorage.setItem('om_debug_bridge_enabled', status.enabled ? 'true' : 'false')
+      localStorage.setItem('om_debug_skip_claim', status.skipClaimDebug ? 'true' : 'false')
     }
   } catch {
     // 旧宿主或受限环境静默忽略
@@ -310,6 +322,8 @@ async function confirmExecution() {
           <button v-for="tab in pages" :key="tab.id" :data-testid="tab.id + '-nav'"
             :aria-current="page === tab.id ? 'page' : undefined" @click="navigate(tab.id)">
             <component :is="tab.icon"/>{{ tab.name }}
+            <small v-if="tab.id === 'logs' && liveErrorCount > 0" class="nav-badge err">{{ liveErrorCount }}</small>
+            <small v-else-if="tab.id === 'logs' && live.logs.length > 0" class="nav-badge">{{ live.logs.length > 99 ? '99+' : live.logs.length }}</small>
           </button>
           <button v-if="devToolsEnabled" data-testid="nav-devtools"
             :aria-current="page === 'devtools' ? 'page' : undefined" @click="navigate('devtools')">
@@ -350,7 +364,14 @@ async function confirmExecution() {
           :today="today" :current="current" :runs="data.runs" :ready="ready" :busy="busy" :active="active"
           :installed="installed" @manual="confirmManual" @create-table="createTable" @select="selected=$event" @games="locate('')" @schedule="navigate('groups')"
           @cancel="cancel" @locate="locate" @run="showConfirmation('run', $event)" @reports-cleared="refresh"
-          :live="live" :pausing="pausing" @pause="pauseActive" @preview="setLivePreview" @clear-live="clearLive"/>
+          :live="live" :pausing="pausing" @pause="pauseActive" @preview="setLivePreview" @clear-live="clearLive"
+          @open-logs="navigate('logs')"/>
+        <div v-show="page === 'logs'">
+          <LogsView :live="live" :running="Boolean(active && active.status === 'running')"
+            :active-title="activeTitle" :pausing="pausing"
+            @pause="active && pauseActive(active.id, $event)"
+            @clear="clearLive"/>
+        </div>
         <div v-show="page === 'plugins'">
           <PluginView ref="pluginView" :reload-needed="reloadNeeded" :plugins="plugins" :profiles="data.profiles" :groups="groups" :loading="pluginsLoading"
             :checking="checkingUpdates" :loading-artwork="loadingArtwork" :updating-plugin="updatingPlugin"
@@ -432,6 +453,8 @@ nav { height: 100%; gap: 23px; flex-shrink: 0; }
 nav button { position: relative; height: 100%; color: #536078; font-weight: 550; padding-inline: 5px; gap: 8px; }
 nav button:hover, nav button[aria-current], .live { color: var(--accent); }
 nav button[aria-current]::after { content: ''; position: absolute; inset: auto 4px -1px; height: 3px; border-radius: 3px; background: currentColor; }
+.nav-badge { padding: 0 6px; border-radius: 999px; background: #eef1fa; color: #4f5f7b; font-size: 11px; font-weight: 600; line-height: 18px; font-variant-numeric: tabular-nums; }
+.nav-badge.err { background: #ffe4e8; color: #b4233b; }
 .dispatch-switch { flex: none; height:32px; margin-left:-14px; padding:0 12px; font-size:12px; border-radius:9px }
 .dispatch-switch.danger { color:#b82741; background:#fff3f5; border:1px solid #f6cbd3 }
 .dispatch-switch.danger:hover { color:white; background:#c73650 }

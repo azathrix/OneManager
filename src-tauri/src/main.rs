@@ -462,10 +462,11 @@ fn main() {
             dev_tools::dev_preview_color,
             dev_tools::dev_export_feature,
             debug_bridge::dev_debug_bridge_status,
-            debug_bridge::dev_set_debug_bridge
+            debug_bridge::dev_set_debug_bridge,
+            debug_bridge::dev_debug_bridge_logs,
+            debug_bridge::dev_clear_debug_bridge_logs
         ])
         .setup(move |app| {
-            debug_bridge::maybe_autostart_from_env();
             if testing {
                 let window = app.get_webview_window("main").ok_or("找不到桌面测试窗口")?;
                 if window.is_visible()? || window.is_focused()? {
@@ -474,10 +475,16 @@ fn main() {
             }
             let dir = test_dir.unwrap_or(app.path().app_local_data_dir()?);
             std::fs::create_dir_all(&dir)?;
+            debug_bridge::initialize(&dir, testing);
+            debug_bridge::maybe_autostart_from_env();
             repository::initialize(&dir, testing)?;
             let mut scheduler = Scheduler::open(&dir.join("groups.sqlite3"), now())
                 .map_err(std::io::Error::other)?;
             let live_handle = app.handle().clone();
+            let bridge_handle = app.handle().clone();
+            debug_bridge::set_ui_event_sink(Arc::new(move |run_id, event| {
+                let _ = bridge_handle.emit("run-live-event", RunLiveEventPayload { run_id, event });
+            }));
             scheduler.set_live_event_sink(Arc::new(move |run_id, event| {
                 let _ = live_handle.emit("run-live-event", RunLiveEventPayload { run_id, event });
             }));

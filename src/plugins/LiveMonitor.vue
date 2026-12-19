@@ -1,39 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { Activity, Copy, Pause, Play, Trash2 } from '@lucide/vue'
+import { computed, onUnmounted, ref } from 'vue'
+import { Activity, Pause, Play, ScrollText, Trash2 } from '@lucide/vue'
 import type { LiveState } from '../model'
 
 const props = defineProps<{ runId: string; live: LiveState; pausing?: boolean; running?: boolean }>()
-const emit = defineEmits<{ pause: [paused: boolean]; preview: [enabled: boolean]; clear: [] }>()
+const emit = defineEmits<{ pause: [paused: boolean]; preview: [enabled: boolean]; clear: []; openLogs: [] }>()
 
 const open = ref(false)
-const level = ref('')
-const query = ref('')
-const copied = ref(false)
-const logBox = ref<HTMLElement>()
-const levels = [['', '全部'], ['debug', '调试'], ['info', '信息'], ['warn', '警告'], ['error', '错误']] as const
 
 // 宿主只保留最近一次运行的数据，runId 不符时视为尚无数据。
 const state = computed<LiveState>(() => props.live.runId === props.runId ? props.live
   : { runId: props.runId, logs: [], vars: [], paused: false, error: '' })
-const logs = computed(() => {
-  const search = query.value.trim().toLowerCase()
-  return state.value.logs.filter(entry => (!level.value || normalLevel(entry.level) === level.value) &&
-    (!search || (entry.message + ' ' + entry.target).toLowerCase().includes(search)))
-})
 const errorCount = computed(() => state.value.logs.filter(entry => normalLevel(entry.level) === 'error').length)
 const latestLog = computed(() => state.value.logs.at(-1))
-
-async function copyLogs() {
-  const text = logs.value.map(entry =>
-    `[${time(entry.tsMs)}][${normalLevel(entry.level).toUpperCase()}]${entry.target ? `[${entry.target}]` : ''} ${entry.message}`
-  ).join('\n')
-  try {
-    await navigator.clipboard.writeText(text)
-    copied.value = true
-    window.setTimeout(() => { copied.value = false }, 1500)
-  } catch { /* 剪贴板不可用时静默 */ }
-}
 const frame = computed(() => state.value.frame)
 // 识别框坐标：0–1 为归一化，否则按帧像素换算。
 const overlays = computed(() => {
@@ -68,21 +47,12 @@ function toggle(event: Event) {
   emit('preview', open.value)
 }
 onUnmounted(() => { if (open.value) emit('preview', false) })
-
-// 用户停在底部时跟随最新日志。
-watch(() => state.value.logs.at(-1)?.seq, async () => {
-  const box = logBox.value
-  if (!box) return
-  const follow = box.scrollHeight - box.scrollTop - box.clientHeight < 24
-  await nextTick()
-  if (follow) box.scrollTop = box.scrollHeight
-})
 </script>
 
 <template>
   <details class="live-monitor" data-testid="live-monitor" @toggle="toggle">
     <summary>
-      <Activity :size="16"/><span>运行控制台 · 实时监视</span>
+      <Activity :size="16"/><span>实时监视 · 画面与变量</span>
       <small v-if="state.paused" class="paused-tag" data-testid="live-paused">已暂停</small>
       <small v-if="errorCount > 0" class="err-tag">{{ errorCount }} 条报错</small>
       <small v-if="latestLog" class="latest-preview truncate">{{ latestLog.message }}</small>
@@ -94,13 +64,13 @@ watch(() => state.value.logs.at(-1)?.seq, async () => {
           @click="emit('pause', !state.paused)">
           <component :is="state.paused ? Play : Pause" :size="14"/>{{ state.paused ? '恢复运行' : '暂停运行' }}
         </button>
-        <button type="button" class="btn outline" data-testid="live-copy" :disabled="!logs.length" @click="copyLogs">
-          <Copy :size="14"/>{{ copied ? '已复制' : '复制日志' }}
+        <button type="button" class="btn outline" data-testid="open-logs-tab" @click="emit('openLogs')">
+          <ScrollText :size="14"/>查看运行日志（{{ state.logs.length }}）
         </button>
         <button v-if="running === false" type="button" class="btn outline" data-testid="live-clear" @click="emit('clear')">
-          <Trash2 :size="14"/>清空控制台
+          <Trash2 :size="14"/>清空监视
         </button>
-        <small class="muted">{{ running === false ? '运行已结束，日志保留在此便于排查或复制。' : '暂停会在当前步骤的安全检查点生效，取消仍可随时进行。' }}</small>
+        <small class="muted">{{ running === false ? '运行已结束，完整步骤可前往「运行日志」查看。' : '暂停会在当前步骤的安全检查点生效，取消仍可随时进行。' }}</small>
       </div>
       <p v-if="state.error" class="failed" role="alert">{{ state.error }}</p>
       <div class="monitor-grid">
@@ -130,25 +100,6 @@ watch(() => state.value.logs.at(-1)?.seq, async () => {
           <p v-else class="muted placeholder">暂无变量。</p>
         </section>
       </div>
-      <section class="log-panel" aria-label="日志">
-        <div class="log-tools">
-          <h3>日志</h3>
-          <div class="levels" role="group" aria-label="日志级别">
-            <button v-for="[value, name] in levels" :key="value" type="button" :aria-pressed="level === value"
-              :data-testid="'live-level-' + (value || 'all')" @click="level = value">{{ name }}</button>
-          </div>
-          <input v-model="query" type="search" placeholder="筛选日志" aria-label="筛选日志" data-testid="live-log-filter">
-        </div>
-        <ol ref="logBox" class="logs" data-testid="live-logs" aria-live="off">
-          <li v-for="entry in logs" :key="entry.seq" :class="'level-' + normalLevel(entry.level)">
-            <time>{{ time(entry.tsMs) }}</time>
-            <b>{{ normalLevel(entry.level).toUpperCase() }}</b>
-            <span v-if="entry.target" class="target">{{ entry.target }}</span>
-            <span class="message">{{ entry.message }}</span>
-          </li>
-          <li v-if="!logs.length" class="muted empty-log">{{ state.logs.length ? '没有匹配的日志。' : '暂无日志。' }}</li>
-        </ol>
-      </section>
     </div>
   </details>
 </template>
@@ -176,23 +127,6 @@ h3 { margin: 0 0 8px; font-size: 13px; color: #435673; }
 .vars-panel dl div { display: grid; grid-template-columns: minmax(70px, 40%) 1fr; gap: 8px; padding: 4px 6px; border-radius: 6px; background: #f6f8fc; }
 .vars-panel dt { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vars-panel dd { margin: 0; overflow-wrap: anywhere; user-select: text; font-variant-numeric: tabular-nums; }
-.log-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 8px; }
-.log-tools h3 { margin: 0; }
-.levels { display: flex; gap: 4px; }
-.levels button { min-height: 26px; padding: 2px 8px; border: 1px solid transparent; border-radius: 6px; color: var(--muted); font-size: 12px; }
-.levels button[aria-pressed=true] { background: #eef0ff; border-color: #dfe3ff; color: var(--accent); font-weight: 600; }
-.log-tools input { flex: 1 1 140px; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--line); border-radius: 7px; }
-.logs { max-height: 240px; overflow: auto; margin: 0; padding: 6px 8px; list-style: none; border-radius: 8px; background: #f6f8fc;
-  font: 12px/1.6 ui-monospace, Consolas, 'Microsoft YaHei UI', monospace; user-select: text; }
-.logs li { display: flex; gap: 8px; min-width: 0; }
-.logs time { color: var(--muted); flex: none; }
-.logs b { flex: none; width: 44px; font-weight: 600; color: #4b5b78; }
-.logs .target { flex: none; color: #5159b8; }
-.logs .message { min-width: 0; overflow-wrap: anywhere; }
-.level-warn b, .level-warn .message { color: #a5610a; }
-.level-error b, .level-error .message { color: #cc2940; }
-.level-debug { opacity: .75; }
-.empty-log { justify-content: center; padding: 8px 0; }
 @media (max-width: 800px) {
   .monitor-grid { grid-template-columns: minmax(0, 1fr); }
 }

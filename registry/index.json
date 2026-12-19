@@ -3,20 +3,20 @@
   "app": {
     "id": "onemanager",
     "name": "OneManager",
-    "version": "0.4.9",
-    "notes": "0.4.7 新增开发者本地调试桥接（仅监听 127.0.0.1:17420，配套 scripts/om-debug-mcp.mjs 供编辑器 MCP 接入）：支持本地 Lua 插件目录热加载免打包、调试免领奖（0 消耗）、实时抓帧/OCR/模板匹配/裁剪、向目标窗口发安全键鼠输入及实时拉取控制台日志。",
-    "sha256": "fd33bb5b8075dbc4c89d135d05887acb8469cab8572e5af5531756bc739e552d"
+    "version": "0.4.10",
+    "notes": "0.4.10 新增独立「运行日志」顶栏标签页（支持级别计数筛选、关键字过滤、自动跟随底部、复制与清空），精简「控制台」实时监视区为画面预览与变量；将本地调试桥接与免领奖开关持久化到后端 debug_bridge.json，重启与更新后自动恢复，无需重复勾选。",
+    "sha256": "45d74bae3906ad5c4f21580ca3ae300b7cbf284c657780c5a25c7d2294c6a603"
   },
   "plugins": [
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.21",
-      "notes": "0.4.21 完整导入 OK-WW 58 张角色专属与战斗状态模板（mouse_forte/e_forte/has_target/treasure_icon/心/锁明/莉莉/椿/卡提希娅等全套图标，总计 139 项特征 + 28 个 HUD Box）；重构 combat.lua 为单帧缓存复用 + 战斗内零全屏 OCR 模板极速判定 + 副本内未锁敌即时中键补锁 + 脱战异常秒断；副本战后通过 treasure_icon 即时判定领奖花刷新。",
+      "version": "0.4.22",
+      "notes": "0.4.22 参照 OK-WW BaseWWTask.click_on_book_target 采用索拉指南右侧滚动条轨道（x=0.973）分页定位与底部裁切补偿，解决后台/虚拟桌面下滚轮翻页失效导致无音区与培养列表下方条目找不到的问题；无音区「直接挑战」实例自动靠近触发 [F] 开战并在免领奖/退出时确认退本回到大世界。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.1",
       "taskId": "lua-flow-v2",
-      "sha256": "6fb7e037ca9b376b908267296eb81727a26264fbaec1b1ecc080774c57cd8a91",
+      "sha256": "4436a33c8beda975a42fec759e945d09f064002f27a2ea000cea0c27a2b2077a",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     }

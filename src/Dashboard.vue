@@ -15,7 +15,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   reportsCleared: []; select: [id: string]; games: []; schedule: []; cancel: [id: string]; run: [group: Group]
   manual: [profiles: Profile[]]; createTable: [gameId: string]; locate: [gameId: string, profileId?: string]
-  pause: [id: string, paused: boolean]; preview: [enabled: boolean]; clearLive: []
+  pause: [id: string, paused: boolean]; preview: [enabled: boolean]; clearLive: []; openLogs: []
 }>()
 const resident = computed(() => props.active?.group.id.startsWith('resident:'))
 const items = computed(() => props.active?.group.items ?? [])
@@ -45,6 +45,12 @@ const completed = computed(() => {
   if (!run) return 0
   const done = new Set(run.attempts.filter(a => a.status === 'success').map(a => attemptIndex(run, a)))
   return items.value.reduce((n, item, i) => n + (done.has(i) ? taskCount(item) : 0), 0)
+})
+const showLiveMonitor = computed(() => {
+  if (props.active && props.active.status === 'running') return true
+  if (!props.live.logs.length && !props.live.error) return false
+  const matching = props.runs.find(r => r.id === props.live.runId)
+  return matching?.status !== 'cancelled'
 })
 </script>
 
@@ -76,13 +82,14 @@ const completed = computed(() => {
         </div>
       </div>
     </section>
-    <LiveMonitor v-if="(active && active.status === 'running') || live.logs.length > 0 || Boolean(live.error)"
+    <LiveMonitor v-if="showLiveMonitor"
       :run-id="active && active.status === 'running' ? active.id : live.runId"
       :running="Boolean(active && active.status === 'running')"
       :live="live" :pausing="pausing"
       @pause="active && emit('pause', active.id, $event)"
       @preview="emit('preview', $event)"
-      @clear="emit('clearLive')"/>
+      @clear="emit('clearLive')"
+      @open-logs="emit('openLogs')"/>
     <ManualQueue v-if="ready" :profiles="profiles" :installed="installed" :busy="busy"
       @run="emit('manual', $event)" @games="emit('games')" @create-table="emit('createTable', $event)"/>
     <p v-else class="loading" role="status">正在读取任务表…</p>

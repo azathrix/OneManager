@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.21",
+  "version": "0.4.22",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.21：补齐 OK-WW 全套 139 项战斗/角色特征模板、单帧快照缓存、零全屏 OCR 战斗循环与脱战秒断）。",
-  "releaseNotes": "0.4.21 完整导入 OK-WW 58 张角色专属与战斗状态模板（mouse_forte/e_forte/has_target/treasure_icon/心/锁明/莉莉/椿/卡提希娅等全套图标，总计 139 项特征 + 28 个 HUD Box）；重构 combat.lua 为单帧缓存复用 + 战斗内零全屏 OCR 模板极速判定 + 副本内未锁敌即时中键补锁 + 脱战异常秒断；副本战后通过 treasure_icon 即时判定领奖花刷新。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.22：索拉指南滚动条轨道后台定位、无音区直接挑战实例开战/退本闭环与全套 139 项战斗特征模板）。",
+  "releaseNotes": "0.4.22 参照 OK-WW BaseWWTask.click_on_book_target 采用索拉指南右侧滚动条轨道（x=0.973）分页定位与底部裁切补偿，解决后台/虚拟桌面下滚轮翻页失效导致无音区与培养列表下方条目找不到的问题；无音区「直接挑战」实例自动靠近触发 [F] 开战并在免领奖/退出时确认退本回到大世界。",
   "capabilities": {
     "capture": [
       "wgc",

@@ -289,7 +289,7 @@ async function main() {
   const hasLuaPack = pluginEntries.some(entry => entry.kind === 'lua-pack')
   const index = {
     protocol: hasLuaPack ? 2 : 1,
-    app: (pluginsOnly || luaOnly) ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.7 新增开发者本地调试桥接（仅监听 127.0.0.1:17420，配套 scripts/om-debug-mcp.mjs 供编辑器 MCP 接入）：支持本地 Lua 插件目录热加载免打包、调试免领奖（0 消耗）、实时抓帧/OCR/模板匹配/裁剪、向目标窗口发安全键鼠输入及实时拉取控制台日志。', 'onemanager.exe'),
+    app: (pluginsOnly || luaOnly) ? previous.app : bundle('onemanager', 'OneManager', version, '0.4.10 新增独立「运行日志」顶栏标签页（支持级别计数筛选、关键字过滤、自动跟随底部、复制与清空），精简「控制台」实时监视区为画面预览与变量；将本地调试桥接与免领奖开关持久化到后端 debug_bridge.json，重启与更新后自动恢复，无需重复勾选。', 'onemanager.exe'),
     plugins: pluginEntries,
   }
   writeFileSync('registry/index.json', JSON.stringify(index, null, 2) + '\n')

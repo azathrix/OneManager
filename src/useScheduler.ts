@@ -19,7 +19,7 @@ interface Catalog {
   status: { warnings: string[]; app: FeedEntry | null; plugins: FeedEntry[] }
 }
 
-const LOG_LIMIT = 200
+const LOG_LIMIT = 500
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -305,6 +305,7 @@ export function useScheduler() {
   }
   function clearLive() {
     live.value = emptyLive()
+    void invoke('dev_clear_debug_bridge_logs').catch(() => {})
   }
 
   // 安装或升级前检查是否会归档不兼容的旧任务表。
@@ -330,6 +331,25 @@ export function useScheduler() {
       handlers.push(await listen<string>('scheduler-error', e => { clockError.value = e.payload }))
       handlers.push(await listen('run-live-event', e => receiveLive(e.payload)))
       await refresh()
+      try {
+        const cachedLogs = await invoke<Array<{ seq: number; tsMs: number; runId: string; level: string; target: string; message: string }>>('dev_debug_bridge_logs', { limit: LOG_LIMIT })
+        if (Array.isArray(cachedLogs) && cachedLogs.length > 0 && live.value.logs.length === 0) {
+          const lastRunId = cachedLogs.at(-1)?.runId || 'bridge'
+          const relevant = cachedLogs.filter(item => item.runId === lastRunId)
+          live.value = {
+            ...emptyLive(lastRunId),
+            logs: relevant.slice(-LOG_LIMIT).map(item => ({
+              seq: ++logSeq,
+              tsMs: num(item.tsMs, Date.now()),
+              level: str(item.level, 'info').toLowerCase(),
+              target: str(item.target),
+              message: str(item.message),
+            })),
+          }
+        }
+      } catch {
+        // 旧宿主无此命令时保持静默
+      }
     } catch (e) { error.value = String(e) }
   })
   onUnmounted(() => handlers.forEach(fn => fn()))

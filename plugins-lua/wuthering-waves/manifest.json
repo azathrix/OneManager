@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.22",
+  "version": "0.4.23",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.22：索拉指南滚动条轨道后台定位、无音区直接挑战实例开战/退本闭环与全套 139 项战斗特征模板）。",
-  "releaseNotes": "0.4.22 参照 OK-WW BaseWWTask.click_on_book_target 采用索拉指南右侧滚动条轨道（x=0.973）分页定位与底部裁切补偿，解决后台/虚拟桌面下滚轮翻页失效导致无音区与培养列表下方条目找不到的问题；无音区「直接挑战」实例自动靠近触发 [F] 开战并在免领奖/退出时确认退本回到大世界。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.23：严格对齐 OK-WW TacetTask/CultivationTask 无音区与强敌进场直接中键锁敌开战、多波次续战与索拉指南滚动条定位）。",
+  "releaseNotes": "0.4.23 修复 0.4.22 误将 in_realm 作为 [F] 开启水晶判定导致无音区进场寻找 [F] 报错的问题：严格对照 OK-WW TacetTask.py 与 CultivationTask.py，仅模拟领域与凝素领域触发 [F] 开启挑战，无音区、讨伐强敌、战歌重奏、残象聚落进场直接中键锁敌开打，并补齐无音区多波次刷新续战检测。",
   "capabilities": {
     "capture": [
       "wgc",

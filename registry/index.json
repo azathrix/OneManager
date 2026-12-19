@@ -11,12 +11,12 @@
     {
       "id": "wuthering-waves",
       "name": "鸣潮",
-      "version": "0.4.22",
-      "notes": "0.4.22 参照 OK-WW BaseWWTask.click_on_book_target 采用索拉指南右侧滚动条轨道（x=0.973）分页定位与底部裁切补偿，解决后台/虚拟桌面下滚轮翻页失效导致无音区与培养列表下方条目找不到的问题；无音区「直接挑战」实例自动靠近触发 [F] 开战并在免领奖/退出时确认退本回到大世界。",
+      "version": "0.4.23",
+      "notes": "0.4.23 修复 0.4.22 误将 in_realm 作为 [F] 开启水晶判定导致无音区进场寻找 [F] 报错的问题：严格对照 OK-WW TacetTask.py 与 CultivationTask.py，仅模拟领域与凝素领域触发 [F] 开启挑战，无音区、讨伐强敌、战歌重奏、残象聚落进场直接中键锁敌开打，并补齐无音区多波次刷新续战检测。",
       "kind": "lua-pack",
       "minEngineVersion": "0.4.1",
       "taskId": "lua-flow-v2",
-      "sha256": "4436a33c8beda975a42fec759e945d09f064002f27a2ea000cea0c27a2b2077a",
+      "sha256": "2cd78351cff9f10006b0abba81bff1c90e77bda82cd3e8fa14c81af7fb91dce6",
       "coverSha256": "db3e12dcaca4ad42f2412bfdaf9fdc7c290ec38f758996baff7ca8150715d505",
       "iconSha256": "cf92250529051860b7aae8382690d50d9ba9212ce583e68b8ae7e132c0d5e1d9"
     }

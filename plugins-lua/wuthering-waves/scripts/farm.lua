@@ -322,7 +322,10 @@ end
 function M.handle_travel_and_enter(cfg, opts)
   cfg = cfg or base.read_settings()
   opts = type(opts) == "table" and opts or {}
-  local timeout_ms = tonumber(opts.timeout_ms) or math.max(cfg.step_timeout_ms * 2, 20000)
+  local default_timeout = is_fast_mode(cfg)
+    and math.max(cfg.step_timeout_ms * 2, 2000)
+    or math.max(cfg.step_timeout_ms * 6, 90000)
+  local timeout_ms = tonumber(opts.timeout_ms) or default_timeout
   local allow_world_arrival = opts.allow_world_arrival ~= false
   local last_click_at = -1
   local clicked_travel = false
@@ -481,17 +484,26 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
     check_danger(snap.lines)
 
     if want == "" then
-      -- 未指定目标名时，优先点击右侧列表第一个「直接挑战」/「前往」按钮。
-      local first_btn = nil
+      -- 未指定目标名时，优先点击右侧列表第一个「直接挑战」按钮，没有时再退回首个「前往」。
+      local first_direct = nil
+      local first_any = nil
       for _, line in ipairs(snap.lines or {}) do
         if type(line) == "table" and box_center_x(line) >= 0.70 and box_center_y(line) >= 0.18
+          and box_center_y(line) <= 0.86
           and ui.has_any_text({ line }, PROCEED_KEYWORDS, false)
         then
-          if first_btn == nil or box_center_y(line) < box_center_y(first_btn) then
-            first_btn = line
+          local c = ui.compact(line.text)
+          if c:find("直接挑战", 1, true) ~= nil or c:find("直接挑戰", 1, true) ~= nil then
+            if first_direct == nil or box_center_y(line) < box_center_y(first_direct) then
+              first_direct = line
+            end
+          end
+          if first_any == nil or box_center_y(line) < box_center_y(first_any) then
+            first_any = line
           end
         end
       end
+      local first_btn = first_direct or first_any
       if first_btn ~= nil then
         om.task.progress("选择首项目标进入")
         om.task.log("info", "点击首项操作按钮「" .. tostring(first_btn.text) .. "」")
@@ -501,6 +513,14 @@ function M.find_and_enter_target(target_name, max_scrolls, cfg)
         om.input.click(0.915, 0.310)
       end
       wait_short(cfg, 850)
+      if not is_fast_mode(cfg) and first_btn ~= nil then
+        local chk = ui.capture_and_inspect()
+        if chk.scene == "guide_menu" and ui.has_any_text(chk.lines, { "素材获取", "无音清剿", "凝素领域", "模拟领域", "讨伐强敌", "战歌重奏" }, false) then
+          om.task.log("info", "首次点击首项未离开索拉指南，补点一次")
+          hover_click_box(first_btn, cfg)
+          wait_short(cfg, 850)
+        end
+      end
       return M.handle_travel_and_enter(cfg)
     end
 
@@ -1027,9 +1047,11 @@ function M.run_domain_loop(opts, cfg)
       end
     end
 
-    -- 2. 开战前准备：副本场地（含「直接挑战」进入的无音区实例，in_realm=true）必须向前走并触发 [F] 开启挑战；大世界场地先尝试触发 [F]，未出现再直接接敌。
+    -- 2. 开战前准备（1:1 对齐 OK-WW DomainTask vs TacetTask / CultivationTask）：
+    -- 仅模拟领域与凝素领域（requireStartInteract ~= false）存在 [F] 开启挑战水晶；
+    -- 无音区（TacetTask.py:95-97）、讨伐强敌、战歌重奏、残象聚落进场即直接刷怪，无 [F] 开启交互，直接中键锁敌进入 combat_once(target=True)。
     local actually_in_realm = pre_snap.in_realm == true
-    local require_start_f = (opts.requireStartInteract ~= false) or actually_in_realm
+    local require_start_f = opts.requireStartInteract ~= false
     local is_open_world_fight = (opts.isOpenWorld == true) and (not actually_in_realm)
     om.task.progress(string.format("%s 第 %d/%d 轮：准备开战", label, round, max_runs))
     if require_start_f then
@@ -1040,57 +1062,86 @@ function M.run_domain_loop(opts, cfg)
           error(string.format("%s 第 %d 轮未能定位或触发 [F] 开启挑战交互，已中止以避免原地空挥。", label, round))
         end
       end
-    else
+    elseif is_fast_mode(cfg) then
       local snap0 = ui.capture_and_inspect()
       if snap0.has_pick_up_f or find_center_interact_prompt(snap0.lines, { "开启挑战", "开始挑战", "启动" }) ~= nil then
-        try_trigger_challenge_start(cfg)
-      elseif not is_fast_mode(cfg) then
-        om.task.log("info", "大世界无音区模式：未见 [F] 提示，向场地中央移动接敌")
-        om.input.hold_key("W", 1200)
-        om.input.click(0.5, 0.5, { button = "middle" })
-        wait_short(cfg, 350)
+        om.input.key_press(cfg.interact_key or "F", 40)
+        wait_short(cfg, 200)
       end
+    else
+      om.task.log("info", string.format("%s 进场无 [F] 开启水晶，直接中键锁敌开战", label))
+      om.input.click(0.5, 0.5, { button = "middle" })
+      wait_short(cfg, 180)
     end
 
-    -- 3. 执行自动战斗直到副本结算
+    -- 3. 执行自动战斗直到副本结算（无音区对齐 TacetTask.clear_tacet_and_reach_reward 支持跨波次续战）
     om.task.progress(string.format("%s 第 %d/%d 轮：战斗中", label, round, max_runs))
     local fight_started_at = os.clock()
-    local fight_res = combat.run_fight({
-      max_duration_ms = 180000,
-      team_preset = opts.teamPreset,
-      is_open_world = is_open_world_fight,
-      no_target_grace_sec = is_open_world_fight and 9.0 or 6.0,
-      keep_fighting_when = function(frame, lines)
-        if frame ~= nil and ui.has_challenge_p(frame) then
-          return true
-        end
-        return is_challenge_active(lines)
-      end,
-      stop_when = function(frame, lines)
-        if type(lines) == "table" then
-          if M.is_domain_settled({ scene = ui.classify_scene(lines), lines = lines }) then
-            return true, "domain_settled"
+    local function build_fight_opts()
+      return {
+        max_duration_ms = 180000,
+        team_preset = opts.teamPreset,
+        is_open_world = is_open_world_fight,
+        no_target_grace_sec = (not require_start_f) and 9.0 or 6.0,
+        keep_fighting_when = function(frame, lines)
+          if frame ~= nil and ui.has_challenge_p(frame) then
+            return true
           end
-        end
-        -- 开战至少 6 秒后若左上角 [P] 挑战进行中图标已消失，且场地刷出领奖宝箱图标或 [F] 交互键，说明战斗已结束。
-        if frame ~= nil and (os.clock() - fight_started_at) >= 6.0
-          and not ui.has_challenge_p(frame)
-          and not has_left_start_quest(lines)
-          and not is_challenge_active(lines)
-        then
-          if find_treasure_icon(frame) ~= nil then
-            return true, "treasure_spawned"
+          return is_challenge_active(lines)
+        end,
+        stop_when = function(frame, lines)
+          if type(lines) == "table" then
+            if M.is_domain_settled({ scene = ui.classify_scene(lines), lines = lines }) then
+              return true, "domain_settled"
+            end
           end
-          if ui.find_pick_up_f(frame) ~= nil then
-            return true, "reward_interact_f"
+          -- 开战至少 6 秒后若左上角 [P] 挑战进行中图标已消失，且场地刷出领奖宝箱图标或 [F] 交互键，说明战斗已结束。
+          if frame ~= nil and (os.clock() - fight_started_at) >= 6.0
+            and not ui.has_challenge_p(frame)
+            and not has_left_start_quest(lines)
+            and not is_challenge_active(lines)
+          then
+            if find_treasure_icon(frame) ~= nil then
+              return true, "treasure_spawned"
+            end
+            if ui.find_pick_up_f(frame) ~= nil then
+              return true, "reward_interact_f"
+            end
           end
+          if type(lines) ~= "table" then
+            return M.is_domain_settled(ui.capture_and_inspect())
+          end
+          return false
+        end,
+      }
+    end
+
+    local fight_res = combat.run_fight(build_fight_opts())
+    -- 1:1 参考 OK-WW TacetTask.clear_tacet_and_reach_reward：无音区多波次切换时若尚未刷出领奖花且 4s 内重新锁到新波次敌人，同一场地继续战斗。
+    if not require_start_f and not is_fast_mode(cfg)
+      and type(fight_res) == "table" and fight_res.reason ~= "char_dead"
+      and fight_res.reason ~= "treasure_spawned" and fight_res.reason ~= "reward_interact_f" and fight_res.reason ~= "domain_settled"
+    then
+      local wave_check_deadline = os.clock() + 4.0
+      local resumed_wave = false
+      while os.clock() < wave_check_deadline do
+        om.task.check_cancelled()
+        local wf <close> = om.window.capture()
+        if find_treasure_icon(wf) ~= nil or ui.find_pick_up_f(wf) ~= nil then
+          break
         end
-        if type(lines) ~= "table" then
-          return M.is_domain_settled(ui.capture_and_inspect())
+        if type(combat.is_in_combat) == "function" and combat.is_in_combat(wf) then
+          resumed_wave = true
+          break
         end
-        return false
-      end,
-    })
+        om.input.click(0.5, 0.5, { button = "middle" })
+        om.task.sleep(450)
+      end
+      if resumed_wave then
+        om.task.log("info", label .. " 领奖花尚未出现且检测到下一波敌人，继续战斗")
+        fight_res = combat.run_fight(build_fight_opts())
+      end
+    end
 
     local post_fight = ui.capture_and_inspect()
     check_danger(post_fight.lines)
@@ -1861,8 +1912,9 @@ function M.run_cultivation(step_id, params)
       end
       M.handle_travel_and_enter(cfg)
 
-      -- 1:1 对齐 OK-WW CultivationTask.COST：讨伐强敌(ascension)/周本(weekly_boss)/无音区(echo_set) 为 60 波片，凝素/模拟为 40，免费聚落 0 消耗跳过领奖。
+      -- 1:1 对齐 OK-WW CultivationTask：仅凝素领域（武器与技能素材，skill）需要 [F] 开启挑战；讨伐强敌(ascension)、战歌重奏(weekly_boss)、无音区(echo_set)与残象聚落均进场直接刷怪开打。
       local is_open_world_target = is_nest or (item.kind == "echo_set")
+      local needs_start_crystal = (item.kind == "skill")
       local item_cost = is_nest and 0
         or ((item.kind == "ascension" or item.kind == "weekly_boss" or item.kind == "echo_set") and 60 or 40)
       local loop_res = M.run_domain_loop({
@@ -1875,7 +1927,7 @@ function M.run_cultivation(step_id, params)
         teamPreset = team_preset,
         domainLabel = "培养(" .. item.title .. ")",
         skipClaim = is_nest,
-        requireStartInteract = not is_open_world_target,
+        requireStartInteract = needs_start_crystal,
         isOpenWorld = is_open_world_target,
         collectOptionalEcho = (item.kind == "ascension"),
       }, cfg)

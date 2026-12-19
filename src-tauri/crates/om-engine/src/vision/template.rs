@@ -102,14 +102,13 @@ impl TemplateImage {
         Ok(self)
     }
 
-    /// 按当前帧宽高与参考分辨率比例缩放模板；尺寸差异不超过 1px 时直接复用原图。
+    /// 按当前帧宽高与参考分辨率等比缩放模板（取宽/高比例最小值，兼容 16:10 / 21:9 等非 16:9 比例而不拉伸 HUD 图标）；
+    /// 尺寸差异不超过 1px 时直接复用原图。
     fn scaled_for_frame(&self, frame_w: u32, frame_h: u32) -> (u32, u32, Cow<'_, [u8]>) {
-        let target_w = ((self.width as f64 * frame_w as f64) / self.ref_width as f64)
-            .round()
-            .max(1.0) as u32;
-        let target_h = ((self.height as f64 * frame_h as f64) / self.ref_height as f64)
-            .round()
-            .max(1.0) as u32;
+        let scale = (frame_w as f64 / self.ref_width as f64)
+            .min(frame_h as f64 / self.ref_height as f64);
+        let target_w = (self.width as f64 * scale).round().max(1.0) as u32;
+        let target_h = (self.height as f64 * scale).round().max(1.0) as u32;
         if target_w.abs_diff(self.width) <= 1 && target_h.abs_diff(self.height) <= 1 {
             (self.width, self.height, Cow::Borrowed(&self.rgba))
         } else {

@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "gameId": "wuthering-waves",
   "name": "鸣潮",
-  "version": "0.4.18",
+  "version": "0.4.19",
   "minEngineVersion": "0.4.1",
   "configVersion": 1,
   "entry": "scripts/main.lua",
   "taskId": "lua-flow-v2",
-  "description": "鸣潮单账号 Lua 自动化插件（0.4.18：修复培养目标误点「前往查看」进声骸图鉴、严格区分聚落与单声骸条目、无音区培养透传大世界模式）。",
-  "releaseNotes": "0.4.18 修复培养目标把「前往查看」（如共鸣回响·梦魇亚当·重锤）误判为免费残象聚落并点进声骸图鉴的问题：屏蔽含查看/图鉴/详情的按钮，免费聚落严格按 OK-WW 规则仅匹配「聚落」后缀；新增「声骸图鉴」菜单场景识别；培养模式无音区条目透传大世界接敌参数。",
+  "description": "鸣潮单账号 Lua 自动化插件（0.4.19：适配 16:10/21:9 HUD 锚点、地图信标模板、培养目标过滤大世界掉落与滚动修正）。",
+  "releaseNotes": "0.4.19 移除硬性 16:9 宽高比限制，新增 16:10/21:9 锚点坐标自动换算（队标/头像/血条/协奏环/CD/技能盒全适配）；实机截取注册 map_way_point 地图信标模板并修复地图「探索度」误判大世界；修复培养目标跳过大世界掉落「前往」条目、OCR 识别「模拟领/凝素领」、滚轮刻度与 debugSkipClaim 退本逻辑。",
   "capabilities": {
     "capture": [
       "wgc",
@@ -31,11 +31,6 @@
     "windowClass": "UnrealWindow",
     "publisher": "广州库洛科技有限公司",
     "requireSignature": true,
-    "aspectRatio": {
-      "width": 16,
-      "height": 9,
-      "tolerancePx": 16
-    },
     "discover": {
       "fixedDirs": [
         "C:\\Wuthering Waves\\Wuthering Waves Game",

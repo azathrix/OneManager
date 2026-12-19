@@ -360,9 +360,9 @@ function M.load_chars(state, frame, fallback_team)
     local confidence = 0
 
     if frame ~= nil then
-      local ok_box, box = pcall(om.asset.box, "box_char_" .. tostring(slot))
+      local box = ui.hud_box("box_char_" .. tostring(slot), frame)
       local tpls = get_available_tpls()
-      if ok_box and box ~= nil and #tpls > 0 then
+      if box ~= nil and #tpls > 0 then
         local ok_m, hits = pcall(om.vision.find_template, frame, tpls, {
           box = box,
           threshold = 0.62,
@@ -400,8 +400,8 @@ local function ensure_ring_index(state, frame, char_obj)
   if char_obj.ring_index ~= nil and char_obj.ring_index >= 1 and char_obj.ring_index <= #char_db.CON_HUES then
     return char_obj.ring_index
   end
-  local ok_box, box = pcall(om.asset.box, "box_concerto")
-  if not ok_box or box == nil or frame == nil then
+  local box = ui.hud_box("box_concerto", frame)
+  if box == nil or frame == nil then
     return -1
   end
   local best_idx = 1
@@ -422,8 +422,8 @@ function M.measure_con_arc(state, frame, char_obj)
   if frame == nil or char_obj == nil then
     return 0
   end
-  local ok_box, box = pcall(om.asset.box, "box_concerto")
-  if not ok_box or box == nil then
+  local box = ui.hud_box("box_concerto", frame)
+  if box == nil then
     return 0
   end
   local idx = ensure_ring_index(state, frame, char_obj)
@@ -489,8 +489,8 @@ function M.refresh_cd(state, frame, char_index)
   if state.cd_cache_time >= 0 and (now - state.cd_cache_time) < 0.08 and state.cds[char_index] ~= nil then
     return state.cds[char_index]
   end
-  local ok_box, box = pcall(om.asset.box, "box_cd_ocr")
-  if not ok_box or box == nil then
+  local box = ui.hud_box("box_cd_ocr", frame)
+  if box == nil then
     return {}
   end
 
@@ -558,8 +558,8 @@ function M.refresh_cd(state, frame, char_index)
   local active_mask = state.cd_dim_text and char_db.CD_DIM_MASK or char_db.CD_WHITE_MASK
   for _, slot in ipairs(CD_SLOTS) do
     if crossed[slot.name] then
-      local ok_sb, sb = pcall(om.asset.box, slot.box)
-      if ok_sb and sb ~= nil then
+      local sb = ui.hud_box(slot.box, frame)
+      if sb ~= nil then
         local ok_s, slines = pcall(om.vision.ocr, frame, { box = sb, color_mask = active_mask })
         if ok_s and type(slines) == "table" and #slines > 0 then
           local cd = parse_cd_value(slines[1].text)
@@ -993,11 +993,11 @@ function M.build_context(cfg, stop_fn, state)
     if not st.is_real_mode then
       return true
     end
-    local ok_box, box = pcall(om.asset.box, "box_" .. tostring(name))
-    if not ok_box or box == nil then
+    local frame <close> = om.window.capture()
+    local box = ui.hud_box("box_" .. tostring(name), frame)
+    if box == nil then
       return true
     end
-    local frame <close> = om.window.capture()
     local ok_pct, ratio = pcall(om.vision.color_percent, frame, box, char_db.TEXT_WHITE_COLOR)
     if not ok_pct or type(ratio) ~= "number" then
       return true
@@ -1068,8 +1068,8 @@ function M.build_context(cfg, stop_fn, state)
     local use_color = (check_color ~= false)
     local frame <close> = om.window.capture()
     if use_color then
-      local ok_box, box = pcall(om.asset.box, "box_" .. tostring(skill_name))
-      if ok_box and box ~= nil then
+      local box = ui.hud_box("box_" .. tostring(skill_name), frame)
+      if box ~= nil then
         local ok_pct, ratio = pcall(om.vision.color_percent, frame, box, char_db.TEXT_WHITE_COLOR)
         if ok_pct and type(ratio) == "number" and ratio <= 0 then
           return false
@@ -1552,15 +1552,15 @@ function M.build_context(cfg, stop_fn, state)
     return switched
   end
 
-  local function resolve_box(box_or_name)
+  local function resolve_box(box_or_name, frame)
     if type(box_or_name) == "table" then
-      return box_or_name
+      return ui.adapt_box(box_or_name, frame)
     end
     if type(box_or_name) == "string" and box_or_name ~= "" then
-      local ok, b = pcall(om.asset.box, box_or_name)
-      if ok and b ~= nil then return b end
-      local ok2, b2 = pcall(om.asset.box, "box_" .. box_or_name)
-      if ok2 and b2 ~= nil then return b2 end
+      local b = ui.hud_box(box_or_name, frame)
+      if b ~= nil then return b end
+      local b2 = ui.hud_box("box_" .. box_or_name, frame)
+      if b2 ~= nil then return b2 end
     end
     return nil
   end
@@ -1659,9 +1659,9 @@ function M.build_context(cfg, stop_fn, state)
 
   local function color_percent(box_or_name, color_range)
     if not st.is_real_mode then return 0 end
-    local box = resolve_box(box_or_name)
-    if box == nil then return 0 end
     local frame <close> = om.window.capture()
+    local box = resolve_box(box_or_name, frame)
+    if box == nil then return 0 end
     local ok, ratio = pcall(om.vision.color_percent, frame, box, color_range or char_db.TEXT_WHITE_COLOR)
     if ok and type(ratio) == "number" then return ratio end
     return 0
@@ -1674,9 +1674,9 @@ function M.build_context(cfg, stop_fn, state)
 
   local function ring_coverage(box_or_name, opts)
     if not st.is_real_mode then return 0 end
-    local box = resolve_box(box_or_name)
-    if box == nil then return 0 end
     local frame <close> = om.window.capture()
+    local box = resolve_box(box_or_name, frame)
+    if box == nil then return 0 end
     local ok, cov = pcall(om.vision.ring_color_coverage, frame, box, opts or {})
     if ok and type(cov) == "number" then return cov end
     return 0
@@ -1685,11 +1685,13 @@ function M.build_context(cfg, stop_fn, state)
   local function pixel_rgb(x, y, rw, rh)
     if not st.is_real_mode then return 0, 0, 0 end
     local frame <close> = om.window.capture()
+    local ax, ay = ui.adapt_point(x, y, frame)
     local ok, r, g, b
     if rw and rh then
-      ok, r, g, b = pcall(om.vision.pixel_rgb, frame, x, y, rw, rh)
+      local abox = ui.adapt_box({ x = x, y = y, w = rw, h = rh }, frame)
+      ok, r, g, b = pcall(om.vision.pixel_rgb, frame, abox.x, abox.y, abox.w, abox.h)
     else
-      ok, r, g, b = pcall(om.vision.pixel_rgb, frame, x, y)
+      ok, r, g, b = pcall(om.vision.pixel_rgb, frame, ax, ay)
     end
     if ok then return r, g, b end
     return 0, 0, 0
@@ -1707,11 +1709,17 @@ function M.build_context(cfg, stop_fn, state)
     local q = { max_results = 1 }
     if type(opts) == "table" then
       if opts.box ~= nil then
-        local rb = resolve_box(opts.box)
+        local rb = resolve_box(opts.box, frame)
         if rb == nil then return nil end
         q.box = rb
+      else
+        local fb = ui.feature_box(avail[1], frame)
+        if fb ~= nil then q.box = fb end
       end
       if opts.threshold ~= nil then q.threshold = opts.threshold end
+    else
+      local fb = ui.feature_box(avail[1], frame)
+      if fb ~= nil then q.box = fb end
     end
     local ok, hits = pcall(om.vision.find_template, frame, avail, q)
     if ok and type(hits) == "table" and #hits > 0 then
@@ -1722,9 +1730,9 @@ function M.build_context(cfg, stop_fn, state)
 
   local function ocr_box(box_or_name, opts)
     if not st.is_real_mode then return {} end
-    local box = resolve_box(box_or_name)
-    if box == nil then return {} end
     local frame <close> = om.window.capture()
+    local box = resolve_box(box_or_name, frame)
+    if box == nil then return {} end
     local q = { box = box }
     if type(opts) == "table" then
       for k, v in pairs(opts) do q[k] = v end

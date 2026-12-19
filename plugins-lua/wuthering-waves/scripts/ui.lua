@@ -129,12 +129,13 @@ local GUIDE_MENU_KEYWORDS = {
 }
 
 local WORLD_HUD_KEYWORDS = {
-  "探索度",
   "大世界",
   "潮汐任务",
 }
 
 local SUB_MENU_KEYWORDS = {
+  "切换地图",
+  "切換地圖",
   "全部邮件",
   "邮件列表",
   "暂无邮件",
@@ -493,13 +494,181 @@ local TEAM_HP_BAR_Y = {
   char_3_badge = 0.5120,
 }
 
+local HUD_BOX_ANCHORS = {
+  box_char_1 = { "top", "right" },
+  box_char_2 = { "top", "right" },
+  box_char_3 = { "top", "right" },
+  char_1_badge = { "top", "right" },
+  char_2_badge = { "top", "right" },
+  char_3_badge = { "top", "right" },
+  in_realm_exit = { "top", "left" },
+  in_challenge_p = { "top", "left" },
+  box_concerto = { "bottom", "center" },
+  box_forte_full = { "bottom", "center" },
+  box_resonance = { "bottom", "right" },
+  box_echo = { "bottom", "right" },
+  box_liberation = { "bottom", "right" },
+  box_cd_ocr = { "bottom", "right" },
+  box_cd_resonance = { "bottom", "right" },
+  box_cd_echo = { "bottom", "right" },
+  box_cd_liberation = { "bottom", "right" },
+  box_target_enemy_long = { "bottom", "right" },
+  target_enemy_long_inner = { "bottom", "right" },
+  no_target = { "bottom", "right" },
+  no_target_4k = { "bottom", "right" },
+  no_target_1600x900 = { "bottom", "right" },
+  no_target_cloud = { "bottom", "right" },
+}
+
+local function infer_anchor(x, y)
+  local ay = "center"
+  if y >= 0.72 then
+    ay = "bottom"
+  elseif y <= 0.55 then
+    ay = "top"
+  end
+  local ax = "center"
+  if x >= 0.65 then
+    ax = "right"
+  elseif x <= 0.30 then
+    ax = "left"
+  end
+  return ay, ax
+end
+
+--- 将 16:9 基准归一化坐标点换算到当前帧比例（支持 16:10 / 21:9 等非 16:9 分辨率，16:9 下原样返回）。
+function M.adapt_point(x, y, frame, anchor_y, anchor_x)
+  local w = tonumber(frame and frame.width) or 0
+  local h = tonumber(frame and frame.height) or 0
+  if w <= 0 or h <= 0 then
+    return x, y
+  end
+  local aspect = w / h
+  local ref_aspect = 16.0 / 9.0
+  if math.abs(aspect - ref_aspect) < 0.01 then
+    return x, y
+  end
+  local ay, ax = anchor_y, anchor_x
+  if ay == nil or ax == nil then
+    local iy, ix = infer_anchor(x, y)
+    ay = ay or iy
+    ax = ax or ix
+  end
+  local nx, ny = x, y
+  if aspect < ref_aspect then
+    local ratio_h = (w * 9.0 / 16.0) / h
+    if ay == "top" then
+      ny = y * ratio_h
+    elseif ay == "bottom" then
+      ny = 1.0 - (1.0 - y) * ratio_h
+    else
+      ny = 0.5 + (y - 0.5) * ratio_h
+    end
+  else
+    local ratio_w = (h * 16.0 / 9.0) / w
+    if ax == "left" then
+      nx = x * ratio_w
+    elseif ax == "right" then
+      nx = 1.0 - (1.0 - x) * ratio_w
+    else
+      nx = 0.5 + (x - 0.5) * ratio_w
+    end
+  end
+  nx = math.max(0.0, math.min(1.0, nx))
+  ny = math.max(0.0, math.min(1.0, ny))
+  return nx, ny
+end
+
+--- 将 16:9 基准归一化矩形换算到当前帧比例（支持 16:10 / 21:9 等非 16:9 分辨率，16:9 下原样返回）。
+function M.adapt_box(box, frame, anchor_y, anchor_x)
+  if type(box) ~= "table" then
+    return box
+  end
+  local w = tonumber(frame and frame.width) or 0
+  local h = tonumber(frame and frame.height) or 0
+  if w <= 0 or h <= 0 then
+    return box
+  end
+  local aspect = w / h
+  local ref_aspect = 16.0 / 9.0
+  if math.abs(aspect - ref_aspect) < 0.01 then
+    return box
+  end
+  local bx = tonumber(box.x) or 0
+  local by = tonumber(box.y) or 0
+  local bw = tonumber(box.w) or 0
+  local bh = tonumber(box.h) or 0
+  local ay, ax = anchor_y, anchor_x
+  if ay == nil or ax == nil then
+    local iy, ix = infer_anchor(bx + bw * 0.5, by + bh * 0.5)
+    ay = ay or iy
+    ax = ax or ix
+  end
+  local nx, ny, nw, nh = bx, by, bw, bh
+  if aspect < ref_aspect then
+    local ratio_h = (w * 9.0 / 16.0) / h
+    nh = bh * ratio_h
+    if ay == "top" then
+      ny = by * ratio_h
+    elseif ay == "bottom" then
+      ny = 1.0 - (1.0 - by) * ratio_h
+    else
+      ny = 0.5 + (by - 0.5) * ratio_h
+    end
+  else
+    local ratio_w = (h * 16.0 / 9.0) / w
+    nw = bw * ratio_w
+    if ax == "left" then
+      nx = bx * ratio_w
+    elseif ax == "right" then
+      nx = 1.0 - (1.0 - bx) * ratio_w
+    else
+      nx = 0.5 + (bx - 0.5) * ratio_w
+    end
+  end
+  nx = math.max(0.0, math.min(1.0, nx))
+  ny = math.max(0.0, math.min(1.0, ny))
+  nw = math.max(0.001, math.min(1.0 - nx, nw))
+  nh = math.max(0.001, math.min(1.0 - ny, nh))
+  return { x = nx, y = ny, w = nw, h = nh }
+end
+
+--- 读取命名 HUD 区域并按当前帧比例自动换算锚点。
+function M.hud_box(box_name, frame)
+  local ok_box, box = pcall(om.asset.box, box_name)
+  if not ok_box or box == nil then
+    return nil
+  end
+  local anchor = HUD_BOX_ANCHORS[box_name]
+  if anchor ~= nil then
+    return M.adapt_box(box, frame, anchor[1], anchor[2])
+  end
+  return M.adapt_box(box, frame)
+end
+
+--- 读取模板特征自带 ROI 并按当前帧比例自动换算锚点。
+function M.feature_box(feature_name, frame)
+  local ok_f, feat = pcall(om.asset.feature, feature_name)
+  if not ok_f or type(feat) ~= "table" or type(feat.box) ~= "table" then
+    return nil
+  end
+  local anchor = HUD_BOX_ANCHORS[feature_name]
+  if anchor ~= nil then
+    return M.adapt_box(feat.box, frame, anchor[1], anchor[2])
+  end
+  return M.adapt_box(feat.box, frame)
+end
+
 local function count_char_badges(frame)
   local hits = 0
   local scores = {}
   for _, name in ipairs(CHAR_BADGE_NAMES) do
     local ok_feat = pcall(om.asset.feature, name)
     if ok_feat then
-      local ok, matched = pcall(om.vision.find_template, frame, name)
+      local q = { max_results = 1 }
+      local abox = M.feature_box(name, frame)
+      if abox ~= nil then q.box = abox end
+      local ok, matched = pcall(om.vision.find_template, frame, name, q)
       if ok and type(matched) == "table" and #matched > 0 then
         hits = hits + 1
         scores[name] = tonumber(matched[1].score) or 0
@@ -519,9 +688,10 @@ function M.detect_dead_team_slots(frame, badge_scores)
   for slot = 1, 3 do
     local badge = CHAR_BADGE_NAMES[slot]
     if badge_scores[badge] ~= nil then
-      local y = TEAM_HP_BAR_Y[badge]
+      local y_base = TEAM_HP_BAR_Y[badge]
       local any_bright = false
-      for _, x in ipairs({ 0.918, 0.922, 0.926 }) do
+      for _, x_base in ipairs({ 0.918, 0.922, 0.926 }) do
+        local x, y = M.adapt_point(x_base, y_base, frame, "top", "right")
         local ok, r, g, b = pcall(om.vision.pixel_rgb, frame, x, y)
         if ok and r ~= nil and g ~= nil and b ~= nil then
           local peak = math.max(r, g, b)
@@ -544,7 +714,10 @@ local function is_in_realm(frame)
   if not ok_feat then
     return false
   end
-  local ok, matched = pcall(om.vision.find_template, frame, "in_realm_exit", { max_results = 1 })
+  local q = { max_results = 1 }
+  local abox = M.feature_box("in_realm_exit", frame)
+  if abox ~= nil then q.box = abox end
+  local ok, matched = pcall(om.vision.find_template, frame, "in_realm_exit", q)
   return ok and type(matched) == "table" and #matched > 0
 end
 
@@ -594,7 +767,7 @@ function M.find_f_with_text(frame, target_keywords, opts)
   if matched ~= nil then
     -- 若目标文本位于下方行且允许滚轮切换，向下滚动一次切换到选中行
     if opts.scroll_if_below == true and (matched.y or 0) > (hit.y or 0) + (hit.h or 0.02) * 1.4 then
-      pcall(om.input.scroll, rx + 0.05, ry + 0.04, -120)
+      pcall(om.input.scroll, rx + 0.05, ry + 0.04, -1)
     end
     return matched, hit
   end
@@ -610,7 +783,10 @@ function M.has_challenge_p(frame)
   if not ok_feat then
     return false
   end
-  local ok, matched = pcall(om.vision.find_template, frame, "in_challenge_p", { max_results = 1 })
+  local q = { max_results = 1 }
+  local abox = M.feature_box("in_challenge_p", frame)
+  if abox ~= nil then q.box = abox end
+  local ok, matched = pcall(om.vision.find_template, frame, "in_challenge_p", q)
   return ok and type(matched) == "table" and #matched > 0
 end
 
@@ -623,7 +799,10 @@ function M.has_target_enemy_long(frame)
   if not ok_feat then
     return false
   end
-  local ok, matched = pcall(om.vision.find_template, frame, "target_enemy_long_inner", { max_results = 1 })
+  local q = { max_results = 1 }
+  local abox = M.feature_box("target_enemy_long_inner", frame)
+  if abox ~= nil then q.box = abox end
+  local ok, matched = pcall(om.vision.find_template, frame, "target_enemy_long_inner", q)
   return ok and type(matched) == "table" and #matched > 0
 end
 
@@ -642,7 +821,10 @@ function M.has_no_target(frame)
   if #names == 0 then
     return false
   end
-  local ok, matched = pcall(om.vision.find_template, frame, names, { max_results = 1 })
+  local q = { max_results = 1 }
+  local abox = M.feature_box(names[1], frame)
+  if abox ~= nil then q.box = abox end
+  local ok, matched = pcall(om.vision.find_template, frame, names, q)
   return ok and type(matched) == "table" and #matched > 0
 end
 
@@ -658,7 +840,10 @@ function M.is_in_team(frame)
     local name = CHAR_BADGE_NAMES[slot]
     local ok_feat = pcall(om.asset.feature, name)
     if ok_feat then
-      local ok, matched = pcall(om.vision.find_template, frame, name, { max_results = 1 })
+      local q = { max_results = 1 }
+      local abox = M.feature_box(name, frame)
+      if abox ~= nil then q.box = abox end
+      local ok, matched = pcall(om.vision.find_template, frame, name, q)
       if ok and type(matched) == "table" and #matched > 0 then
         present[slot] = true
         hits = hits + 1
@@ -693,8 +878,8 @@ function M.is_forte_full(frame)
   if frame == nil then
     return false
   end
-  local ok_box, box = pcall(om.asset.box, "box_forte_full")
-  if not ok_box or box == nil then
+  local box = M.hud_box("box_forte_full", frame)
+  if box == nil then
     return false
   end
   local white_range = { r = { 244, 255 }, g = { 246, 255 }, b = { 250, 255 } }

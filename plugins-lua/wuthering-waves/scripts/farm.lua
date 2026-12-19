@@ -172,11 +172,12 @@ function M.read_stamina(lines)
   return nil, nil
 end
 
---- 从顶部体力条 OCR 文本提取备用波片（结晶单质，如 "X/480" 或含「结晶单质/备用波片」字样）。
+--- 从顶部体力条 OCR 文本提取备用波片（结晶单质，如 "X/480"、含「结晶单质/备用波片」字样，或体力条左侧独立数字）。
 function M.read_backup_stamina(lines)
   if type(lines) ~= "table" then
     return nil
   end
+  local stamina_x = nil
   for _, line in ipairs(lines) do
     if type(line) == "table" then
       local y = tonumber(line.y) or 1
@@ -190,6 +191,27 @@ function M.read_backup_stamina(lines)
         if c:find("结晶单质", 1, true) or c:find("备用波片", 1, true) then
           local num = c:match("(%d+)")
           if num ~= nil then return tonumber(num) end
+        end
+        if c:match("%d+/240") ~= nil then
+          stamina_x = x
+        end
+      end
+    end
+  end
+  -- 顶栏结晶单质通常显示在 X/240 左侧独立数字槽位（0 <= v <= 480）
+  if stamina_x ~= nil then
+    for _, line in ipairs(lines) do
+      if type(line) == "table" then
+        local y = tonumber(line.y) or 1
+        local x = tonumber(line.x) or 0
+        if y <= 0.12 and x >= math.max(0.45, stamina_x - 0.22) and x < stamina_x - 0.03 then
+          local c = ui.compact(line.text)
+          if c:match("^%d+$") ~= nil then
+            local v = tonumber(c)
+            if v ~= nil and v >= 0 and v <= 480 then
+              return v
+            end
+          end
         end
       end
     end
@@ -732,47 +754,6 @@ local function find_result_buttons(lines)
   return nil, nil
 end
 
---- 从顶部体力条 OCR 文本提取备用波片（结晶单质，如 "X/480" 或含「结晶单质/备用波片」字样）。
-function M.read_backup_stamina(lines)
-  if type(lines) ~= "table" then
-    return nil
-  end
-  for _, line in ipairs(lines) do
-    if type(line) == "table" then
-      local y = tonumber(line.y) or 1
-      local x = tonumber(line.x) or 0
-      if y <= 0.16 and x >= 0.35 then
-        local c = ui.compact(line.text)
-        local v480 = c:match("(%d+)/480")
-        if v480 ~= nil then
-          return tonumber(v480)
-        end
-        if c:find("结晶单质", 1, true) or c:find("备用波片", 1, true) then
-          local num = c:match("(%d+)")
-          if num ~= nil then return tonumber(num) end
-        end
-      end
-    end
-  end
-  return nil
-end
-
---- 强敌/培养战后顺手吸收附近掉落声骸（1:1 参考 OK-WW CultivationTask.collect_optional_echo）。
-local function collect_optional_echo(cfg)
-  if is_fast_mode(cfg) then
-    return false
-  end
-  local frame <close> = om.window.capture()
-  local hit = ui.find_f_with_text(frame, { "吸收", "吸收声骸", "吸收聲骸" }, { scroll_if_below = true })
-  if hit ~= nil then
-    om.task.log("info", "战后检测到掉落声骸「" .. tostring(hit.text) .. "」，顺手按 " .. (cfg.interact_key or "F") .. " 吸收")
-    om.input.key_press(cfg.interact_key or "F")
-    om.task.sleep(700)
-    return true
-  end
-  return false
-end
-
 --- 领取副本奖励并严格核对回执；无法核实回执时返回 unknown 停止不重放。
 local function claim_domain_reward(opts, cfg)
   local double_claim = opts.double_claim == true
@@ -1161,20 +1142,24 @@ function M.run_domain_loop(opts, cfg)
       om.task.log("info", "点击「" .. tostring(exit_btn.text) .. "」返回大世界")
       om.input.click_box(exit_btn)
       wait_short(cfg, 1200)
-    elseif opts.skipClaim == true then
+    elseif (opts.skipClaim == true or (type(om.task.settings()) == "table" and om.task.settings().debugSkipClaim == true))
+      and not is_open_world
+    then
       om.task.progress("按 ESC 退出副本")
       om.input.key_press(cfg.back_key)
       wait_short(cfg, 1000)
       local dlg = ui.capture_and_inspect()
-      local confirm_btn = ui.find_text(dlg.lines, { "确认", "确定", "確認" }, true)
-      if confirm_btn ~= nil and (tonumber(confirm_btn.y) or 0) >= 0.55 then
-        om.task.log("info", "确认退出副本：「" .. tostring(confirm_btn.text) .. "」")
-        om.input.click_box(confirm_btn)
-        wait_short(cfg, 2500)
-      else
-        om.task.log("info", "点击退出副本右侧确认按钮 (0.65, 0.63)")
-        om.input.click(0.65, 0.63)
-        wait_short(cfg, 2500)
+      if dlg.scene == "realm_exit_dialog" or ui.has_any_text(dlg.lines, { "确认离开", "確認離開", "退出副本", "离开副本" }, false) then
+        local confirm_btn = ui.find_text(dlg.lines, { "确认", "确定", "確認" }, true)
+        if confirm_btn ~= nil and (tonumber(confirm_btn.y) or 0) >= 0.55 then
+          om.task.log("info", "确认退出副本：「" .. tostring(confirm_btn.text) .. "」")
+          om.input.click_box(confirm_btn)
+          wait_short(cfg, 2500)
+        else
+          om.task.log("info", "点击退出副本右侧确认按钮 (0.65, 0.63)")
+          om.input.click(0.65, 0.63)
+          wait_short(cfg, 2500)
+        end
       end
     end
     base.ensure_main({ esc = true, max_esc_attempts = 6 }, cfg)
@@ -1243,7 +1228,7 @@ function M.run_farm_simulation(step_id, params)
     local raw_target = type(params.target) == "string" and params.target or "贝币"
     local mapped = SIMULATION_TARGET_MAP[raw_target] or SIMULATION_TARGET_MAP[string.lower(raw_target)] or raw_target
 
-    M.open_material_category({ "模拟领域", "模擬領域" }, CATEGORY_FALLBACK_Y.moni, cfg)
+    M.open_material_category({ "模拟领域", "模擬領域", "模拟领", "产出经验材料" }, CATEGORY_FALLBACK_Y.moni, cfg)
     M.find_and_enter_target(mapped, 4, cfg)
 
     return M.run_domain_loop({
@@ -1270,7 +1255,7 @@ function M.run_farm_forgery(step_id, params)
     base.require_input_ready(ready)
 
     local target_name = type(params.targetName) == "string" and params.targetName or ""
-    M.open_material_category({ "凝素领域", "凝素領域" }, CATEGORY_FALLBACK_Y.ningsu, cfg)
+    M.open_material_category({ "凝素领域", "凝素領域", "凝素领", "产出武器及技能材料" }, CATEGORY_FALLBACK_Y.ningsu, cfg)
     M.find_and_enter_target(target_name, 8, cfg)
 
     return M.run_domain_loop({
@@ -1353,17 +1338,23 @@ local function parse_cultivation_entries(lines)
         or btn_c:find("圖鑑", 1, true) ~= nil
         or btn_c:find("详情", 1, true) ~= nil
         or btn_c:find("詳情", 1, true) ~= nil
+      -- 只有「直接挑战」才是可直接进入的副本/强敌/周本/无音区；「前往」仅对免费残象聚落有效（大世界小怪掉落素材的「前往」只是地图追踪，不是副本）。
+      local is_direct_challenge = btn_c:find("直接挑战", 1, true) ~= nil or btn_c:find("直接挑戰", 1, true) ~= nil
       if not is_view_only then
-        buttons[#buttons + 1] = line
+        buttons[#buttons + 1] = {
+          btn = line,
+          is_direct_challenge = is_direct_challenge,
+        }
       end
     end
   end
 
   table.sort(buttons, function(a, b)
-    return box_center_y(a) < box_center_y(b)
+    return box_center_y(a.btn) < box_center_y(b.btn)
   end)
 
-  for _, btn in ipairs(buttons) do
+  for _, item_b in ipairs(buttons) do
+    local btn = item_b.btn
     local y = box_center_y(btn)
     local parts = {}
     for _, line in ipairs(lines) do
@@ -1381,6 +1372,7 @@ local function parse_cultivation_entries(lines)
       title = title,
       button = btn,
       row_y = y,
+      is_direct_challenge = item_b.is_direct_challenge,
       weekly_exhausted = is_weekly_exhausted_row(lines, y),
     }
   end
@@ -1480,6 +1472,13 @@ local function entry_allowed_by_filters(entry, filters)
   if kind == "echo_codex" then
     return false, "echo_codex"
   end
+  -- 非免费聚落条目若按钮为「前往」而非「直接挑战」，且不是无音区/周本/凝素等明确副本，通常是大世界小怪掉落素材追踪，跳过。
+  if entry.is_direct_challenge == false and not is_free_nest_entry(entry) then
+    local t = ui.compact(entry.title or "")
+    if t:find("武器与技能素材", 1, true) ~= nil or t:find("武器與技能素材", 1, true) ~= nil then
+      return false, "overworld_drop"
+    end
+  end
   if kind == "weekly_boss" and not filters.farm_weekly_boss then
     return false, "filtered"
   end
@@ -1527,7 +1526,7 @@ local function run_cultivation_overflow(opts, cfg)
   elseif mode == "forgery" then
     om.task.progress("培养目标已尽，转刷凝素领域")
     om.task.log("info", "培养目标无可继续刷取项，按溢出策略转刷凝素领域（目标=" .. (target ~= "" and target or "首项") .. "）")
-    M.open_material_category({ "凝素领域", "凝素領域" }, CATEGORY_FALLBACK_Y.ningsu, cfg)
+    M.open_material_category({ "凝素领域", "凝素領域", "凝素领", "产出武器及技能材料" }, CATEGORY_FALLBACK_Y.ningsu, cfg)
     M.find_and_enter_target(target, 8, cfg)
     domain_label = target ~= "" and ("凝素领域(" .. target .. ")") or "凝素领域"
   elseif mode == "simulation" then
@@ -1535,7 +1534,7 @@ local function run_cultivation_overflow(opts, cfg)
     local mapped = SIMULATION_TARGET_MAP[raw_target] or SIMULATION_TARGET_MAP[string.lower(raw_target)] or raw_target
     om.task.progress("培养目标已尽，转刷模拟领域")
     om.task.log("info", "培养目标无可继续刷取项，按溢出策略转刷模拟领域（目标=" .. mapped .. "）")
-    M.open_material_category({ "模拟领域", "模擬領域" }, CATEGORY_FALLBACK_Y.moni, cfg)
+    M.open_material_category({ "模拟领域", "模擬領域", "模拟领", "产出经验材料" }, CATEGORY_FALLBACK_Y.moni, cfg)
     M.find_and_enter_target(mapped, 4, cfg)
     domain_label = "模拟领域(" .. mapped .. ")"
   end
@@ -1611,12 +1610,12 @@ function M.run_cultivation(step_id, params)
     end
 
     local entries = parse_cultivation_entries(snap.lines)
-    -- 实机模式下若开启声骸/免费聚落刷取，向下滚轮扫描最多 3 次以收录下方声骸条目（参考 OK-WW CultivationTask.find_echo_row）。
-    if not is_fast_mode(cfg) and (filters.farm_echo_set or filters.claim_free_nests_first) then
+    -- 实机非只读模式下若开启声骸/免费聚落刷取，向下滚轮扫描最多 3 次以收录下方声骸条目（参考 OK-WW CultivationTask.find_echo_row）。
+    if not preview_only and not is_fast_mode(cfg) and (filters.farm_echo_set or filters.claim_free_nests_first) then
       local seen_titles = {}
       for _, e in ipairs(entries) do seen_titles[e.title] = true end
       for _scroll = 1, 3 do
-        pcall(om.input.scroll, 0.55, 0.55, -360)
+        pcall(om.input.scroll, 0.55, 0.55, -5)
         wait_short(cfg, 450)
         local s_snap = ui.capture_and_inspect()
         local more = parse_cultivation_entries(s_snap.lines)
@@ -1632,7 +1631,7 @@ function M.run_cultivation(step_id, params)
       end
       -- 滚回顶部便于常规条目点击
       for _back = 1, 3 do
-        pcall(om.input.scroll, 0.55, 0.55, 360)
+        pcall(om.input.scroll, 0.55, 0.55, 5)
       end
       wait_short(cfg, 350)
     end

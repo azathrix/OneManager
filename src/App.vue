@@ -166,6 +166,19 @@ onMounted(async () => {
   } catch (error) {
     startupWarning.value = String(error)
   }
+  try {
+    const wantBridge = localStorage.getItem('om_debug_bridge_enabled') === 'true'
+    const wantSkipClaim = localStorage.getItem('om_debug_skip_claim') === 'true'
+    if (wantBridge || wantSkipClaim) {
+      await invoke('dev_set_debug_bridge', {
+        enabled: wantBridge,
+        port: 17420,
+        skipClaimDebug: wantSkipClaim,
+      })
+    }
+  } catch {
+    // 旧宿主或受限环境静默忽略
+  }
 })
 
 async function downloadManager() {

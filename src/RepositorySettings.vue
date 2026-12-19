@@ -68,6 +68,12 @@ async function updateDebugBridge(enabled: boolean, skipClaimDebug: boolean) {
       skipClaimDebug,
     })
     debugBridge.value = res
+    try {
+      localStorage.setItem('om_debug_bridge_enabled', res.enabled ? 'true' : 'false')
+      localStorage.setItem('om_debug_skip_claim', res.skipClaimDebug ? 'true' : 'false')
+    } catch {
+      // 忽略存储受限场景
+    }
   } catch (e) {
     debugBridgeError.value = String(e)
   } finally {

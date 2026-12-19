@@ -1195,6 +1195,19 @@
       "refWidth": 1920,
       "refHeight": 1080,
       "description": "未锁敌白骷髅图标（云游戏 1080p 变体）"
+    },
+    "map_way_point": {
+      "template": "templates/map_way_point.png",
+      "box": {
+        "x": 0.08,
+        "y": 0.08,
+        "w": 0.84,
+        "h": 0.82
+      },
+      "threshold": 0.78,
+      "refWidth": 1920,
+      "refHeight": 1080,
+      "description": "大世界地图小型信标图标（用于角色倒下后自动传送回血复活）"
     }
   }
 }

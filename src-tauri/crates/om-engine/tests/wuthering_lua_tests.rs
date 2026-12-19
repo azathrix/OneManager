@@ -221,7 +221,7 @@ fn wuthering_manifest_and_schema_valid() {
 
     assert_eq!(pkg.manifest.game_id, "wuthering-waves");
     assert_eq!(pkg.manifest.name, "鸣潮");
-    assert_eq!(pkg.manifest.version, "0.4.18");
+    assert_eq!(pkg.manifest.version, "0.4.19");
     assert_eq!(pkg.manifest.task_id, "lua-flow-v2");
     assert!(pkg.manifest.capabilities.resident);
     assert_eq!(pkg.manifest.tasks.len(), 13);
@@ -3659,7 +3659,7 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     let manifest_json: Value =
         serde_json::from_str(&fs::read_to_string(pack_dir.join("manifest.json")).unwrap())
             .unwrap();
-    assert_eq!(manifest_json["version"], "0.4.18");
+    assert_eq!(manifest_json["version"], "0.4.19");
     let fields = manifest_json["settingsSchema"]["fields"]
         .as_array()
         .expect("settingsSchema.fields 应为数组");
@@ -3696,7 +3696,15 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
         &pack_dir.join("assets").join("features.json"),
     )
     .unwrap();
-    assert_eq!(features.features.len(), 80, "features.json 应包含 80 项模板特征");
+    assert!(
+        features.features.len() >= 81,
+        "features.json 应至少包含 81 项模板特征，实际 {}",
+        features.features.len()
+    );
+    assert!(
+        features.features.contains_key("map_way_point"),
+        "features.json 缺少 map_way_point 模板特征"
+    );
     for nt in ["no_target", "no_target_4k", "no_target_1600x900", "no_target_cloud"] {
         assert!(
             features.features.contains_key(nt),
@@ -3870,4 +3878,73 @@ fn wuthering_all_58_chars_state_machines_smoke_and_manifest_parity() {
     req.scripts_dir = Some(pack_dir.join("scripts"));
     let res = om_engine::lua::run_inline_script(&script, req).unwrap();
     assert!(res.success, "全 58 角色状态机冒烟测试失败：{}", res.message);
+}
+
+#[test]
+fn wuthering_real_screenshot_16_10_world_badges_portraits_and_concerto() {
+    use om_engine::vision::decode_png_to_frame;
+
+    let pack_dir = wuthering_pack_dir();
+    let bytes =
+        fs::read(fixture_png_path("real_world_1920x1200.png")).expect("读取 real_world_1920x1200.png 失败");
+    let frame = decode_png_to_frame(&bytes).unwrap();
+    assert_eq!(frame.width, 1920);
+    assert_eq!(frame.height, 1200);
+
+    let script = r#"
+      local ui = require("ui")
+      local combat = require("combat")
+      local frame <close> = om.window.capture()
+
+      local in_team, cur_slot, cnt = ui.is_in_team(frame)
+      local snap = ui.capture_and_inspect()
+      local st = combat.new_state({ step_timeout_ms = 12000 }, { stateful = true })
+      local chars, any_hit, c_in_team, c_slot = combat.load_chars(st, frame, { "generic", "sanhua", "verina" })
+      local con = combat.measure_con_arc(st, frame, chars[cur_slot or 2])
+
+      assert(in_team == true, "16:10 大世界应识别在队伍中")
+      assert(cur_slot == 2, "16:10 当前场上角色应为 2 号位（锁明），实际 " .. tostring(cur_slot))
+      assert(cnt == 3, "16:10 队伍人数应为 3，实际 " .. tostring(cnt))
+      assert(snap.scene == "world", "16:10 大世界场景应为 world，实际 " .. tostring(snap.scene))
+      assert(#snap.dead_slots == 0, "16:10 满血队伍不应误报角色倒下，实际 " .. tostring(#snap.dead_slots))
+      assert(any_hit == true and c_in_team == true and c_slot == 2, "load_chars 应命中 16:10 队伍")
+      assert(chars[1].id == "hsin", "1 号位应识别为 hsin，实际 " .. tostring(chars[1].id) .. " score=" .. tostring(chars[1].confidence))
+      assert(chars[2].id == "suoming", "2 号位应识别为 suoming，实际 " .. tostring(chars[2].id) .. " score=" .. tostring(chars[2].confidence))
+      assert(chars[3].id == "lily", "3 号位应识别为 lily，实际 " .. tostring(chars[3].id) .. " score=" .. tostring(chars[3].confidence))
+      assert(con >= 0.0 and con <= 1.0, "协奏读数应在 [0,1]，实际 " .. tostring(con))
+
+      return {
+        success = true,
+        message = string.format(
+          "16:10 OK: slot=%d team=[%s(%.2f),%s(%.2f),%s(%.2f)] con=%.2f",
+          cur_slot,
+          chars[1].id, chars[1].confidence,
+          chars[2].id, chars[2].confidence,
+          chars[3].id, chars[3].confidence,
+          con
+        )
+      }
+    "#;
+
+    let sink = Arc::new(RecordingSink::default());
+    let mut req = make_request(
+        "real-16-10-world",
+        json!({}),
+        json!({}),
+        Arc::new(VirtualInput::new()),
+        Arc::new(StaticOcr { lines: vec![] }),
+        Arc::clone(&sink),
+        false,
+    );
+    let width = frame.width;
+    let height = frame.height;
+    let frames = VirtualFrames::default();
+    frames.push(frame);
+    req.target = Some(WindowTarget::virtual_client(width, height));
+    req.capture = Box::new(VirtualCapture::with_frames(width, height, frames));
+    req.assets_dir = Some(pack_dir.join("assets"));
+    req.scripts_dir = Some(pack_dir.join("scripts"));
+    let res = om_engine::lua::run_inline_script(script, req).unwrap();
+    assert!(res.success, "16:10 实机截图测试失败：{}", res.message);
+    println!("{}", res.message);
 }
